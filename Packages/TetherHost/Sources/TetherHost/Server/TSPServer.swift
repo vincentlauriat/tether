@@ -116,6 +116,7 @@ public actor TSPServer {
     private var remotePort: UInt16?
     private var eventLog: AgentEventLog?
     private var eventsTask: Task<Void, Never>?
+    private var push: PushService?
 
     public init(registry: SessionRegistry, configuration: TSPServerConfiguration = TSPServerConfiguration()) {
         self.registry = registry
@@ -224,9 +225,30 @@ public actor TSPServer {
         let updates = registry.updates
         updatesTask = Task {
             for await update in updates {
-                await self.broadcast(.sessionUpdate(update))
+                await self.publish(update)
             }
         }
+    }
+
+    /// Sends content-free APNs alerts for the registry's updates through `service`, records the devices'
+    /// `PushRegister`s and answers `host.key_import` (E03 story 4). Called once by `tetherd` at boot (story 1.6).
+    public func servePush(_ service: PushService) {
+        guard push == nil else { return }
+        push = service
+    }
+
+    private func publish(_ update: SessionUpdate) async {
+        await broadcast(.sessionUpdate(update))
+        guard let push, PushService.alertKind(for: update) != nil else { return }
+        await push.sessionUpdated(update, connectedDevices: connectedDeviceIDs())
+    }
+
+    /// Ids of the paired devices with a live TSP connection.
+    func connectedDeviceIDs() -> Set<String> {
+        Set(connections.values.compactMap { connection -> String? in
+            if case .remote(let deviceID, _) = connection.kind { return deviceID }
+            return nil
+        })
     }
 
     /// Stops accepting, closes every connection and removes the socket file. Sessions keep running.
@@ -323,6 +345,20 @@ public actor TSPServer {
                                             fatal: true, ref: request.requestID.string))
             }
             return .hostOK(HostRequest(requestID: request.requestID))
+        case .hostKeyImport(let request):
+            guard let push else {
+                return .error(ProtocolError(code: TetherError.internalError.wireCode, message: "push is not running",
+                                            fatal: false, ref: request.requestID.string))
+            }
+            do {
+                try await push.importKey(request)
+            } catch {
+                // A Keychain failure is the host's problem, not a bad key.
+                let code: TetherError = if case .keyStore = error { .internalError } else { .pushKeyInvalid }
+                return .error(ProtocolError(code: code.wireCode, message: error.message, fatal: false,
+                                            ref: request.requestID.string))
+            }
+            return .hostOK(HostRequest(requestID: request.requestID))
         default:
             return nil
         }
@@ -364,9 +400,16 @@ public actor TSPServer {
                 },
                 eventReplay: { [weak self] ack in
                     await self?.eventReplay(ack) ?? AgentEventLog.Replay(next: 0, events: nil)
+                },
+                pushRegister: { [weak self] deviceID, registration in
+                    await self?.pushRegister(deviceID, registration)
                 }))
         connections[id] = connection
         await connection.start()
+    }
+
+    private func pushRegister(_ deviceID: String, _ registration: PushRegister) async {
+        await push?.register(deviceID: deviceID, registration)
     }
 
     private func remove(_ id: UInt64) {

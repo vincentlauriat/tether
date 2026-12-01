@@ -75,6 +75,16 @@ expect_fail "telemetry: firebase-ios-sdk" "firebase-ios-sdk" \
     "$SCRIPTS/check-telemetry.sh" "$FIX/telemetry-firebase/Package.resolved"
 expect_fail "telemetry: project.yml package" "getsentry/sentry-cocoa" \
     "$SCRIPTS/check-telemetry.sh" --project "$FIX/telemetry-project/project.yml" "$FIX/telemetry-project/Package.resolved"
+# Outbound hosts (AD-19): shipped Swift may name only the APNs servers and the loopback hook listener.
+expect_fail "telemetry: non-APNs host in shipped code" "outbound host metrics.example.com" \
+    "$SCRIPTS/check-telemetry.sh" --sources "$FIX/telemetry-host"
+expect_fail "telemetry: interpolated host in shipped code" 'outbound host \(server)' \
+    "$SCRIPTS/check-telemetry.sh" --sources "$FIX/telemetry-host"
+hostcheck="$WORK/telemetry-host"
+cp -R "$FIX/telemetry-host" "$hostcheck"
+rm "$hostcheck/Packages/TetherHost/Sources/TetherHost/Beacon.swift"
+expect_pass "telemetry: APNs, loopback and test-only URLs pass" \
+    "$SCRIPTS/check-telemetry.sh" --sources "$hostcheck"
 
 # ------------------------------------------------------------------ boundary gate
 expect_pass "boundaries: real tree" "$SCRIPTS/check-boundaries.sh"

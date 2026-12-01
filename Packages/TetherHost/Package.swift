@@ -13,6 +13,8 @@ let package = Package(
         .library(name: "TetherHost", targets: ["TetherHost"]),
         // Installs and removes Tether's Claude Code hooks (E03 story 2); the Mac app and tetherd call it.
         .executable(name: "tether-hooks", targets: ["tether-hooks"]),
+        // Imports the owner's APNs .p8 key into the login Keychain (E03 story 4).
+        .executable(name: "tether-push", targets: ["tether-push"]),
     ],
     dependencies: [
         .package(path: "../TetherCore"),
@@ -35,6 +37,11 @@ let package = Package(
         ),
         .executableTarget(
             name: "tether-hooks",
+            dependencies: ["TetherHost"],
+            swiftSettings: strictSettings
+        ),
+        .executableTarget(
+            name: "tether-push",
             dependencies: ["TetherHost"],
             swiftSettings: strictSettings
         ),

@@ -29,6 +29,8 @@ public enum TetherError: Error, Sendable, Equatable, Hashable, CaseIterable {
     case pairingFailed
     /// An unexpected internal failure on the sender.
     case internalError
+    /// `host.key_import` refused: the team id, key id or `.p8` key is not valid. Nothing was stored.
+    case pushKeyInvalid
 
     /// The dotted wire code carried by `Error{code}`.
     public var wireCode: String {
@@ -45,6 +47,7 @@ public enum TetherError: Error, Sendable, Equatable, Hashable, CaseIterable {
         case .hostOnly: "host.local_only"
         case .pairingFailed: "pair.failed"
         case .internalError: "internal"
+        case .pushKeyInvalid: "push.key_invalid"
         }
     }
 
@@ -54,7 +57,7 @@ public enum TetherError: Error, Sendable, Equatable, Hashable, CaseIterable {
         case .frameTooLarge, .malformedFrame, .malformedPayload, .payloadTooLarge, .incompatible,
              .sequenceOverflow, .unauthorized, .pairingFailed, .internalError:
             true
-        case .sessionNotFound, .approvalNotPending, .hostOnly:
+        case .sessionNotFound, .approvalNotPending, .hostOnly, .pushKeyInvalid:
             false
         }
     }

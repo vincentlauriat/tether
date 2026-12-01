@@ -41,6 +41,12 @@ public struct HostKeyImport: Sendable, Equatable, Codable {
     }
 }
 
+// The key never reaches a log through string interpolation (INV-8).
+extension HostKeyImport: CustomStringConvertible, CustomDebugStringConvertible {
+    public var description: String { "HostKeyImport(key_id: \(keyID), team_id: \(teamID), private_key_pem: redacted)" }
+    public var debugDescription: String { description }
+}
+
 /// `host.pairing_issued`: the pairing URI to render as a QR code.
 public struct HostPairingIssued: Sendable, Equatable, Codable {
     public var requestID: WireID

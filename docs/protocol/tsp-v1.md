@@ -148,9 +148,13 @@ Direction: C→H client to host, H→C host to client. Codes are grouped by area
 
 `0x0100–0x01FF` is the `host.*` range: accepted only on the local Unix socket. On a TCP connection the host
 answers `Error(host.local_only, ref: request_id)` and ignores the request. The pairing handlers
-(`host.pairing_issue`, `host.pairing_cancel`, `host.device_list`, `host.device_revoke`) landed with story 1.9; until
-the other handlers land (story 1.6) the host accepts the remaining `host.*` requests on the Unix socket and ignores
-them: no answer, no error.
+(`host.pairing_issue`, `host.pairing_cancel`, `host.device_list`, `host.device_revoke`) landed with story 1.9 and
+`host.key_import` with E03 story 4; until the other handlers land (story 1.6) the host accepts the remaining
+`host.*` requests on the Unix socket and ignores them: no answer, no error.
+
+`PushRegister` is accepted only from a paired remote device; on the local socket or a pairing connection it is
+ignored. An invalid field (token not hex, unknown environment, bundle id outside `fr.lauriat.tether.*`) is ignored
+too, and the connection stays open (`docs/contracts/push-payload.md` §6).
 
 ## 6. Field lists
 
@@ -305,7 +309,7 @@ belong to story 1.6 (handlers) and 1.9 (pairing).
 
 | Message | Keys | Answer |
 |---|---|---|
-| host.key_import | request_id R; key_id string R; team_id string R; private_key_pem string R (never logged) | host.ok |
+| host.key_import | request_id R; key_id string R; team_id string R; private_key_pem string R (never logged) | host.ok, or `Error(push.key_invalid)` (non-fatal) |
 | host.pairing_issue | request_id R | host.pairing_issued |
 | host.pairing_issued | request_id R; uri string R (`tether://pair?...`); expires_at ms R | — |
 | host.pairing_cancel | request_id R | host.ok |
@@ -336,6 +340,7 @@ after the frame is sent.
 | `session.not_found` | no | Unknown `session_id` (`ref` = the id) |
 | `approval.not_pending` | no | Late or replayed approval answer (`ref` = `request_id`) |
 | `host.local_only` | no | `host.*` received on a TCP connection |
+| `push.key_invalid` | no | `host.key_import` refused: team id, key id or `.p8` key not valid; nothing stored (`ref` = `request_id`) |
 
 Receivers accept unknown codes and use `fatal` to decide whether to expect a close.
 

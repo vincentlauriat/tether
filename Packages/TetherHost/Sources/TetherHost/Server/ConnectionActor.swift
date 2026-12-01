@@ -44,6 +44,8 @@ struct ConnectionHooks: Sendable {
     var pairComplete: @Sendable (PairComplete, Data) async -> Result<PairAccepted, PairingError>
     /// The event head and the replay for a `Hello.ev_ack` (`docs/contracts/agent-events-v1.md` §5).
     var eventReplay: @Sendable (UInt64?) async -> AgentEventLog.Replay = ConnectionHooks.noEvents
+    /// Records a `PushRegister` from the paired remote device named by the first argument (E03 story 4).
+    var pushRegister: @Sendable (String, PushRegister) async -> Void = { _, _ in }
 
     static let none = ConnectionHooks(hostRequest: { _ in nil }, pairComplete: { _, _ in .failure(.noLiveCode) })
 
@@ -274,6 +276,13 @@ actor ConnectionActor {
             }
             let (_, inNext) = await session.acceptInput(device: deviceID, seq: frame.seq, bytes: frame.bytes)
             enqueue(.inputAck(InputAck(sessionID: frame.sessionID, inNext: inNext)))
+        case .pushRegister(let registration):
+            // Only a paired remote device has a token worth keeping; the Mac's own socket and pairing links do not.
+            if case .remote = kind {
+                await hooks.pushRegister(deviceID, registration)
+            } else {
+                logger.debug("ignored PushRegister on a connection that is not a paired device")
+            }
         case .resize(let resize):
             guard let session = await registry.session(resize.sessionID) else {
                 notFound(resize.sessionID)

@@ -97,8 +97,15 @@ A missing file means no device; an unreadable or invalid file is an error (`Pair
 | `name` | string | R | Device name from `PairComplete`, cleaned (≤ 64 characters) |
 | `paired_at` | ISO 8601 | R | |
 
-Unknown keys are ignored on read and, until E03 models them, not carried over by the next rewrite. The pairing code
-is never written here or anywhere under the root.
+| `push` | object | O | The device's APNs registration (E03 story 4), from its last valid `PushRegister` |
+
+`push` holds `token` (lowercase hex), `environment` (`sandbox` or `production`), `bundle_id`, `registered_at`
+(ISO 8601) and, once APNs answered that the token is dead, `invalid_at` (ISO 8601). A device whose `push` is missing
+or has `invalid_at` is not reachable by push. A new `PushRegister` replaces the object. Rules:
+`docs/contracts/push-payload.md` §5, §6. The APNs `.p8` key is never here (Keychain only).
+
+Unknown keys are ignored on read and not carried over by the next rewrite. The pairing code is never written here
+or anywhere under the root.
 
 ### `resume` line (story 1.5, R10 / OKR-2 host side)
 

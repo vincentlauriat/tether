@@ -39,18 +39,22 @@ public struct PairedDevice: Sendable, Equatable, Codable {
     public var spki: Data
     public var name: String
     public var pairedAt: Date
+    /// The device's APNs registration (`PushRegister`, E03 story 4), if it sent one.
+    public var push: PushRegistration?
 
-    public init(deviceID: String, spki: Data, name: String, pairedAt: Date) {
+    public init(deviceID: String, spki: Data, name: String, pairedAt: Date, push: PushRegistration? = nil) {
         self.deviceID = deviceID
         self.spki = spki
         self.name = name
         self.pairedAt = pairedAt
+        self.push = push
     }
 
     enum CodingKeys: String, CodingKey {
         case deviceID = "device_id"
         case spki, name
         case pairedAt = "paired_at"
+        case push
     }
 
     public init(from decoder: any Decoder) throws {
@@ -59,6 +63,9 @@ public struct PairedDevice: Sendable, Equatable, Codable {
         spki = try container.decode(Base64URLBytes.self, forKey: .spki).data
         name = try container.decode(String.self, forKey: .name)
         pairedAt = try container.decode(Date.self, forKey: .pairedAt)
+        // A push record this build cannot read must not lock the owner out of his paired devices: drop it, and the
+        // device registers again on its next connection.
+        push = (try? container.decodeIfPresent(PushRegistration.self, forKey: .push)) ?? nil
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -67,6 +74,7 @@ public struct PairedDevice: Sendable, Equatable, Codable {
         try container.encode(Base64URLBytes(spki), forKey: .spki)
         try container.encode(name, forKey: .name)
         try container.encode(pairedAt, forKey: .pairedAt)
+        try container.encodeIfPresent(push, forKey: .push)
     }
 
     /// The wire record (`host.devices`).
@@ -243,6 +251,42 @@ public actor PairingStore {
         try write(updated)
         logger.info("revoked device \(deviceID, privacy: .public)")
         return device
+    }
+
+    // MARK: - Push tokens (E03 story 4)
+
+    /// Records `registration` for a paired device, replacing its previous one. Returns false for an unknown device.
+    @discardableResult
+    public func registerPush(deviceID: String, _ registration: PushRegistration) throws(PairingError) -> Bool {
+        guard let index = paired.firstIndex(where: { $0.deviceID == deviceID }) else { return false }
+        guard paired[index].push != registration else { return true }
+        var updated = paired
+        updated[index].push = registration
+        try write(updated)
+        paired = updated
+        logger.info("push token registered for device \(deviceID, privacy: .public)")
+        return true
+    }
+
+    /// Marks `token` invalid for `deviceID` (APNs answered `BadDeviceToken`, `Unregistered`, …): the device no
+    /// longer counts as reachable by push until it registers again.
+    public func invalidatePush(deviceID: String, token: String, at date: Date) throws(PairingError) {
+        guard let index = paired.firstIndex(where: { $0.deviceID == deviceID }),
+              let push = paired[index].push, push.token == token, push.invalidAt == nil else { return }
+        var updated = paired
+        updated[index].push?.invalidAt = date
+        try write(updated)
+        paired = updated
+        logger.notice("push token of device \(deviceID, privacy: .public) marked invalid")
+    }
+
+    /// Every paired device with a valid push token.
+    public func pushTargets() -> [PushTarget] {
+        paired.compactMap { device in
+            guard let push = device.push, push.invalidAt == nil else { return nil }
+            return PushTarget(deviceID: device.deviceID, token: push.token, environment: push.environment,
+                              bundleID: push.bundleID)
+        }
     }
 
     private func write(_ devices: [PairedDevice]) throws(PairingError) {

@@ -100,3 +100,4 @@ The UJ-2 round-trip with the app open: `ApprovalBroker`, the `Approval*` TSP han
 - Assumption: the Mac's own Unix-socket client does not count as "a paired device with a live connection" for the no-decision rule; only remote devices do, so a request raised while Tether.app is open still shows the local prompt when no phone can answer.
 - Handoff: story 4 relies on criterion 6 to show the tapped request; epic-multi-agent-cockpit stories 2 and 3 place this card.
 - Risk high: approval integrity (INV-7) and the mistaken-approvals counter-metric. Extra check: two simulators answer the same request within 50 ms and exactly one decision reaches Claude Code.
+- Handoff from story 4: when ApprovalBroker raises an Approval, call PushService.notify(.approval, sessionID:, requestID:, connectedDevices:) so the alert carries the real request_id, and use PushService.isReachable(deviceID:) (valid token and key ready) for the no-decision rule (docs/contracts/push-payload.md §2).
