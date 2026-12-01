@@ -40,6 +40,19 @@ When this document and the code disagree, that is a bug in one of them.
 Story 1.4 writes `sessions/` and reads `host.json`. The other files are named here so their owners add them
 to this layout without inventing another one; each owner extends the matching section below.
 
+### `tetherd.sock` (story 1.5)
+
+The local TSP socket (`docs/protocol/tsp-v1.md` §1), served by `TSPServer` over `TetherTransport.UnixSocketListener`.
+
+- The path must fit in `sun_path` with its terminating NUL (at most 103 bytes). Tests use a short `/tmp` path.
+- At start an existing socket at the path is unlinked; any other file type there (regular file, directory,
+  symlink, checked with `lstat`) is refused and left alone.
+- `bind`, then `chmod 0600`, then `listen`, so no peer can connect before the mode is set. Every socket is
+  close-on-exec and non-blocking, and accepted sockets set `SO_NOSIGPIPE`.
+- A peer whose `getpeereid` uid differs from the host's is closed before a byte is read or written. A same-uid peer
+  is the device `local`.
+- The host unlinks the path when it stops listening (only if it is still the socket it bound).
+
 ## 3. `host.json`
 
 A JSON object. Story 1.4 reads only the session keys below; a missing file, a missing key or an unreadable file
@@ -60,7 +73,26 @@ Writing `host.json` (atomically, 0600) belongs to story 1.6 (`host.settings_set`
 - `events.jsonl`: the host event log, one JSON object per line, behind the `ev_seq` ring (AD-7), rotated at 16 MiB.
   Fields belong to E03 (`docs/contracts/agent-events-v1.md`).
 - `metrics.jsonl`: local metrics, one JSON object per line (`os_signpost` interval results for the OKRs). Nothing is
-  uploaded (INV-2). Fields belong to story 1.10 (soak) and E03.
+  uploaded (INV-2). Created 0600 with `O_APPEND`; one `write` per line. Every line has a `metric` key; the other keys
+  depend on it. Further metrics belong to story 1.10 (soak) and E03.
+
+### `resume` line (story 1.5, R10 / OKR-2 host side)
+
+One line per resume: an `Attach`, or one `Hello.resume` cursor, whose first `Replay` or `SnapshotBegin` was written
+to the socket. It mirrors the `os_signpost` interval `resume` (subsystem `fr.lauriat.tether`, category `resume`),
+begun at `resume.start` and ended at `first.frame`. A resume cut short (detach, close) before its first frame writes
+no line.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `metric` | string | `resume` |
+| `at` | int | Unix ms of `resume.start` |
+| `session_id` | uuid string | |
+| `device_id` | string | `local` on the Unix socket |
+| `trigger` | string | `attach` or `hello` |
+| `from_out_seq` | u64 | The client's offset |
+| `path` | string | `replay` or `snapshot` |
+| `duration_ms` | number | `resume.start` → `first.frame`, in ms (µs precision) |
 
 ## 5. `sessions/<session_id>/meta.json`
 

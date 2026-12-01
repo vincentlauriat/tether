@@ -61,6 +61,9 @@ public final class SwiftTermScreenModel {
         TerminalOptions(cols: columns, rows: rows)
     }
 
+    /// The window title the program last set (OSC 0 or OSC 2), if any.
+    public var title: String? { delegate.title }
+
     /// Parses PTY output.
     public func feed(_ data: Data) {
         guard !data.isEmpty else { return }
@@ -149,11 +152,13 @@ public final class SwiftTermScreenModel {
 
 /// Drops what the terminal would send back to the program (device reports, query answers): the host model only
 /// mirrors the screen; the attached client's terminal answers queries. Tracks DECTCEM, which SwiftTerm reports only
-/// through these callbacks.
+/// through these callbacks, and the window title.
 private final class ReplySink: TerminalDelegate {
     var cursorHidden = false
+    var title: String?
 
     func send(source: Terminal, data: ArraySlice<UInt8>) {}
     func showCursor(source: Terminal) { cursorHidden = false }
     func hideCursor(source: Terminal) { cursorHidden = true }
+    func setTerminalTitle(source: Terminal, title: String) { self.title = title }
 }

@@ -4,6 +4,7 @@ import Foundation
 import os
 import Synchronization
 import TetherCore
+import TetherTransport
 
 /// How a PTY child ended.
 public enum PTYExitStatus: Sendable, Equatable {
@@ -68,10 +69,6 @@ final class PTYProcess: @unchecked Sendable {
     /// Bytes handed to `output` per read wakeup at most, so one busy session cannot starve its queue.
     private static let maxChunk = 256 * 1024
 
-    /// Serializes `forkpty` with setting the new master close-on-exec, so a concurrent spawn in this process
-    /// cannot inherit another session's master.
-    private static let spawnLock = Mutex(())
-
     private init(pid: pid_t, fd: Int32, label: String) {
         self.pid = pid
         self.fd = fd
@@ -115,7 +112,9 @@ final class PTYProcess: @unchecked Sendable {
         sigemptyset(&emptyMask)
         var size = winsize(ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0)
 
-        let result: Result<(pid_t, Int32), HostSessionError> = spawnLock.withLock { _ in
+        let result: Result<(pid_t, Int32), HostSessionError> = DescriptorCreationLock.shared.withLock { _ in
+            // `forkpty` and the new master's close-on-exec under the process-wide descriptor lock, so a concurrent
+            // spawn cannot inherit another session's master, nor a socket TetherTransport is creating.
             var master: Int32 = -1
             let pid = forkpty(&master, nil, nil, &size)
             if pid < 0 {

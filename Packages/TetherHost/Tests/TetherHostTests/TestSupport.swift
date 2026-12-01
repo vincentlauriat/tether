@@ -25,9 +25,11 @@ func withTempRoot<T>(_ body: (URL) async throws -> T) async throws -> T {
 /// A registry on `root`; always shut down (every child reaped) after `body`, even when it throws.
 func withRegistry<T>(root: URL, settings: HostSettings? = nil, flushInterval: Duration = .milliseconds(200),
                      clock: @escaping @Sendable () -> Date = { Date() },
+                     killGrace: Duration = SessionRegistry.defaultKillGrace,
                      _ body: (SessionRegistry, HostStorage) async throws -> T) async throws -> T {
     let storage = HostStorage(root: root)
-    let registry = try SessionRegistry(storage: storage, settings: settings, flushInterval: flushInterval, clock: clock)
+    let registry = try SessionRegistry(storage: storage, settings: settings, flushInterval: flushInterval, clock: clock,
+                                       killGrace: killGrace)
     do {
         let result = try await body(registry, storage)
         await registry.shutdown()

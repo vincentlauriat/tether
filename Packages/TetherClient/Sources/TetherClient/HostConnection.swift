@@ -1,17 +1,441 @@
+import Foundation
+import os
 import TetherCore
 import TetherTransport
 
-/// Placeholder for the client's connection to a paired host. Later stories add connect, resume and replay.
-public actor HostConnection {
-    /// Port the client dials on the host.
-    public nonisolated let port: UInt16
+/// What a `HostConnection` reports, in arrival order.
+public enum ClientEvent: Sendable, Equatable {
+    case welcome(Welcome)
+    case sessionList([SessionInfo])
+    case sessionUpdate(SessionUpdate)
+    case sessionCreated(SessionCreated)
+    /// `Replay` bytes not rendered before, starting at `seq`. Empty for the end-of-resume marker (or a frame that
+    /// held only bytes already rendered).
+    case replay(sessionID: WireID, seq: UInt64, bytes: Data)
+    /// Live `Output` bytes not rendered before, starting at `seq`.
+    case output(sessionID: WireID, seq: UInt64, bytes: Data)
+    /// The client resets its terminal to `cols`×`rows`; chunks follow.
+    case snapshotBegin(SnapshotBegin)
+    case snapshotChunk(sessionID: WireID, bytes: Data)
+    case snapshotEnd(SnapshotEnd)
+    case inputAck(InputAck)
+    case pong(Pong)
+    case error(ProtocolError)
+    /// The connection closed (peer close, local `disconnect()`, or a frame that did not decode).
+    case disconnected
+}
 
-    public init(port: UInt16 = TetherConstants.tspPort) {
+/// Errors of `HostConnection`.
+public enum HostConnectionError: Error, Sendable, Equatable {
+    case notConnected
+    case alreadyConnected
+    /// The connection closed before the answer arrived.
+    case connectionClosed
+    /// The host answered with this error.
+    case rejected(ProtocolError)
+    case transport(UnixSocketError)
+}
+
+/// The client's connection to a host (AD-3): today the local Unix socket, later TCP + TLS (story 1.8).
+///
+/// - Output: per session it tracks `renderedOffset` (exclusive) and drops bytes below it, so a resend or a frame
+///   still in flight from an earlier attachment is never rendered twice; a frame starting above it is a protocol
+///   error and closes the connection.
+/// - Input: numbered per session from 0 (`in_seq`), kept until an `InputAck` covers it; after an `Attach` or a
+///   `Hello.resume` the first `InputAck` triggers a resend of what is still unacked (TSP §8).
+/// - `Ack{out_ack}` goes out every 250 ms, or as soon as 256 KiB have been rendered since the last one.
+public actor HostConnection {
+    /// Port the client dials on the host (TCP transport, story 1.8).
+    public nonisolated let port: UInt16
+    /// `Hello.device_id`. The Unix socket is always the local device.
+    public nonisolated let deviceID: String
+    public nonisolated let appVersion: String
+    /// Everything received, in order. Never finishes: one stream across reconnects.
+    public nonisolated let events: AsyncStream<ClientEvent>
+
+    public static let ackInterval: Duration = .milliseconds(250)
+    public static let ackBytes: UInt64 = 256 * 1024
+
+    private nonisolated let eventsContinuation: AsyncStream<ClientEvent>.Continuation
+    private let logger = Logger(subsystem: TetherConstants.logSubsystem, category: "client")
+
+    private var socket: UnixSocketConnection?
+    private var socketPath: String?
+    private var generation: UInt64 = 0
+    private var tasks: [Task<Void, Never>] = []
+    private var handshake: Handshake = .idle
+    private var createWaiters: [WireID: CheckedContinuation<SessionInfo, any Error>] = [:]
+    private var streams: [WireID: StreamState] = [:]
+
+    /// The last `Welcome` received.
+    public private(set) var welcome: Welcome?
+    /// Frames that started past the rendered offset (protocol errors); tests expect 0.
+    public private(set) var gapCount = 0
+
+    private enum Handshake {
+        case idle
+        case waiting(CheckedContinuation<Welcome, any Error>?)
+        case done
+        case failed(HostConnectionError)
+    }
+
+    private struct StreamState {
+        var attached = false
+        /// Exclusive: the first byte not rendered yet.
+        var outNext: UInt64 = 0
+        var ackedOut: UInt64 = 0
+        /// The next `in_seq` to assign.
+        var inSeq: UInt64 = 0
+        /// Sent input not yet covered by an `InputAck`, in order.
+        var unacked: [DataFrame] = []
+        var resendOnAck = false
+
+        var lowestUnacked: UInt64 { unacked.first?.seq ?? inSeq }
+    }
+
+    public init(port: UInt16 = TetherConstants.tspPort, deviceID: String = "local", appVersion: String = "0.1.0") {
         self.port = port
+        self.deviceID = deviceID
+        self.appVersion = appVersion
+        (events, eventsContinuation) = AsyncStream.makeStream(of: ClientEvent.self)
     }
 
     /// Transport identity the connection will present.
     public var transportIdentity: TransportIdentity {
         TransportIdentity(port: port)
+    }
+
+    public var isConnected: Bool { socket != nil }
+
+    // MARK: - Connection
+
+    /// Dials the Unix socket, sends `Hello` (with `resume` cursors) and waits for `Welcome`.
+    @discardableResult
+    public func connect(socketPath: String, resume: [ResumeCursor] = []) async throws(HostConnectionError) -> Welcome {
+        guard socket == nil else { throw .alreadyConnected }
+        let socket: UnixSocketConnection
+        do {
+            socket = try UnixSocketConnection.connect(path: socketPath)
+        } catch {
+            throw .transport(error)
+        }
+        self.socket = socket
+        self.socketPath = socketPath
+        generation += 1
+        let generation = generation
+        handshake = .waiting(nil)
+        tasks.append(Task { await self.readLoop(socket, generation: generation) })
+        for cursor in resume {
+            streams[cursor.sessionID, default: StreamState()].resendOnAck = true
+        }
+        send(.hello(Hello(protoMin: VersionNegotiation.current, protoMax: VersionNegotiation.current,
+                          deviceID: deviceID, appVersion: appVersion, resume: resume)))
+        let welcome: Welcome
+        do {
+            welcome = try await waitForWelcome()
+        } catch let error as HostConnectionError {
+            throw error
+        } catch {
+            throw .connectionClosed
+        }
+        tasks.append(Task { await self.ackLoop(generation: generation) })
+        return welcome
+    }
+
+    /// Reconnects to the last socket path, resuming every session that was attached: `Hello.resume` carries each
+    /// one's rendered offset and lowest unacked `in_seq`.
+    @discardableResult
+    public func reconnect() async throws(HostConnectionError) -> Welcome {
+        guard let socketPath else { throw .notConnected }
+        let resume = streams.filter(\.value.attached).map { id, stream in
+            ResumeCursor(sessionID: id, outAck: stream.outNext, inNext: stream.lowestUnacked)
+        }.sorted { $0.sessionID.string < $1.sessionID.string }
+        return try await connect(socketPath: socketPath, resume: resume)
+    }
+
+    /// Closes the connection. Session state (offsets, unacked input, attachments) is kept for `reconnect()`.
+    public func disconnect() {
+        connectionEnded(generation: generation)
+    }
+
+    private func waitForWelcome() async throws -> Welcome {
+        switch handshake {
+        case .done:
+            if let welcome { return welcome }
+            throw HostConnectionError.connectionClosed
+        case .failed(let error):
+            throw error
+        case .idle, .waiting:
+            return try await withCheckedThrowingContinuation { continuation in
+                handshake = .waiting(continuation)
+            }
+        }
+    }
+
+    private func finishHandshake(_ result: Result<Welcome, HostConnectionError>) {
+        let waiter: CheckedContinuation<Welcome, any Error>?
+        if case .waiting(let pending) = handshake { waiter = pending } else { waiter = nil }
+        switch result {
+        case .success(let welcome):
+            self.welcome = welcome
+            handshake = .done
+            waiter?.resume(returning: welcome)
+        case .failure(let error):
+            handshake = .failed(error)
+            waiter?.resume(throwing: error)
+        }
+    }
+
+    private func readLoop(_ socket: UnixSocketConnection, generation: UInt64) async {
+        var decoder = FrameDecoder()
+        reading: while let data = await socket.read() {
+            decoder.append(data)
+            while true {
+                let message: TSPMessage?
+                do {
+                    message = try decoder.next()
+                } catch {
+                    // Every decoder error is terminal (TSP §2): close, no Error frame needed.
+                    logger.error("closing: undecodable frame from the host (\(error.wireCode, privacy: .public))")
+                    break reading
+                }
+                guard let message else { break }
+                guard self.generation == generation else { return }
+                handle(message)
+                guard self.generation == generation, self.socket != nil else { return }
+            }
+        }
+        connectionEnded(generation: generation)
+    }
+
+    private func connectionEnded(generation: UInt64) {
+        guard generation == self.generation, let socket else { return }
+        socket.close()
+        self.socket = nil
+        for task in tasks { task.cancel() }
+        tasks.removeAll()
+        if case .waiting = handshake {
+            finishHandshake(.failure(.connectionClosed))
+        }
+        let waiters = createWaiters.values
+        createWaiters.removeAll()
+        for waiter in waiters { waiter.resume(throwing: HostConnectionError.connectionClosed) }
+        eventsContinuation.yield(.disconnected)
+    }
+
+    // MARK: - Requests
+
+    /// `SessionCreate`; returns the new session (`SessionCreated`).
+    public func createSession(argv: [String], cwd: String? = nil, cols: UInt16 = 80, rows: UInt16 = 24,
+                              name: String? = nil) async throws(HostConnectionError) -> SessionInfo {
+        guard socket != nil else { throw .notConnected }
+        let requestID = WireID.makeV7()
+        send(.sessionCreate(SessionCreate(requestID: requestID, argv: argv, cols: cols, rows: rows, cwd: cwd,
+                                          name: name)))
+        do {
+            return try await withCheckedThrowingContinuation { continuation in
+                createWaiters[requestID] = continuation
+            }
+        } catch let error as HostConnectionError {
+            throw error
+        } catch {
+            throw .connectionClosed
+        }
+    }
+
+    /// `SessionKill`.
+    public func kill(_ sessionID: WireID) throws(HostConnectionError) {
+        guard socket != nil else { throw .notConnected }
+        send(.sessionKill(SessionKill(sessionID: sessionID)))
+    }
+
+    /// `Attach` from `from` (default: the rendered offset). Unacked input is resent after the host's `InputAck`.
+    public func attach(_ sessionID: WireID, from: UInt64? = nil) throws(HostConnectionError) {
+        guard socket != nil else { throw .notConnected }
+        var stream = streams[sessionID] ?? StreamState()
+        if let from {
+            stream.outNext = from
+            stream.ackedOut = min(stream.ackedOut, from)
+        }
+        stream.attached = true
+        stream.resendOnAck = true
+        streams[sessionID] = stream
+        send(.attach(Attach(sessionID: sessionID, fromOutSeq: stream.outNext, inNext: stream.lowestUnacked)))
+    }
+
+    /// `Detach`. Frames already in flight are still rendered (deduplicated by offset).
+    public func detach(_ sessionID: WireID) throws(HostConnectionError) {
+        guard socket != nil else { throw .notConnected }
+        streams[sessionID, default: StreamState()].attached = false
+        send(.detach(Detach(sessionID: sessionID)))
+    }
+
+    /// Types `bytes`: numbered from the session's next `in_seq` and kept until acked. Sent now when connected,
+    /// otherwise on the next attach or reconnect.
+    public func send(input bytes: Data, to sessionID: WireID) {
+        guard !bytes.isEmpty else { return }
+        var stream = streams[sessionID] ?? StreamState()
+        guard let frames = try? DataChunker.frames(sessionID: sessionID, startSeq: stream.inSeq, bytes: bytes) else {
+            logger.fault("in_seq overflow")
+            return
+        }
+        stream.inSeq += UInt64(bytes.count)
+        stream.unacked += frames
+        streams[sessionID] = stream
+        for frame in frames {
+            send(.input(frame))
+        }
+    }
+
+    /// `Resize`.
+    public func resize(_ sessionID: WireID, cols: UInt16, rows: UInt16) throws(HostConnectionError) {
+        guard socket != nil else { throw .notConnected }
+        send(.resize(Resize(sessionID: sessionID, cols: cols, rows: rows)))
+    }
+
+    /// `Ping`; the host's `Pong` arrives as an event.
+    public func ping(id: UInt64) throws(HostConnectionError) {
+        guard socket != nil else { throw .notConnected }
+        send(.ping(Ping(id: id, sentAt: Self.nowMillis())))
+    }
+
+    /// Exclusive offset of the session's rendered output.
+    public func renderedOffset(_ sessionID: WireID) -> UInt64 {
+        streams[sessionID]?.outNext ?? 0
+    }
+
+    /// Input sent and not acked yet, in bytes.
+    public func unackedInputCount(_ sessionID: WireID) -> Int {
+        streams[sessionID]?.unacked.reduce(0) { $0 + $1.bytes.count } ?? 0
+    }
+
+    // MARK: - Receiving
+
+    private func handle(_ message: TSPMessage) {
+        switch message {
+        case .welcome(let welcome):
+            finishHandshake(.success(welcome))
+            eventsContinuation.yield(.welcome(welcome))
+        case .error(let error):
+            if case .waiting = handshake {
+                finishHandshake(.failure(.rejected(error)))
+            }
+            if let ref = error.ref, let id = WireID(string: ref), let waiter = createWaiters.removeValue(forKey: id) {
+                waiter.resume(throwing: HostConnectionError.rejected(error))
+            }
+            eventsContinuation.yield(.error(error))
+        case .sessionList(let list):
+            eventsContinuation.yield(.sessionList(list.sessions))
+        case .sessionUpdate(let update):
+            eventsContinuation.yield(.sessionUpdate(update))
+        case .sessionCreated(let created):
+            createWaiters.removeValue(forKey: created.requestID)?.resume(returning: created.session)
+            eventsContinuation.yield(.sessionCreated(created))
+        case .replay(let frame):
+            render(frame, replay: true)
+        case .output(let frame):
+            render(frame, replay: false)
+        case .snapshotBegin(let begin):
+            var stream = streams[begin.sessionID] ?? StreamState()
+            stream.outNext = begin.snapSeq
+            streams[begin.sessionID] = stream
+            eventsContinuation.yield(.snapshotBegin(begin))
+        case .snapshotChunk(let frame):
+            eventsContinuation.yield(.snapshotChunk(sessionID: frame.sessionID, bytes: frame.bytes))
+        case .snapshotEnd(let end):
+            eventsContinuation.yield(.snapshotEnd(end))
+        case .inputAck(let ack):
+            handleInputAck(ack)
+            eventsContinuation.yield(.inputAck(ack))
+        case .ping(let ping):
+            send(.pong(Pong(echoing: ping)))
+        case .pong(let pong):
+            eventsContinuation.yield(.pong(pong))
+        default:
+            logger.debug("ignored \(message.type.name, privacy: .public)")
+        }
+    }
+
+    private func render(_ frame: DataFrame, replay: Bool) {
+        var stream = streams[frame.sessionID] ?? StreamState()
+        guard frame.seq <= stream.outNext else {
+            gapCount += 1
+            logger.error("closing: output starts past the rendered offset")
+            connectionEnded(generation: generation)
+            return
+        }
+        let end = frame.seq + UInt64(frame.bytes.count)
+        var fresh = Data()
+        if end > stream.outNext {
+            fresh = Data(frame.bytes.dropFirst(Int(stream.outNext - frame.seq)))
+        }
+        let seq = stream.outNext
+        stream.outNext = max(stream.outNext, end)
+        streams[frame.sessionID] = stream
+        if replay {
+            eventsContinuation.yield(.replay(sessionID: frame.sessionID, seq: seq, bytes: fresh))
+        } else if !fresh.isEmpty {
+            eventsContinuation.yield(.output(sessionID: frame.sessionID, seq: seq, bytes: fresh))
+        }
+        if stream.outNext - stream.ackedOut >= Self.ackBytes {
+            sendAck(frame.sessionID)
+        }
+    }
+
+    private func handleInputAck(_ ack: InputAck) {
+        var stream = streams[ack.sessionID] ?? StreamState()
+        var kept: [DataFrame] = []
+        for frame in stream.unacked {
+            let end = frame.seq + UInt64(frame.bytes.count)
+            guard end > ack.inNext else { continue }
+            if frame.seq < ack.inNext {
+                kept.append(DataFrame(sessionID: frame.sessionID, seq: ack.inNext,
+                                      bytes: Data(frame.bytes.dropFirst(Int(ack.inNext - frame.seq)))))
+            } else {
+                kept.append(frame)
+            }
+        }
+        stream.unacked = kept
+        // The host's cursor wins (TSP §8): never number new input below it.
+        stream.inSeq = max(stream.inSeq, ack.inNext)
+        let resend = stream.resendOnAck
+        stream.resendOnAck = false
+        streams[ack.sessionID] = stream
+        if resend {
+            for frame in kept {
+                send(.input(frame))
+            }
+        }
+    }
+
+    private func ackLoop(generation: UInt64) async {
+        while !Task.isCancelled, generation == self.generation {
+            try? await Task.sleep(for: Self.ackInterval)
+            guard !Task.isCancelled, generation == self.generation, socket != nil else { return }
+            for (id, stream) in streams where stream.attached && stream.outNext > stream.ackedOut {
+                sendAck(id)
+            }
+        }
+    }
+
+    private func sendAck(_ sessionID: WireID) {
+        guard var stream = streams[sessionID] else { return }
+        stream.ackedOut = stream.outNext
+        streams[sessionID] = stream
+        send(.ack(Ack(sessionID: sessionID, outAck: stream.outNext)))
+    }
+
+    /// Queues one frame on the socket, in call order. Dropped when disconnected.
+    private func send(_ message: TSPMessage) {
+        guard let socket else { return }
+        do {
+            socket.send(try message.encodedFrame())
+        } catch {
+            logger.fault("cannot encode \(message.type.name, privacy: .public)")
+        }
+    }
+
+    private static func nowMillis() -> Int64 {
+        Int64((Date().timeIntervalSince1970 * 1000).rounded())
     }
 }

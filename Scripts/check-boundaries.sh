@@ -96,7 +96,10 @@ for rel, path in swift_files():
             failures.append(f"{where}: package swift-certificates ({module}) may be used only by TetherTransport")
         if module.startswith("NIO") and not under(rel, "Packages/TetherHost/"):
             failures.append(f"{where}: package swift-nio ({module}) may be used only by TetherHost")
-        if module in ("TetherUI", "TetherClient") and under(rel, "Packages/TetherCore/", "Packages/TetherHost/", "Apps/tetherd/"):
+        # TetherHost's tests drive the host end to end through the real client (story 1.5); its sources never may.
+        client_in_host_tests = module == "TetherClient" and under(rel, "Packages/TetherHost/Tests/")
+        if module in ("TetherUI", "TetherClient") and not client_in_host_tests and under(
+                rel, "Packages/TetherCore/", "Packages/TetherHost/", "Apps/tetherd/"):
             failures.append(f"{where}: {module} is above this module in the spine")
 
 # ---------------------------------------------------------------- package manifests

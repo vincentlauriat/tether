@@ -96,6 +96,13 @@ printf 'import SwiftTerm\n' | cat - "$WORK/core.bak" > "$core"
 expect_fail "boundaries: TetherCore imports SwiftTerm" "SwiftTerm" "$SCRIPTS/check-boundaries.sh" --root "$tree"
 cp "$WORK/core.bak" "$core"
 
+host="$tree/Packages/TetherHost/Sources/TetherHost/HostDaemon.swift"
+cp "$host" "$WORK/host.bak"
+printf 'import TetherClient\n' | cat - "$WORK/host.bak" > "$host"
+expect_fail "boundaries: TetherHost sources import TetherClient" "TetherClient is above this module" \
+    "$SCRIPTS/check-boundaries.sh" --root "$tree"
+cp "$WORK/host.bak" "$host"
+
 cp "$tree/project.yml" "$WORK/project.bak"
 python3 -I - "$tree/project.yml" <<'PY'
 import sys

@@ -1,0 +1,545 @@
+import Foundation
+import os
+import TetherCore
+import TetherTransport
+
+/// One TSP peer on the local Unix socket: the implicit device `local` (AD-3).
+///
+/// - Reader: decodes frames with `FrameDecoder`; any decoder error is terminal (`Error{fatal}`, then close).
+/// - Writer: drains a `LaneQueue` one frame per socket write, control before input before bulk (AD-6).
+/// - Attachments: one pull loop per attached session over the session's ring (`SessionActor.read(from:maxBytes:)`),
+///   enqueuing at most one window of bulk while the connection's queued bulk is below one window. A stalled
+///   client costs the host no memory beyond the ring and two windows.
+/// - Each attachment carries a generation; it may enqueue only while it is the session's current attachment, so a
+///   detached or replaced attachment can never interleave with the next one.
+actor ConnectionActor {
+    /// Time a fatal `Error` frame gets to reach the peer before the socket is closed anyway.
+    static let fatalCloseGrace: Duration = .seconds(2)
+
+    nonisolated let id: UInt64
+    /// The device this connection speaks for: the Unix socket is the local device.
+    nonisolated let deviceID = "local"
+
+    private let socket: UnixSocketConnection
+    private let registry: SessionRegistry
+    private let configuration: TSPServerConfiguration
+    private let metrics: ResumeMetrics
+    private let onClose: @Sendable (UInt64) async -> Void
+    private let onSessionsChanged: @Sendable () async -> Void
+    private let logger = Logger(subsystem: TetherConstants.logSubsystem, category: "server")
+
+    private var queue = LaneQueue()
+    /// Side data of every queued message, per lane, in the same FIFO order as `queue`.
+    private var frameInfo: [[FrameInfo]] = Lane.allCases.map { _ in [] }
+    private var writerWaiter: CheckedContinuation<Void, Never>?
+    private var helloDone = false
+    private var closing = false
+    private var closed = false
+
+    private var bulkBacklogBytes = 0
+    private var backlogWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    private var attachments: [WireID: Attachment] = [:]
+    private var nextGeneration: UInt64 = 0
+    private var pendingResumes: [UInt64: ResumeMetrics.Interval] = [:]
+    private var nextResumeToken: UInt64 = 0
+    private var tasks: [Task<Void, Never>] = []
+
+    // Test counters.
+    /// Bulk frames whose write started (`Output`, `Replay`, `Snapshot*`).
+    private(set) var bulkFramesStarted: UInt64 = 0
+    /// Most bulk frames started between a control frame's enqueue and the start of its write (AD-6: ≤ 1).
+    private(set) var maxBulkFramesAheadOfControl: UInt64 = 0
+    /// Control frames written.
+    private(set) var controlFramesWritten = 0
+    /// Most bulk data bytes ever queued at once (bounded by two windows).
+    private(set) var maxBulkBacklogBytes = 0
+
+    private struct FrameInfo {
+        /// `bulkFramesStarted` when a control frame was enqueued.
+        var controlStamp: UInt64?
+        /// Data bytes this bulk frame adds to the backlog.
+        var bulkBytes = 0
+        /// A resume that ends when this frame has been written.
+        var resumeToken: UInt64?
+    }
+
+    private struct Attachment {
+        var generation: UInt64
+        var task: Task<Void, Never>
+    }
+
+    init(id: UInt64, socket: UnixSocketConnection, registry: SessionRegistry, configuration: TSPServerConfiguration,
+         metrics: ResumeMetrics, onClose: @escaping @Sendable (UInt64) async -> Void,
+         onSessionsChanged: @escaping @Sendable () async -> Void) {
+        self.id = id
+        self.socket = socket
+        self.registry = registry
+        self.configuration = configuration
+        self.metrics = metrics
+        self.onClose = onClose
+        self.onSessionsChanged = onSessionsChanged
+    }
+
+    func start() {
+        tasks.append(Task { await self.readerLoop() })
+        tasks.append(Task { await self.writerLoop() })
+    }
+
+    /// Queues a control frame (`SessionUpdate`, `SessionList`) once `Hello` is done.
+    func send(_ message: TSPMessage) {
+        guard helloDone else { return }
+        enqueue(message)
+    }
+
+    /// Closes the socket and stops every task.
+    func close() {
+        closeNow()
+    }
+
+    var isClosed: Bool { closed }
+
+    // MARK: - Reader
+
+    private func readerLoop() async {
+        var decoder = FrameDecoder()
+        while !closing, !closed {
+            guard let data = await socket.read() else {
+                closeNow()
+                return
+            }
+            decoder.append(data)
+            while !closing, !closed {
+                let message: TSPMessage?
+                do {
+                    message = try decoder.next()
+                } catch {
+                    fail(error, "undecodable frame")
+                    return
+                }
+                guard let message else { break }
+                await handle(message)
+            }
+        }
+    }
+
+    private func handle(_ message: TSPMessage) async {
+        guard helloDone else {
+            guard case .hello(let hello) = message else {
+                fail(.unauthorized, "Hello must be the first frame")
+                return
+            }
+            await handleHello(hello)
+            return
+        }
+        switch message {
+        case .hello:
+            fail(.unauthorized, "Hello was already received")
+        case .ping(let ping):
+            enqueue(.pong(Pong(echoing: ping)))
+        case .pong:
+            break
+        case .error(let error):
+            logger.notice("peer sent \(error.code, privacy: .public) (fatal: \(error.fatal, privacy: .public))")
+            if error.fatal { closeNow() }
+        case .sessionCreate(let create):
+            await handleCreate(create)
+        case .sessionKill(let kill):
+            if !(await registry.kill(kill.sessionID)) { notFound(kill.sessionID) }
+        case .attach(let attach):
+            await startAttachment(attach.sessionID, from: attach.fromOutSeq, inNext: attach.inNext, trigger: .attach)
+        case .detach(let detach):
+            if let attachment = attachments.removeValue(forKey: detach.sessionID) {
+                attachment.task.cancel()
+            } else if await registry.session(detach.sessionID) == nil {
+                notFound(detach.sessionID)
+            }
+        case .ack:
+            // Output cursors matter only for the next resume, which the client states itself.
+            break
+        case .input(let frame):
+            guard let session = await registry.session(frame.sessionID) else {
+                notFound(frame.sessionID)
+                return
+            }
+            let (_, inNext) = await session.acceptInput(device: deviceID, seq: frame.seq, bytes: frame.bytes)
+            enqueue(.inputAck(InputAck(sessionID: frame.sessionID, inNext: inNext)))
+        case .resize(let resize):
+            guard let session = await registry.session(resize.sessionID) else {
+                notFound(resize.sessionID)
+                return
+            }
+            await session.resize(cols: resize.cols, rows: resize.rows)
+        default:
+            if message.type.isHostOnly {
+                // host.* handlers arrive with story 1.6: accepted on this socket and ignored.
+                logger.debug("ignored \(message.type.name, privacy: .public) (no handler yet)")
+            } else {
+                logger.debug("ignored \(message.type.name, privacy: .public) from the client")
+            }
+        }
+    }
+
+    private func handleHello(_ hello: Hello) async {
+        let proto: UInt16
+        do {
+            proto = try VersionNegotiation.negotiate(hello)
+        } catch {
+            fail(error, "no common protocol version (host supports \(VersionNegotiation.hostSupported))")
+            return
+        }
+        if hello.deviceID != deviceID {
+            logger.debug("Hello device_id ignored: the Unix socket is the local device")
+        }
+        helloDone = true
+        let sessions = await registry.list()
+        enqueue(.welcome(Welcome(proto: proto, hostID: configuration.hostID, hostVersion: configuration.hostVersion,
+                                 sessions: sessions, evSeq: 0)))
+        for cursor in hello.resume {
+            await startAttachment(cursor.sessionID, from: cursor.outAck, inNext: cursor.inNext, trigger: .hello)
+        }
+    }
+
+    private func handleCreate(_ create: SessionCreate) async {
+        let argv = configuration.launch(create.argv)
+        let session: SessionActor
+        do {
+            session = try await registry.create(argv: argv, cwd: create.cwd, cols: create.cols, rows: create.rows,
+                                                name: create.name)
+        } catch {
+            // TSP §7 has no non-fatal code for a launch failure in v1: `internal`, fatal.
+            fail(.internalError, "session could not be created: \(Self.describe(error))", ref: create.requestID.string)
+            return
+        }
+        enqueue(.sessionCreated(SessionCreated(requestID: create.requestID, session: await session.info)))
+        await onSessionsChanged()
+    }
+
+    private static func describe(_ error: HostSessionError) -> String {
+        switch error {
+        case .emptyCommand: "empty command"
+        case .executableNotFound: "executable not found"
+        case .invalidWorkingDirectory: "working directory is not a directory"
+        case .spawnFailed(let code): "spawn failed (errno \(code))"
+        case .sessionExited: "session exited"
+        case .registryClosed: "host is shutting down"
+        case .storage(_, let code): "storage error (errno \(code))"
+        }
+    }
+
+    private func notFound(_ id: WireID) {
+        enqueue(.error(ProtocolError(.sessionNotFound, message: "no live session with this id", ref: id.string)))
+    }
+
+    // MARK: - Attachments
+
+    private func startAttachment(_ sessionID: WireID, from: UInt64, inNext: UInt64,
+                                 trigger: ResumeMetrics.Trigger) async {
+        guard let session = await registry.session(sessionID) else {
+            notFound(sessionID)
+            return
+        }
+        attachments.removeValue(forKey: sessionID)?.task.cancel()
+        let hostInNext = await session.inputCursor(device: deviceID, seed: inNext)
+        enqueue(.inputAck(InputAck(sessionID: sessionID, inNext: hostInNext)))
+        nextGeneration += 1
+        let generation = nextGeneration
+        nextResumeToken += 1
+        let token = nextResumeToken
+        pendingResumes[token] = metrics.begin(sessionID: sessionID, deviceID: deviceID, fromOutSeq: from,
+                                              trigger: trigger)
+        let window = configuration.bulkWindow
+        let task = Task {
+            await Self.runAttachment(connection: self, session: session, from: from, generation: generation,
+                                     resumeToken: token, window: window)
+            self.attachmentEnded(sessionID, generation: generation, resumeToken: token)
+        }
+        attachments[sessionID] = Attachment(generation: generation, task: task)
+    }
+
+    private func attachmentEnded(_ sessionID: WireID, generation: UInt64, resumeToken: UInt64) {
+        if attachments[sessionID]?.generation == generation {
+            attachments[sessionID] = nil
+        }
+        // A resume whose first frame never went out (detached, session gone) records nothing.
+        if pendingResumes[resumeToken] != nil, !isTokenQueued(resumeToken) {
+            pendingResumes[resumeToken] = nil
+        }
+    }
+
+    private func isTokenQueued(_ token: UInt64) -> Bool {
+        frameInfo.contains { $0.contains { $0.resumeToken == token } }
+    }
+
+    /// The pull loop of one attachment (TSP §8): replay or snapshot, then live output, window by window.
+    private static func runAttachment(connection: ConnectionActor, session: SessionActor, from: UInt64,
+                                      generation: UInt64, resumeToken: UInt64, window: Int) async {
+        let sessionID = session.id
+        var token: UInt64? = resumeToken
+        var next = from
+        var replayEnd = from
+        var start = await session.attachStart(from: from)
+        while true {
+            // Start (or restart, after falling out of the ring): replay or snapshot, then at least one Replay frame.
+            switch start {
+            case .replay(let replayFrom, let head):
+                next = replayFrom
+                replayEnd = head
+            case .snapshot(let snapshot):
+                guard await sendSnapshot(snapshot, sessionID: sessionID, connection: connection,
+                                         generation: generation, token: token, window: window) else { return }
+                token = nil
+                next = snapshot.snapSeq
+                replayEnd = snapshot.snapSeq
+            }
+            if next == replayEnd {
+                // Nothing missed: an empty Replay tells the client the resume is complete.
+                let marker = TSPMessage.replay(DataFrame(sessionID: sessionID, seq: next, bytes: Data()))
+                guard await connection.enqueueBulk([marker], sessionID: sessionID, generation: generation,
+                                                   resumeToken: token) else { return }
+                token = nil
+            }
+            // Stream from `next`: bytes below `replayEnd` are Replay, the rest live Output.
+            while true {
+                guard await connection.waitForBacklog(below: window, sessionID: sessionID, generation: generation) else {
+                    return
+                }
+                guard let data = await session.read(from: next, maxBytes: window) else {
+                    // Fell out of the ring while paused: repaint and go on from the snapshot.
+                    start = await session.attachStart(from: next)
+                    break
+                }
+                if data.isEmpty {
+                    guard await session.waitForOutput(beyond: next) else { return }
+                    continue
+                }
+                let frames: [TSPMessage]
+                do {
+                    frames = try Self.dataFrames(sessionID: sessionID, from: next, bytes: data, replayEnd: replayEnd)
+                } catch {
+                    return
+                }
+                guard await connection.enqueueBulk(frames, sessionID: sessionID, generation: generation,
+                                                   resumeToken: token) else { return }
+                token = nil
+                next += UInt64(data.count)
+            }
+        }
+    }
+
+    private static func dataFrames(sessionID: WireID, from: UInt64, bytes: Data,
+                                   replayEnd: UInt64) throws(TetherError) -> [TSPMessage] {
+        let replayCount = from < replayEnd ? Int(min(UInt64(bytes.count), replayEnd - from)) : 0
+        var frames: [TSPMessage] = []
+        if replayCount > 0 {
+            frames += try DataChunker.frames(sessionID: sessionID, startSeq: from, bytes: Data(bytes.prefix(replayCount)))
+                .map(TSPMessage.replay)
+        }
+        if replayCount < bytes.count {
+            frames += try DataChunker.frames(sessionID: sessionID, startSeq: from + UInt64(replayCount),
+                                             bytes: Data(bytes.dropFirst(replayCount)))
+                .map(TSPMessage.output)
+        }
+        return frames
+    }
+
+    /// `SnapshotBegin`, the repaint as `SnapshotChunk`s (offsets from 0) window by window, `SnapshotEnd`.
+    private static func sendSnapshot(_ snapshot: ScreenSnapshot, sessionID: WireID, connection: ConnectionActor,
+                                     generation: UInt64, token: UInt64?, window: Int) async -> Bool {
+        let repaint = snapshot.repaint
+        let begin = TSPMessage.snapshotBegin(SnapshotBegin(sessionID: sessionID, snapSeq: snapshot.snapSeq,
+                                                           cols: snapshot.cols, rows: snapshot.rows,
+                                                           totalBytes: UInt64(repaint.count)))
+        guard await connection.enqueueBulk([begin], sessionID: sessionID, generation: generation,
+                                           resumeToken: token) else { return false }
+        var offset = 0
+        while offset < repaint.count {
+            guard await connection.waitForBacklog(below: window, sessionID: sessionID, generation: generation) else {
+                return false
+            }
+            let end = min(offset + window, repaint.count)
+            let part = repaint.subdata(in: (repaint.startIndex + offset)..<(repaint.startIndex + end))
+            guard let chunks = try? DataChunker.frames(sessionID: sessionID, startSeq: UInt64(offset), bytes: part),
+                  await connection.enqueueBulk(chunks.map(TSPMessage.snapshotChunk), sessionID: sessionID,
+                                               generation: generation, resumeToken: nil) else { return false }
+            offset = end
+        }
+        let finish = TSPMessage.snapshotEnd(SnapshotEnd(sessionID: sessionID, snapSeq: snapshot.snapSeq))
+        return await connection.enqueueBulk([finish], sessionID: sessionID, generation: generation, resumeToken: nil)
+    }
+
+    /// Queues bulk frames of the session's current attachment. False when `generation` is stale or the connection
+    /// is closing: the attachment stops.
+    fileprivate func enqueueBulk(_ messages: [TSPMessage], sessionID: WireID, generation: UInt64,
+                                 resumeToken: UInt64?) -> Bool {
+        guard !closing, !closed, attachments[sessionID]?.generation == generation else { return false }
+        for (index, message) in messages.enumerated() {
+            var info = FrameInfo()
+            switch message {
+            case .output(let frame), .replay(let frame), .snapshotChunk(let frame):
+                info.bulkBytes = frame.bytes.count
+            default:
+                break
+            }
+            if index == 0 { info.resumeToken = resumeToken }
+            bulkBacklogBytes += info.bulkBytes
+            maxBulkBacklogBytes = max(maxBulkBacklogBytes, bulkBacklogBytes)
+            push(message, info)
+        }
+        return true
+    }
+
+    /// Waits while the connection's queued bulk is at or above `limit`. False when the attachment is stale, the
+    /// connection is closing or the task is cancelled.
+    fileprivate func waitForBacklog(below limit: Int, sessionID: WireID, generation: UInt64) async -> Bool {
+        while bulkBacklogBytes >= limit {
+            guard isCurrent(sessionID, generation), !Task.isCancelled else { return false }
+            let key = UUID()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    if Task.isCancelled || closing || closed {
+                        continuation.resume()
+                    } else {
+                        backlogWaiters[key] = continuation
+                    }
+                }
+            } onCancel: {
+                Task { await self.releaseBacklogWaiter(key) }
+            }
+        }
+        return isCurrent(sessionID, generation) && !Task.isCancelled
+    }
+
+    private func isCurrent(_ sessionID: WireID, _ generation: UInt64) -> Bool {
+        !closing && !closed && attachments[sessionID]?.generation == generation
+    }
+
+    private func releaseBacklogWaiter(_ key: UUID) {
+        backlogWaiters.removeValue(forKey: key)?.resume()
+    }
+
+    private func releaseAllBacklogWaiters() {
+        let waiters = backlogWaiters.values
+        backlogWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
+
+    // MARK: - Writer
+
+    private func enqueue(_ message: TSPMessage) {
+        guard !closing, !closed else { return }
+        var info = FrameInfo()
+        if message.lane == .control {
+            info.controlStamp = bulkFramesStarted
+        }
+        push(message, info)
+    }
+
+    private func push(_ message: TSPMessage, _ info: FrameInfo) {
+        queue.enqueue(message)
+        frameInfo[message.lane.rawValue].append(info)
+        if let waiter = writerWaiter {
+            writerWaiter = nil
+            waiter.resume()
+        }
+    }
+
+    private func writerLoop() async {
+        while !closed {
+            guard let message = queue.dequeue() else {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    if closed || !queue.isEmpty {
+                        continuation.resume()
+                    } else {
+                        writerWaiter = continuation
+                    }
+                }
+                continue
+            }
+            let info = frameInfo[message.lane.rawValue].removeFirst()
+            switch message.lane {
+            case .bulk:
+                bulkFramesStarted += 1
+            case .control:
+                controlFramesWritten += 1
+                if let stamp = info.controlStamp {
+                    maxBulkFramesAheadOfControl = max(maxBulkFramesAheadOfControl, bulkFramesStarted - stamp)
+                }
+            case .input:
+                break
+            }
+            let frame: Data
+            do {
+                frame = try message.encodedFrame()
+            } catch {
+                logger.fault("cannot encode \(message.type.name, privacy: .public): \(error.wireCode, privacy: .public)")
+                finishBulk(info)
+                continue
+            }
+            do {
+                try await socket.write(frame)
+            } catch {
+                closeNow()
+                return
+            }
+            finishBulk(info)
+            if let token = info.resumeToken, let interval = pendingResumes.removeValue(forKey: token) {
+                let path: ResumeMetrics.Path = if case .snapshotBegin = message { .snapshot } else { .replay }
+                metrics.end(interval, path: path)
+            }
+            if case .error(let error) = message, error.fatal {
+                closeNow()
+                return
+            }
+        }
+    }
+
+    private func finishBulk(_ info: FrameInfo) {
+        guard info.bulkBytes > 0 else { return }
+        bulkBacklogBytes -= info.bulkBytes
+        releaseAllBacklogWaiters()
+    }
+
+    // MARK: - Closing
+
+    /// Terminal error: drop everything queued, send `Error{fatal}` next, then close.
+    private func fail(_ error: TetherError, _ message: String, ref: String? = nil) {
+        guard !closing, !closed else { return }
+        logger.notice("closing connection: \(error.wireCode, privacy: .public) (\(message, privacy: .public))")
+        stopAttachments()
+        queue = LaneQueue()
+        frameInfo = Lane.allCases.map { _ in [] }
+        bulkBacklogBytes = 0
+        releaseAllBacklogWaiters()
+        enqueue(.error(ProtocolError(code: error.wireCode, message: message, fatal: true, ref: ref)))
+        closing = true
+        tasks.append(Task {
+            try? await Task.sleep(for: Self.fatalCloseGrace)
+            self.closeNow()
+        })
+    }
+
+    private func stopAttachments() {
+        for attachment in attachments.values {
+            attachment.task.cancel()
+        }
+        attachments.removeAll()
+    }
+
+    private func closeNow() {
+        guard !closed else { return }
+        closed = true
+        closing = true
+        socket.close()
+        stopAttachments()
+        releaseAllBacklogWaiters()
+        pendingResumes.removeAll()
+        if let waiter = writerWaiter {
+            writerWaiter = nil
+            waiter.resume()
+        }
+        for task in tasks { task.cancel() }
+        let id = id
+        let onClose = onClose
+        Task { await onClose(id) }
+    }
+}

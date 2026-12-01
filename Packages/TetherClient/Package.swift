@@ -28,6 +28,7 @@ let package = Package(
             dependencies: [
                 "TetherClient",
                 .product(name: "TetherCore", package: "TetherCore"),
+                .product(name: "TetherTransport", package: "TetherCore"),
             ],
             swiftSettings: strictSettings
         ),

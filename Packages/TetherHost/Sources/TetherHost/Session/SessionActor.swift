@@ -9,7 +9,10 @@ import TetherCore
 ///   model, then handed to every tap — all in one actor turn, so `snapshot()` is consistent with the ring head.
 /// - Exit is recorded only after the child has exited **and** the reader has reached EOF (or 1 s after the exit,
 ///   when something else still holds the terminal open), so the journal holds every byte that was read.
-/// - Attach seams for story 1.5: `tap()`, `snapshot()` and `replay(from:)` over the ring.
+/// - Attach (story 1.5): `attachStart(from:)` decides replay or snapshot in one turn; an attachment then pulls
+///   windows with `read(from:maxBytes:)` and parks in `waitForOutput(beyond:)`, so the ring is the only buffer.
+/// - Input: one `InputCursor` per device (`acceptInput`), kept across reconnects (TSP §8).
+/// - Every state, title and size change is reported through `onChange` as a `SessionUpdate` delta.
 public actor SessionActor {
     public nonisolated let id: WireID
     /// Child pid (also its process group).
@@ -19,12 +22,15 @@ public actor SessionActor {
     static let exitReadGrace: Duration = .seconds(1)
     /// Grace between `SIGHUP` and `SIGKILL` on shutdown.
     static let shutdownGrace: Duration = .seconds(2)
+    /// Chunks a tap buffers for a slow consumer before it is dropped (its stream finishes).
+    public static let tapBufferLimit = 512
 
     private let pty: PTYProcess
     private let storage: HostStorage
     private let screen: SwiftTermScreenModel
     private let flushInterval: Duration
     private let clock: @Sendable () -> Date
+    private let onChange: @Sendable (SessionUpdate) -> Void
     private let logger = Logger(subsystem: TetherConstants.logSubsystem, category: "session")
 
     private var meta: SessionMeta
@@ -42,11 +48,20 @@ public actor SessionActor {
     private var flushTask: Task<Void, Never>?
     private var graceTask: Task<Void, Never>?
     private var exitWaiters: [CheckedContinuation<SessionPhase, Never>] = []
+    private var outputWaiters: [UUID: (beyond: UInt64, continuation: CheckedContinuation<Bool, Never>)] = [:]
+    private var inputCursors: [String: InputCursor] = [:]
+    private var killRequested = false
+    private var killTask: Task<Void, Never>?
+    /// The title the program set, else the name given at creation.
+    private var name: String?
 
     /// Writes the session's folder files and takes ownership of a spawned child. Call `start()` next.
     init(meta: SessionMeta, pty: PTYProcess, storage: HostStorage, settings: HostSettings, flushInterval: Duration,
-         clock: @escaping @Sendable () -> Date) throws(HostSessionError) {
+         clock: @escaping @Sendable () -> Date, name: String? = nil,
+         onChange: @escaping @Sendable (SessionUpdate) -> Void = { _ in }) throws(HostSessionError) {
         id = meta.sessionID
+        self.name = name
+        self.onChange = onChange
         pid = pty.pid
         self.meta = meta
         self.pty = pty
@@ -82,6 +97,7 @@ public actor SessionActor {
         var info = meta.info
         info.state = phase.wireState
         info.outSeq = ring.headSeq
+        info.name = name
         if case .exited(let reason, let code) = phase {
             info.exitReason = reason
             info.exitCode = code
@@ -103,15 +119,21 @@ public actor SessionActor {
         guard cols > 0, rows > 0, !finalized, !shuttingDown else { return }
         pty.resize(cols: cols, rows: rows)
         screen.resize(columns: Int(cols), rows: Int(rows))
+        guard (meta.cols, meta.rows) != (cols, rows) else { return }
         meta.cols = cols
         meta.rows = rows
         writeMeta()
+        onChange(SessionUpdate(sessionID: id, cols: cols, rows: rows))
     }
 
     /// Live output from now on, each chunk with its `out_seq`. `startSeq` is the offset of the first byte the
     /// stream will carry. The stream finishes when the session exits.
-    public func tap() -> (startSeq: UInt64, stream: AsyncStream<OutputChunk>) {
-        let (stream, continuation) = AsyncStream.makeStream(of: OutputChunk.self, bufferingPolicy: .unbounded)
+    ///
+    /// A consumer that falls `bufferLimit` chunks behind is dropped: its stream finishes and it must re-attach
+    /// through `attachStart(from:)` (replay or snapshot). Host memory per tap stays bounded.
+    public func tap(bufferLimit: Int = SessionActor.tapBufferLimit) -> (startSeq: UInt64, stream: AsyncStream<OutputChunk>) {
+        let (stream, continuation) = AsyncStream.makeStream(of: OutputChunk.self,
+                                                            bufferingPolicy: .bufferingOldest(max(bufferLimit, 1)))
         guard !finalized else {
             continuation.finish()
             return (ring.headSeq, stream)
@@ -127,6 +149,82 @@ public actor SessionActor {
     /// The ring's bytes from `from` to the head, or `nil` when `from` has left the ring (snapshot instead).
     public func replay(from: UInt64) -> Data? {
         ring.bytes(from: from)
+    }
+
+    /// At most `maxBytes` of the ring from `from`; empty at the head, `nil` when `from` has left the ring
+    /// (or is ahead of the head).
+    public func read(from: UInt64, maxBytes: Int) -> Data? {
+        guard let bytes = ring.bytes(from: from) else { return nil }
+        return bytes.count <= maxBytes ? bytes : Data(bytes.prefix(maxBytes))
+    }
+
+    /// How an attachment from `from` starts, decided in one turn with the live start offset:
+    /// replay from `from` up to the current head, or a snapshot at the current head (TSP §8).
+    public func attachStart(from: UInt64) -> AttachStart {
+        switch ring.decision(from: from) {
+        case .replay(let start): .replay(from: start, head: ring.headSeq)
+        case .snapshot: .snapshot(snapshot())
+        }
+    }
+
+    /// Waits until the head passes `seq`: `true` once it has (also after exit, while bytes remain), `false` when
+    /// the session is final and nothing lies beyond `seq`, or when the calling task is cancelled.
+    public func waitForOutput(beyond seq: UInt64) async -> Bool {
+        if ring.headSeq > seq { return true }
+        if finalized { return false }
+        let key = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                if Task.isCancelled {
+                    continuation.resume(returning: false)
+                } else {
+                    outputWaiters[key] = (seq, continuation)
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelOutputWaiter(key) }
+        }
+    }
+
+    /// Applies one `Input` chunk from `device` through that device's cursor and writes the new bytes to the PTY.
+    /// Returns the decision and the cursor afterwards (the `InputAck` value). A device without a cursor starts at 0.
+    public func acceptInput(device: String, seq: UInt64, bytes: Data) -> (decision: InputDecision, inNext: UInt64) {
+        var cursor = inputCursors[device] ?? InputCursor()
+        let decision = cursor.accept(seq: seq, bytes: bytes)
+        inputCursors[device] = cursor
+        if case .apply(let data) = decision, !finalized, !shuttingDown {
+            pty.write(data)
+        }
+        return (decision, cursor.nextInSeq)
+    }
+
+    /// The device's input cursor, seeded with `seed` only when the device has none yet (TSP §8: the host's cursor
+    /// wins).
+    public func inputCursor(device: String, seed: UInt64) -> UInt64 {
+        if let cursor = inputCursors[device] { return cursor.nextInSeq }
+        inputCursors[device] = InputCursor(nextInSeq: seed)
+        return seed
+    }
+
+    /// Live taps (tests).
+    var tapCount: Int { taps.count }
+
+    /// The device's input cursor, if it has one.
+    func inputCursorValue(device: String) -> UInt64? {
+        inputCursors[device]?.nextInSeq
+    }
+
+    /// `SessionKill`: `SIGHUP` to the child's process group, reading on, then `SIGKILL` after `grace` if the child
+    /// is still alive. The session exits with `exit_reason` `killed`.
+    public func kill(grace: Duration) {
+        guard !finalized, !shuttingDown, !killRequested, processStatus == nil else { return }
+        killRequested = true
+        pty.signal(SIGHUP)
+        killTask = Task {
+            try? await Task.sleep(for: grace)
+            guard !Task.isCancelled else { return }
+            self.killAfterGrace()
+        }
     }
 
     /// Oldest offset still in the ring, and the head.
@@ -191,13 +289,42 @@ public actor SessionActor {
         appendToJournal(chunk)
         screen.feed(chunk)
         let item = OutputChunk(seq: seq, bytes: chunk)
-        for tap in taps.values {
-            tap.yield(item)
+        for (key, tap) in taps {
+            if case .dropped = tap.yield(item) {
+                // Too far behind: drop the tap rather than buffer without bound.
+                logger.notice("session \(self.id.string, privacy: .public): slow tap dropped")
+                taps[key] = nil
+                tap.finish()
+            }
         }
+        resumeOutputWaiters()
         if phase == .starting {
             setPhase(.running)
             writeMeta()
         }
+        if let title = screen.title, title != name {
+            name = title
+            onChange(SessionUpdate(sessionID: id, name: title))
+        }
+    }
+
+    private func resumeOutputWaiters() {
+        let head = ring.headSeq
+        for (key, waiter) in outputWaiters where head > waiter.beyond || finalized {
+            outputWaiters[key] = nil
+            waiter.continuation.resume(returning: head > waiter.beyond)
+        }
+    }
+
+    private func cancelOutputWaiter(_ key: UUID) {
+        outputWaiters.removeValue(forKey: key)?.continuation.resume(returning: false)
+    }
+
+    private func killAfterGrace() {
+        killTask = nil
+        guard !finalized, processStatus == nil, pty.exitStatus == nil else { return }
+        logger.notice("session \(self.id.string, privacy: .public): no exit after SIGHUP, sending SIGKILL")
+        pty.signal(SIGKILL)
     }
 
     private func appendToJournal(_ chunk: Data) {
@@ -290,6 +417,8 @@ public actor SessionActor {
         graceTask = nil
         flushTask?.cancel()
         flushTask = nil
+        killTask?.cancel()
+        killTask = nil
         if let journal {
             do {
                 try journal.close()
@@ -307,12 +436,17 @@ public actor SessionActor {
             phase = .exited(reason: .hostRestarted, code: nil)
             phaseHistory.append(phase)
         } else {
-            setPhase(.exited(reason: .processExited, code: status.code))
+            let reason: ExitReason = killRequested ? .killed : .processExited
+            setPhase(.exited(reason: reason, code: status.code))
             meta.endedAt = clock()
-            meta.exitReason = .processExited
+            meta.exitReason = reason
             meta.exitCode = status.code
             writeMeta()
         }
+        if case .exited(let reason, let code) = phase {
+            onChange(SessionUpdate(sessionID: id, state: .exited, exitReason: reason, exitCode: code))
+        }
+        resumeOutputWaiters()
         for tap in taps.values {
             tap.finish()
         }

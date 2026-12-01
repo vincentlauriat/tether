@@ -45,3 +45,19 @@ public struct ScreenSnapshot: Sendable, Equatable {
     public var rows: UInt16
     public var repaint: Data
 }
+
+/// How an attachment from `from_out_seq` starts (TSP §8), decided in one session turn.
+public enum AttachStart: Sendable, Equatable {
+    /// The ring holds `from..<head`: replay those bytes (possibly none), then live output from `head`.
+    case replay(from: UInt64, head: UInt64)
+    /// `from` left the ring or is ahead of the head: repaint, then live output from `snapSeq`.
+    case snapshot(ScreenSnapshot)
+
+    /// Offset of the first live `Output` byte.
+    public var liveFrom: UInt64 {
+        switch self {
+        case .replay(_, let head): head
+        case .snapshot(let snapshot): snapshot.snapSeq
+        }
+    }
+}

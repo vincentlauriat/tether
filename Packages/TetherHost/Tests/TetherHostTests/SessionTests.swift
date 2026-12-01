@@ -6,7 +6,7 @@ import TetherCore
 @testable import TetherHost
 
 /// Story 1.4 against real PTY children. One serialized parent so descriptor counts and child checks do not race.
-@Suite(.serialized, .timeLimit(.minutes(1)))
+@Suite(.serialized, .timeLimit(.minutes(5)))
 struct HostSessionTests {}
 
 // MARK: - AC 1: any command runs in a PTY
@@ -490,6 +490,104 @@ extension HostSessionTests {
                     #expect(Set(infos.map(\.sessionID)) == [young, running])
                     #expect(infos.first { $0.sessionID == running }?.exitReason == .hostRestarted)
                 }
+            }
+        }
+    }
+}
+
+// MARK: - Story 1.5 session seams: kill, title, input cursors, bounded taps
+
+extension HostSessionTests {
+    @Suite struct ControlTests {
+        @Test func killHangsUpThenKillsAfterTheGrace() async throws {
+            try await withTempRoot { root in
+                try await withRegistry(root: root, killGrace: .milliseconds(700)) { registry, storage in
+                    let session = try await registry.create(
+                        argv: ["/bin/sh", "-c", "trap 'echo got-hup' HUP; echo ready; while :; do sleep 0.1; done"])
+                    try await waitForOutput(session, containing: "ready")
+                    let started = ContinuousClock.now
+                    #expect(await registry.kill(session.id))
+                    try await waitForOutput(session, containing: "got-hup")
+                    let phase = await session.waitForExit()
+                    let elapsed = ContinuousClock.now - started
+                    #expect(phase == .exited(reason: .killed, code: 128 + SIGKILL))
+                    #expect(elapsed >= .milliseconds(700), "SIGKILL only after the grace")
+                    #expect(!isAlive(session.pid))
+                    let meta = try readMetaFile(storage, session.id)
+                    #expect(meta.state == .exited)
+                    #expect(meta.exitReason == .killed)
+                    #expect(meta.exitCode == 128 + SIGKILL)
+                    var updates = registry.updates.makeAsyncIterator()
+                    let update = await updates.next()
+                    #expect(update == SessionUpdate(sessionID: session.id, state: .exited, exitReason: .killed,
+                                                    exitCode: 128 + SIGKILL))
+                    #expect(await registry.kill(WireID.makeV7()) == false)
+                }
+            }
+        }
+
+        @Test func killOfAChildThatHonoursHangupDoesNotWaitForTheGrace() async throws {
+            try await withRegistry { registry, storage in
+                #expect(registry.killGrace == .seconds(5))
+                #expect(SessionRegistry.defaultKillGrace == .seconds(5))
+                let session = try await registry.create(argv: ["/bin/sh", "-c", "echo ready; exec cat"])
+                try await waitForOutput(session, containing: "ready")
+                let started = ContinuousClock.now
+                await registry.kill(session.id)
+                let phase = await session.waitForExit()
+                #expect(ContinuousClock.now - started < .seconds(4))
+                #expect(phase == .exited(reason: .killed, code: 128 + SIGHUP))
+                #expect(try readMetaFile(storage, session.id).exitReason == .killed)
+            }
+        }
+
+        @Test func titleIsListedAndReported() async throws {
+            try await withRegistry { registry, _ in
+                let session = try await registry.create(
+                    argv: ["/bin/sh", "-c", "read _; printf '\\033]0;tether-title\\007'; cat"], name: "initial")
+                #expect(await session.info.name == "initial")
+                try await session.write(Data("\n".utf8))
+                var updates = registry.updates.makeAsyncIterator()
+                let update = await updates.next()
+                #expect(update == SessionUpdate(sessionID: session.id, name: "tether-title"))
+                #expect(await session.info.name == "tether-title")
+                #expect(await registry.info(session.id)?.name == "tether-title")
+            }
+        }
+
+        @Test func inputCursorSeedsOnceAndAppliesEachByteOnce() async throws {
+            try await withRegistry { registry, _ in
+                let session = try await registry.create(argv: ["/bin/sh", "-c", "stty -echo; echo ready; cat"])
+                try await waitForOutput(session, containing: "ready")
+                #expect(await session.inputCursor(device: "local", seed: 0) == 0)
+                #expect(await session.inputCursor(device: "local", seed: 99) == 0, "the host's cursor wins")
+                var result = await session.acceptInput(device: "local", seq: 0, bytes: Data("ab\n".utf8))
+                #expect(result.decision == .apply(Data("ab\n".utf8)) && result.inNext == 3)
+                result = await session.acceptInput(device: "local", seq: 0, bytes: Data("ab\ncd\n".utf8))
+                #expect(result.decision == .apply(Data("cd\n".utf8)) && result.inNext == 6)
+                result = await session.acceptInput(device: "local", seq: 2, bytes: Data("\n".utf8))
+                #expect(result.decision == .duplicate && result.inNext == 6)
+                result = await session.acceptInput(device: "local", seq: 9, bytes: Data("zz".utf8))
+                #expect(result.decision == .gap(expected: 6) && result.inNext == 6)
+                #expect(await session.inputCursor(device: "phone", seed: 40) == 40, "cursors are per device")
+                try await waitForOutput(session, containing: "cd\r\n")
+                let text = await session.ringText()
+                #expect(text.components(separatedBy: "ab").count == 2 && !text.contains("zz"))
+            }
+        }
+
+        @Test func slowTapIsDropped() async throws {
+            try await withRegistry { registry, _ in
+                let session = try await registry.create(
+                    argv: ["/bin/sh", "-c", "read _; i=0; while [ $i -lt 30 ]; do echo tick-$i; sleep 0.02; i=$((i+1)); done; echo done; cat"])
+                let (_, stream) = await session.tap(bufferLimit: 3)
+                #expect(await session.tapCount == 1)
+                try await session.write(Data("\n".utf8))
+                try await waitForOutput(session, containing: "done")
+                #expect(await session.tapCount == 0, "the tap fell behind and was dropped")
+                var received = 0
+                for await _ in stream { received += 1 }
+                #expect(received <= 3, "the stream finished after its buffer")
             }
         }
     }

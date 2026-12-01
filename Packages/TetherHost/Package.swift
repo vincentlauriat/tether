@@ -14,6 +14,8 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../TetherCore"),
+        // Tests only: end-to-end attach through the real client (the TetherHost target never links it).
+        .package(path: "../TetherClient"),
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.4"),
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.105.2"),
     ],
@@ -29,7 +31,10 @@ let package = Package(
         ),
         .testTarget(
             name: "TetherHostTests",
-            dependencies: ["TetherHost"],
+            dependencies: [
+                "TetherHost",
+                .product(name: "TetherClient", package: "TetherClient"),
+            ],
             swiftSettings: strictSettings
         ),
     ]

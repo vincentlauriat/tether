@@ -135,7 +135,8 @@ Direction: C→H client to host, H→C host to client. Codes are grouped by area
 | 0x0109 | host.ok | H→C | control | JSON | Generic success |
 
 `0x0100–0x01FF` is the `host.*` range: accepted only on the local Unix socket. On a TCP connection the host
-answers `Error(host.local_only, ref: request_id)` and ignores the request.
+answers `Error(host.local_only, ref: request_id)` and ignores the request. Until the handlers land (story 1.6) the
+host accepts `host.*` requests on the Unix socket and ignores them: no answer, no error.
 
 ## 6. Field lists
 
@@ -208,6 +209,11 @@ Notation: **R** required, **O** optional (omitted when absent). `uuid` = lowerca
 | SessionCreated | request_id | uuid | R | |
 | | session | SessionInfo | R | |
 | SessionKill | session_id | uuid | R | |
+
+`SessionKill` sends `SIGHUP` to the session's process group (the host keeps reading its output), then `SIGKILL`
+after 5 s if the child is still alive. The session then becomes `exited` with `exit_reason` `killed` and `exit_code`
+128 + the signal number. A `SessionCreate` the host cannot launch (missing working directory, no executable)
+is answered with `Error(internal, fatal, ref: request_id)` in v1: §7 has no non-fatal code for it.
 
 ### Streams
 
@@ -325,6 +331,12 @@ Receivers accept unknown codes and use `fatal` to decide whether to expect a clo
     restart) → `SnapshotBegin{snap_seq}`, `SnapshotChunk`s, `SnapshotEnd`, then `Replay` from `snap_seq`.
     The client resets its terminal on `SnapshotBegin`.
 - `Hello.resume[].out_ack` is the same exclusive cursor per session; the host treats it like an `Attach`.
+- `Replay` always carries at least one frame: when nothing was missed (F = H, or right after a snapshot) the host
+  sends one empty `Replay` at F (or `snap_seq`). It tells the client the resume is complete.
+- A client that reads too slowly does not grow host memory: its stream pauses once a window (256 KiB) of bulk is
+  queued, and resumes from its next offset through the ring, or through a new snapshot if that offset left the ring.
+- Clients deduplicate output by offset: bytes below their rendered offset are dropped (frames still in flight from
+  an earlier attachment may overlap the new `Replay`); a frame that starts above it is a protocol error.
 
 ### Input (`in_seq`)
 
