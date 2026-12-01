@@ -76,11 +76,11 @@ The owner keeps several coding agents working away from the desk and answers the
 
 - Assumption: All OKR bands are John's headless proposals, not yet confirmed by the owner (PRD Assumptions).
 - Open question: OQ-9 slice tightening (Codex/OpenCode hooks, iPad-specific layout) is the owner's call at the E02 midpoint; Q-5 already keeps the Mac local terminal window.
-- Open question: Q-2 SecIdentity versus the PSK fallback (AD-9) is under a running spike; it gates the E01 remote listener and pairing stories.
+- Decision: 2026-12-01 Q-2 resolved (arch spine Owner resolutions; spikes/mtls/README.md): keychain-free `SecIdentityCreate` from the raw P-256 key and a swift-certificates certificate, PKCS#12 in-memory fallback; PSK not needed.
 - Open question: Q-3 hook empty-2xx and timeout semantics are verified during E03.
 - Decision: 2026-12-01 Draft upstream runs (PRD 1.4.0, arch spine 1.0.0, ux-system 1.0.0) adopted at the caller's direction in a headless run; they stay unedited.
 - Decision: 2026-12-01 Epic split adopted verbatim from the PRD Epic map (E01 to E04, in that order); E05 to E14 stay in the PRD map as later epics and are not tabled in `tickets.toml`.
-- Decision: 2026-12-01 Cross-epic order E01 → E02 → E03 → E04; E04's Mac cockpit entries may start once E01 and E03's agent-state contract exist, in parallel with E02.
+- Decision: 2026-12-01 Cross-epic order E01 → E02 → E03 → E04. E04 as an epic gates only on E01, so its Mac cockpit entries (session list, session-state statuses, inspector) can run in parallel with E02; entries needing agent states or approvals carry per-entry `after` on E03, and iOS cockpit entries on E02.
 - Decision: 2026-12-01 Stakes read as personal use (PRD D-6): no unprompted prd-epic, ux-epic or arch-epic runs; each epic records its own call.
 - Source conflict: PTY size with several attached clients — arch AD-8 (most recently active client owns the size) vs EXPERIENCE.md#agent-and-session-status-vocabulary and UXQ-4 ("smallest attached device wins"). E01 handles a single attached client only; the multi-client rule waits in E02.
 - Source conflict: Pairing ceremony — arch AD-9 (QR with OTP and HMAC proof) vs EXPERIENCE.md UJ-4 (6-digit verification code on both screens, Mac "Allow {device}?" prompt, manual code entry). Tied to UXQ-3; E01 builds the AD-9 core and leaves the UX additions out until settled.

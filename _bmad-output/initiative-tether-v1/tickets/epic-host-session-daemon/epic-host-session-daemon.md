@@ -28,7 +28,7 @@ The owner starts an agent on the Mac and it keeps running, with its full scrollb
 ## Requirements
 
 - R1 (parent R1; AD-1, AD-2, AD-15, AD-16, AD-20): A clean checkout generates the project with XcodeGen, builds the Mac and iOS apps with `xcodebuild`, passes `swift test` in every package, and passes a licence gate that rejects GPL dependencies.
-- R2 (AD-9, Q-2): How host and device prove their identities over TLS is settled (generated-key `SecIdentity`, with or without the Secure Enclave, or the PSK fallback) and recorded where the transport and pairing stories read it.
+- R2 (AD-9, Q-2): How host and device prove their identities over TLS is settled (a generated P-256 key and self-signed certificate loaded as a `SecIdentity` for mutual TLS 1.3) and recorded where the transport and pairing stories read it.
 - R3 (AD-6, AD-7, spine D-3): Host and clients encode and decode TSP v1 frames and messages identically, with the byte-offset, ring and input-dedupe math, as written in the canonical spec `docs/protocol/tsp-v1.md`.
 - R4 (parent R1; AD-4, AD-13, AD-14, INV-1): A command launched by the host runs in a persistent PTY with an 8 MiB replay ring and an on-disk scrollback journal, outlives every client, and after a daemon restart is listed as `exited(hostRestarted)` with its journal still readable.
 - R5 (AD-3, AD-6, AD-7, AD-8 for a single client): A local client of the same Mac user creates, lists, attaches to, types into, resizes and kills sessions over the Unix-socket TSP; reattaching from an offset replays missed output or a snapshot, and no keystroke is applied twice.
@@ -36,7 +36,7 @@ The owner starts an agent on the Mac and it keeps running, with its full scrollb
 - R7 (PRD E01 note D-3; AD-15; Q-5): The Mac app attaches to its own local sessions in native terminal windows; closing a window never stops a session.
 - R8 (parent R1; AD-5, AD-9, INV-3): The host accepts remote devices only over mutually authenticated TLS 1.3 on TCP 7341 with pinned identities and advertises `_tether._tcp` over Bonjour; an unpaired or mismatched identity is dropped before any TSP byte is read.
 - R9 (parent R1; AD-9, OQ-8): The host side of Pairing: the Mac shows a single-use QR code valid 5 minutes, verifies the device's proof, stores the device, and revokes it from Settings → Devices, closing its live connections at once.
-- R10 (parent R1; OKR-1, OKR-2, AD-19, AD-20, host energy counter-metric): Instrumentation: a soak script runs the amended OKR-1 torture (sleep/wake ×10, network change ×10, client kill ×10) and the clean-exit scrollback check; the host records resume and state signposts and `metrics.jsonl`; CI fails on known telemetry SDKs.
+- R10 (parent R1; OKR-1, OKR-2, OKR-5, AD-19, AD-20, host energy counter-metric): Instrumentation: a soak script runs the amended OKR-1 torture (sleep/wake ×10, network change ×10, client kill ×10) and the clean-exit scrollback check; the host records resume signposts and `metrics.jsonl`; a gate script fails on known telemetry SDKs.
 
 ## Constraints
 
@@ -78,6 +78,10 @@ The owner starts an agent on the Mac and it keeps running, with its full scrollb
 - Decision: 2026-12-01 Personal stakes (PRD D-6): no prd-epic, ux-epic or arch-epic before slicing; the spine and the ux-system settle this epic. Winston's arch-epic stays optional for the TSP and host-storage contracts.
 - Decision: 2026-12-01 The caller mandated a standalone skeleton story first and an early SecIdentity spike; this overrides the "no standalone setup story" and "1–3 chunky stories" conventions. Each story is sized for one bmad-build run.
 - Decision: 2026-12-01 Package layout follows the spine: four packages under `Packages/` (TetherCore with targets TetherCore and TetherTransport, TetherHost, TetherClient, TetherUI), five library targets in all.
-- Decision: 2026-12-01 Stories 8 and 9 wait on the spike (story 2) through `after`, not an `unknown`; their criteria say "mutually authenticated with pinned identities" so either spike outcome passes.
-- Decision: 2026-12-01 Order: skeleton, spike (parallel), TSP codec, PTY sessions, local attach, daemon and menu bar, terminal window, remote listener, pairing, soak. Persistence (stories 4–5) comes before the remote path because it is the riskiest promise.
+- Decision: 2026-12-01 Q-2 resolved by the spike (spikes/mtls/README.md; arch spine Owner resolutions): identity rebuilt in memory with `SecKeyCreateWithData` + `SecCertificateCreateWithData` + `SecIdentityCreate`, no keychain identity item; fallback PKCS#12 with `kSecImportToMemoryOnly`; both sides require peer authentication and pin the SPKI SHA-256; a device counts as authenticated only after `Hello`/`Welcome` (TLS 1.3 client-ready pitfall). Spike story 2 closed as done on that basis.
+- Assumption: No Secure Enclave key in v1: the raw P-256 private key is stored only in the Keychain (generic password) and the identity is rebuilt at launch. AD-9 had assumed non-exportable SE keys where possible; the owner confirms or asks for an SE-based path.
+- Open question: What counts as "working" for the power assertion before E03 delivers agent states (story 6 criterion 7)? Story 6 uses PTY output within the last 60 s as the stand-in; the owner confirms, or the assertion moves to E03.
+- Assumption: "Fails CI" in AD-2, AD-16 and AD-19 means the gate scripts exit non-zero, run locally or in a pre-merge hook; no hosted CI runner is set up in E01.
+- Decision: 2026-12-01 Story 10 builds its own scriptable soak client on `HostConnection`; "no client attached" in Done when means sessions need no client to survive, while the client-kill part of the run uses that soak client.
+- Decision: 2026-12-01 Order: skeleton, spike (parallel), TSP codec, PTY sessions, local attach, daemon and menu bar, terminal window, remote listener, pairing, soak. Story 8 waits on 6 (both touch tetherd boot and `host.json`) and story 9 on 7 (both edit the TetherMac shell) to avoid parallel edits of the same code. Persistence (stories 4–5) comes before the remote path because it is the riskiest promise.
 - Decision: 2026-12-01 Stories approved as refined under the caller's delegated headless authority.

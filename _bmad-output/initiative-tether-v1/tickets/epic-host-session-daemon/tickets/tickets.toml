@@ -5,12 +5,12 @@ id = 1
 type = "story"
 title = "A clean checkout builds both apps and passes every gate"
 description = "The repository skeleton exists: XcodeGen project, four local SwiftPM packages with five library targets, Mac and iOS app shells and tetherd, MIT licence and licence and telemetry gates, all green from a clean checkout."
-verify = "From a fresh clone: xcodegen generate, the TetherMac build-and-test, the TetheriOS simulator build, swift test in each package and Scripts/check-licenses.sh all exit 0; the licence gate fails on a GPL fixture."
+verify = "From a fresh clone: xcodegen generate, the TetherMac build-and-test, the TetheriOS simulator build, swift test in each package, Scripts/check-licenses.sh and Scripts/check-telemetry.sh all exit 0; the licence gate fails on a GPL fixture and the telemetry gate on a telemetry-SDK fixture."
 covers = ["R1", "R10"]
 after = []
 hitl = false
 risk = "medium"
-references = ["architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-1, AD-2, AD-15, AD-16, AD-19, AD-20, Structural seed and operations, Stack)"]
+references = ["architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-1, AD-2, AD-15, AD-16, AD-19, AD-20, Structural seed and operations, Stack, Consistency conventions)"]
 refine = true
 
 [[entry]]
@@ -18,12 +18,12 @@ id = 2
 type = "spike"
 title = "Can a generated key and certificate serve as a mutual-TLS identity on iOS 27 and macOS 27?"
 description = "Settles Q-2: whether a P-256 key (Secure Enclave or not) plus a swift-certificates certificate loads as a SecIdentity for Network.framework mutual TLS, or whether the PSK fallback of AD-9 applies. A person reviews the result; it runs in parallel with the skeleton."
-verify = "The spike note records the outcome per platform with the prototype's test log, and AD-9's Q-2 has a dated Decision line in this epic's Notes."
+verify = "spikes/mtls/README.md records the outcome per platform with the prototype logs, and Q-2 has a dated Decision line in this epic's Notes."
 covers = ["R2"]
 after = []
 hitl = true
 risk = "high"
-references = ["architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-9, Open questions Q-2)", "research — _bmad-output/initiative-tether-v1/inputs/tech-research.md, section 4 Pairing and auth"]
+references = ["architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-9, Open questions Q-2)", "research — _bmad-output/initiative-tether-v1/inputs/tech-research.md, section 4 Pairing and auth", "spike — spikes/mtls/README.md"]
 refine = true
 
 [[entry]]
@@ -36,7 +36,7 @@ covers = ["R3"]
 after = [1]
 hitl = false
 risk = "medium"
-references = ["architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-6, AD-7, Consistency conventions, Contract index)"]
+references = ["architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-6, AD-7, AD-14, Consistency conventions, Contract index)"]
 plan_checkpoint = true
 refine = true
 
@@ -44,13 +44,13 @@ refine = true
 id = 4
 type = "story"
 title = "Sessions live in persistent PTYs with journaled scrollback"
-description = "TetherHost launches any command in a native PTY owned by a SessionActor with an 8 MiB ring and an on-disk scrollback journal; the session outlives readers, and after a host restart it is listed as exited(hostRestarted) with its journal intact."
+description = "TetherHost launches any command in a native PTY owned by a SessionActor with an 8 MiB ring, a headless screen model and an on-disk scrollback journal; the session outlives readers, and after a host restart it is listed as exited(hostRestarted) with its journal intact."
 verify = "swift test --package-path Packages/TetherHost passes the PTY spawn/echo, ring/journal checksum and restart-listing integration tests."
 covers = ["R4"]
 after = [3]
 hitl = false
 risk = "high"
-references = ["architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-4, AD-13, AD-14, Contract index host-storage)"]
+references = ["architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-4, AD-7, AD-13, AD-14, Contract index host-storage)"]
 plan_checkpoint = true
 refine = true
 
@@ -60,11 +60,11 @@ type = "story"
 title = "A local client attaches, replays and types over the Unix-socket TSP"
 description = "tetherd serves TSP on its Unix socket to same-uid peers and TetherClient's HostConnection uses it to create, list, attach, replay or snapshot, type into, resize and kill sessions without losing or duplicating a byte."
 verify = "swift test passes the in-process server/client suite: detach, produce output, reattach from out_seq gets identical bytes; a reattach past the ring gets a snapshot then replay; a resent input is applied once; a foreign uid is refused."
-covers = ["R5"]
+covers = ["R5", "R10"]
 after = [4]
 hitl = false
 risk = "high"
-references = ["architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-3, AD-6, AD-7, AD-8, AD-14)"]
+references = ["architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-3, AD-6, AD-7, AD-8, AD-14, Design paradigm telemetry hooks)", "contract — docs/protocol/tsp-v1.md (written by story 3)"]
 refine = true
 
 [[entry]]
@@ -77,7 +77,7 @@ covers = ["R6"]
 after = [5]
 hitl = true
 risk = "medium"
-references = ["design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/DESIGN.md", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#mac", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#empty-and-error-states", "architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-3, AD-4, AD-17, Structural seed and operations)"]
+references = ["design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/DESIGN.md", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#mac", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#empty-and-error-states", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#agent-and-session-status-vocabulary", "architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-3, AD-4, AD-17, Structural seed and operations)"]
 refine = true
 
 [[entry]]
@@ -90,20 +90,20 @@ covers = ["R7"]
 after = [6]
 hitl = false
 risk = "low"
-references = ["design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/DESIGN.md", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#terminal-interaction", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#mac", "architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-8, AD-15)"]
+references = ["design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/DESIGN.md", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#terminal-interaction", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#mac", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#empty-and-error-states", "architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-3, AD-8, AD-15)"]
 refine = true
 
 [[entry]]
 id = 8
 type = "story"
 title = "Paired devices reach the host over mutually authenticated TLS"
-description = "tetherd listens on TCP 7341 with TLS 1.3 and pinned host and device identities chosen by the spike, advertises _tether._tcp over Bonjour, and serves the same TSP to an authenticated device."
+description = "tetherd listens on TCP 7341 with TLS 1.3 and pinned host and device identities built as the spike settled, advertises _tether._tcp over Bonjour, and serves the same TSP to an authenticated device."
 verify = "swift test --package-path Packages/TetherCore passes the loopback handshake with pinned identities and the wrong-identity rejection; on the Mac, dns-sd -B _tether._tcp lists the host."
 covers = ["R8"]
-after = [2, 5]
+after = [2, 5, 6]
 hitl = false
 risk = "high"
-references = ["architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-5, AD-9, AD-6)"]
+references = ["architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-5, AD-6, AD-9, AD-19, Consistency conventions, Owner resolutions Q-2)", "spike — spikes/mtls/README.md"]
 plan_checkpoint = true
 refine = true
 
@@ -114,7 +114,7 @@ title = "The owner pairs and revokes devices from the Mac"
 description = "Mac Settings → Devices shows a single-use QR valid 5 minutes, the host verifies the device's pairing proof and stores it, and Remove revokes it and cuts its live connections."
 verify = "swift test passes pairing with a test device identity, expired and reused codes refused, and revoke closing the live connection; on the Mac the QR panel counts down and regenerates."
 covers = ["R9"]
-after = [6, 8]
+after = [7, 8]
 hitl = false
 risk = "high"
 references = ["design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/DESIGN.md", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#key-flows", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#mac", "architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-9, AD-13, Contract index pairing-v1)"]
@@ -125,10 +125,10 @@ refine = true
 id = 10
 type = "story"
 title = "The soak proves sessions survive the OKR-1 torture run"
-description = "Scripts/soak.sh drives sleep/wake, network change and client kill against live host sessions and compares their output with scrollback.log, plus the clean-exit check; the host records resume and state metrics locally. A person runs it on the real Mac."
+description = "Scripts/soak.sh drives sleep/wake, network change and client kill against live host sessions and compares their output with scrollback.log through a scriptable soak client, plus the clean-exit check, and reads back the resume metrics. A person runs it on the real Mac."
 verify = "Scripts/soak.sh on the owner's Mac reports ≥ 95% of sessions surviving with matching checksums and the clean-exit check passing; Activity Monitor shows no High energy for an idle tetherd."
 covers = ["R10"]
-after = [6, 7]
+after = [6]
 hitl = true
 risk = "medium"
 references = ["prd — _bmad-output/initiative-tether-v1/prd-tether-v1/prd-tether-v1.md (OKRs: OKR-1, OKR-2, counter-metrics)", "architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-17, AD-20, Design paradigm telemetry hooks, Owner resolutions Q-1)"]

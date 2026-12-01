@@ -22,7 +22,7 @@ slug = "epic-agent-approvals-push"
 title = "Agent hook, events and approval round-trip with serverless push"
 description = "Claude Code hook activity becomes normalized Agent events; the host raises Approvals, pushes them through APNs with the owner's key and returns the paired device's decision to the agent. (PRD E03)"
 covers = ["R3"]
-after = [{ epic = 1, needs = "hosted sessions, TSP and paired devices" }, { epic = 2, needs = "the iOS device identity, push-token registration and in-app answer surface" }]
+after = [{ epic = 1, needs = "hosted sessions, TSP and paired devices" }, { epic = 2, needs = "the iOS device identity, pairing client, connection and app shell" }]
 
 [[epic]]
 id = 4
@@ -30,4 +30,4 @@ slug = "epic-multi-agent-cockpit"
 title = "Multi-agent cockpit (macOS and iOS)"
 description = "Both apps list every session on a host with its agent state, pending approvals and a one-tap jump into the session. (PRD E04)"
 covers = ["R4"]
-after = [{ epic = 1, needs = "the session list and SessionUpdate stream" }, { epic = 3, needs = "host-derived agent states and approvals (AgentEvent contract)" }, { epic = 2, needs = "the iOS app shell and terminal for the iOS cockpit" }]
+after = [{ epic = 1, needs = "the session list and SessionUpdate stream" }] # entries add per-entry after on E03 (AgentEvent contract) and E02 (iOS shell); see the epic Notes
