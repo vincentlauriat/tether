@@ -1,0 +1,25 @@
+{
+  "originHash" : "fixture",
+  "pins" : [
+    {
+      "identity" : "swiftterm",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/migueldeicaza/SwiftTerm.git",
+      "state" : {
+        "revision" : "0000000000000000000000000000000000000000",
+        "version" : "1.99.4"
+      }
+    }
+    ,
+    {
+      "identity" : "sentry-cocoa",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/getsentry/sentry-cocoa.git",
+      "state" : {
+        "revision" : "0000000000000000000000000000000000000000",
+        "version" : "8.40.0"
+      }
+    }
+  ],
+  "version" : 3
+}

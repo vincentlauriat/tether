@@ -1,0 +1,25 @@
+{
+  "originHash" : "fixture",
+  "pins" : [
+    {
+      "identity" : "swiftterm",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/migueldeicaza/SwiftTerm.git",
+      "state" : {
+        "revision" : "0000000000000000000000000000000000000000",
+        "version" : "1.99.4"
+      }
+    }
+    ,
+    {
+      "identity" : "mystery-kit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/example/mystery-kit.git",
+      "state" : {
+        "revision" : "0000000000000000000000000000000000000000",
+        "version" : "0.3.0"
+      }
+    }
+  ],
+  "version" : 3
+}

@@ -1,0 +1,3 @@
+import TetherHost
+
+HostDaemon.boot()
