@@ -3,7 +3,7 @@ title: 'A clean checkout builds both apps and passes every gate'
 type: chore
 ticket: '1'
 created: '2026-12-01'
-status: in-progress
+status: blocked
 baseline_revision: '1674fb6150c74696b61ca063958f276979687789'
 route: full
 route_source: auto
@@ -17,6 +17,8 @@ context:
   - '{project-root}/_bmad-output/initiative-tether-v1/tickets/epic-host-session-daemon/tickets/story-a-clean-checkout-builds-both-apps-and-passes-every-gate.md'
 warnings: [oversized]
 deferred: []
+blocked_at: "2026-12-01"
+blocked_reason: "xcodebuild refuses SwiftTerm 1.99.4 build-tool plugin SwiftTermBuildInfoPlugin until trusted (Validate plug-in ... must be enabled); -skipPackagePluginValidation denied by auto mode. Owner: open Tether.xcodeproj in Xcode, build once, Trust & Enable, then re-run AC5/AC7."
 ---
 
 <intent-contract>
@@ -161,3 +163,30 @@ deferred: []
 - `xcodebuild -scheme TetherMac -destination 'platform=macOS' build test` -- expected: exit 0 with ≥1 TetherMacTests test (may be blocked on plugin trust; record the result).
 - `xcodebuild -scheme TetheriOS -destination 'generic/platform=iOS Simulator' build` and `Scripts/test-ios.sh` -- expected: exit 0 (same caveat).
 - `plutil -p` on the built TetherMac.app and TetheriOS.app Info.plist -- expected: the bundle ids and iOS keys of requirement 7 (same caveat).
+
+## Auto Run Result
+
+Status: blocked
+Blocking condition: `xcodebuild` stops before compiling with `Validate plug-in "SwiftTermBuildInfoPlugin" in package "swiftterm"` / `Plugin "SwiftTermBuildInfoPlugin" from package "SwiftTerm" must be enabled before it can be used` (exit 65). This happens for both the TetherMac build-test and the TetheriOS simulator build. Auto mode denied `-skipPackagePluginValidation`, and no defaults or trust-store change was made.
+
+**Owner action, once per machine:**
+1. Open `Tether.xcodeproj` in Xcode, build once, and choose Trust & Enable for SwiftTermBuildInfoPlugin.
+2. Re-run:
+   - `xcodebuild -scheme TetherMac -destination 'platform=macOS' build test`
+   - `xcodebuild -scheme TetheriOS -destination 'generic/platform=iOS Simulator' build`
+   - `Scripts/test-ios.sh`
+   - `plutil -p` on the two built Info.plists
+
+Story finding: on any new machine, the "fresh clone" premise of AC5 needs this one-time plugin trust.
+
+**Verified (main session, 2026-12-01):**
+- `xcodegen generate` leaves the porcelain empty.
+- `check-ignore` prints all 3 paths.
+- `swift test` exits 0 in TetherCore, TetherHost, TetherClient and TetherUI.
+- `check-licenses`, `check-telemetry` and `check-boundaries` all pass (35 pins, 5 resolved files).
+- `run-gate-tests` passes 15/15.
+- SwiftTerm resolves to 1.99.4.
+
+**Not done:**
+- AC5 and AC7 are unproven.
+- The step-04 quick review did not run, because the run halted on the blocker first.
