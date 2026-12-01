@@ -55,7 +55,7 @@ All bands below are John's proposal, made headless, and are tagged until the own
 
 | Id | Measure | Today | Passable | Good | Excellent | How measured, when read | Epics |
 |---|---|---|---|---|---|---|---|
-| **OKR-1 — Session survival** | Share of sessions still alive with no lost output after a scripted torture run: Mac sleep/wake ×10, Wi-Fi↔cellular ×10, client app killed ×10, host daemon restarted ×3 | Moshi needs Mosh/ET (paid) plus tmux | 95% | 100% | 100%, plus survival across a host app update | Scripted soak test on host and client; output checksum compared with the host-side scrollback log. Read at each v1 milestone build. | E01, E02 |
+| **OKR-1 — Session survival** | Share of sessions still alive with no lost output after a scripted torture run: Mac sleep/wake ×10, Wi-Fi↔cellular ×10, client app killed ×10 (host daemon restarts excluded in v1 per arch AD-4; separate clean-exit check: scrollback preserved on disk) | Moshi needs Mosh/ET (paid) plus tmux | 95% | 100% | 100%, plus survival across a host app update | Scripted soak test on host and client; output checksum compared with the host-side scrollback log. Read at each v1 milestone build. | E01, E02 |
 | **OKR-2 — Resume time** | Time from the iOS app returning to foreground (or the network coming back) to a live, interactive terminal showing the current screen | — | ≤ 3 s on LAN, ≤ 5 s over Tailscale | ≤ 1 s LAN, ≤ 2 s Tailscale | ≤ 300 ms LAN | Client-side timestamps logged locally, p90 over 50 resumes. Read weekly during E02. | E01, E02 |
 
 **Objective 2 — No agent waits on a human for long.** When an agent needs a decision, the owner knows and answers from the phone, with nothing leaving his devices except Apple's push channel.

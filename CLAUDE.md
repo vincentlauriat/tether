@@ -13,8 +13,8 @@ Ces règles sont chargées automatiquement à chaque session Claude dans ce doss
 | `MEMORY.md` | Quand une décision structurante est prise OU que l'état du projet change (phase terminée, nouveau périmètre…) | Mettre à jour la section concernée + le champ `last_updated` du frontmatter |
 | `TODOS.md` | Quand une tâche est terminée OU qu'une nouvelle est identifiée | Cocher / ajouter / déplacer entre sections |
 | `PLAN.md` | Si l'ordonnancement ou le découpage des phases change | Mettre à jour les phases concernées |
-| `ARCHITECTURE.md` | Si un choix technique change ou est précisé (source de vérité) | Mettre à jour le diagramme / les tables / la section concernée |
-| `ARCHITECTURE_FR.md` (FR) | Toujours en miroir de la version EN — éditer dans le même tour | Refléter exactement les mêmes changements en français |
+| `ARCHITECTURE_EN.md` | Si un choix technique change ou est précisé (source de vérité) | Mettre à jour le diagramme / les tables / la section concernée |
+| `ARCHITECTURE.md` (FR) | Toujours en miroir de la version EN — éditer dans le même tour | Refléter exactement les mêmes changements en français |
 | `README.md` | Quand une feature visible côté utilisateur ship, quand la roadmap avance, ou quand une nouvelle version est release | Mettre à jour la table Features, la section Install (si DMG), le project layout, la roadmap (cocher `[x]`). Le badge `Release` shields.io se met à jour tout seul via l'API GitHub. |
 
 ### Comment appliquer
