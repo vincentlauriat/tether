@@ -72,7 +72,10 @@ hosted.
 
 ## 5. Hook configuration (installed by E03 story 2)
 
-Per AD-10, with no `onFailure`:
+Installed by `ClaudeHookInstaller` (`Packages/TetherHost/Sources/TetherHost/Agent/ClaudeHookInstaller.swift`)
+through the `tether-hooks` command (AD-18). None of the entries sets `onFailure` (AD-10).
+
+`PermissionRequest`, exactly as AD-10:
 
 ```json
 {"type":"http","url":"http://127.0.0.1:7342/v1/claude/permission","timeout":600,
@@ -80,9 +83,58 @@ Per AD-10, with no `onFailure`:
  "allowedEnvVars":["TETHER_HOOK_TOKEN","TETHER_SESSION_ID"]}
 ```
 
-Event hooks (`UserPromptSubmit`, `PostToolUse`, `Notification`, `Stop`, `SubagentStop`, `SessionEnd`) use the same
-shape with `/v1/claude/event`; `SessionStart` needs a `command` hook (§1). `SessionEnd` hooks share a 1.5 s budget,
-which the immediate answer fits.
+`UserPromptSubmit`, `PostToolUse`, `Notification`, `Stop`, `SubagentStop`, `SessionEnd`: the same shape with
+`/v1/claude/event` and `"timeout":2`. The listener answers at once. A short timeout keeps a wedged daemon from
+stalling every prompt (`UserPromptSubmit` defaults to 30 s) or every exit (a per-hook timeout raises the
+`SessionEnd` budget, which is 1.5 s by default; hooks reference § SessionEnd).
+
+`SessionStart` takes only `command` and `mcp_tool` hooks (§1), so it gets a command hook. Claude Code runs it in a
+shell with the session's environment and passes the hook input on stdin:
+
+```sh
+[ -n "$TETHER_SESSION_ID" ] || exit 0; /usr/bin/curl -s -o /dev/null -m 2 -X POST --variable %TETHER_HOOK_TOKEN --variable %TETHER_SESSION_ID --expand-header 'Authorization: Bearer {{TETHER_HOOK_TOKEN}}' --expand-header 'X-Tether-Session: {{TETHER_SESSION_ID}}' -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:7342/v1/claude/event >/dev/null 2>&1; exit 0
+```
+
+It has `"timeout":5`. It prints nothing, because SessionStart stdout is added to Claude's context. It always exits
+0, so a stopped daemon is silent. It does nothing outside a Tether session. It reads the token from the
+environment through curl's `--variable %NAME` (curl ≥ 8.3), so the token never appears in argv.
+
+**What counts as a Tether entry:** a hook handler whose `url` starts with `http://127.0.0.1:<hook_port>/v1/`, or
+whose `command` contains that prefix. Install appends one matcher-less group `{"hooks":[<entry>]}` to each event
+that has no Tether entry yet, and never edits the owner's groups. Uninstall removes every Tether handler wherever
+it is, and drops only the groups, event arrays and `hooks` object that the removal emptied. An empty `hooks` object
+or event array the owner had before install does not come back, because it has no effect in Claude Code.
+
+**Safety:**
+- The file is parsed as strict JSON, with object key order and number lexemes kept. A file that is not JSON, or
+  not shaped like settings (`hooks` not an object, an event not an array, a group without a `hooks` array,
+  duplicate keys), is refused and nothing is written.
+- Before any write, the file is copied to `settings.json.tether-backup-<yyyyMMddTHHmmss.SSSZ>` (mode 0600)
+  beside it.
+- The new bytes go through an independent `JSONSerialization` check: the file minus Tether's entries must equal
+  the original, and the entries must equal the shapes above. Otherwise nothing is written.
+- The new bytes are staged in a temp file in the same folder and renamed over the file, keeping its mode. A
+  symlinked file is written through to its target.
+- When the file changed after it was read, the write is abandoned and its backup removed.
+
+**Command** (built with `swift build --package-path Packages/TetherHost`; the Mac app and `tetherd` call it):
+
+```
+tether-hooks status    [--settings-path P] [--port N] [--json]
+tether-hooks install   [--settings-path P] [--port N] [--json] [--dry-run | --yes [--if-sha256 H]]
+tether-hooks uninstall [--settings-path P] [--port N] [--json] [--dry-run | --yes [--if-sha256 H]]
+```
+
+- The file is `--settings-path`, else `$CLAUDE_CONFIG_DIR/settings.json`, else `~/.claude/settings.json`.
+- `install` and `uninstall` print the unified diff and write only after `--yes`, or after a `y` typed on a
+  terminal.
+- A caller that shows the diff (the Mac Settings → Agents sheet) runs `--dry-run --json` and then passes the
+  `original_sha256` it got back with `--yes --if-sha256`. The write then happens only on the file the owner
+  reviewed; if the file changed in between, the command exits 3.
+- Exit codes: 0 done or nothing to do; 1 not confirmed, so nothing was written; 2 the settings were refused;
+  3 the file changed while it was being edited; 4 I/O error; 64 usage.
+- `--json` prints one object: `state`, `installed` and `missing` for status, or `diff`, `events`, `written`,
+  `original_sha256` (dry run) and `backup_path` for an edit, or `error` and `message` on failure.
 
 ## 6. Secrecy
 

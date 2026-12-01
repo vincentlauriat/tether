@@ -11,6 +11,8 @@ let package = Package(
     platforms: [.macOS("27.0")],
     products: [
         .library(name: "TetherHost", targets: ["TetherHost"]),
+        // Installs and removes Tether's Claude Code hooks (E03 story 2); the Mac app and tetherd call it.
+        .executable(name: "tether-hooks", targets: ["tether-hooks"]),
     ],
     dependencies: [
         .package(path: "../TetherCore"),
@@ -29,6 +31,11 @@ let package = Package(
                 .product(name: "NIOPosix", package: "swift-nio"),
                 .product(name: "NIOHTTP1", package: "swift-nio"),
             ],
+            swiftSettings: strictSettings
+        ),
+        .executableTarget(
+            name: "tether-hooks",
+            dependencies: ["TetherHost"],
             swiftSettings: strictSettings
         ),
         .testTarget(

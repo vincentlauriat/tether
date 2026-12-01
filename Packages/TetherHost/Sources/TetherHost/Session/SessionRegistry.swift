@@ -21,6 +21,9 @@ public actor SessionRegistry {
 
     private nonisolated let updatesContinuation: AsyncStream<SessionUpdate>.Continuation
 
+    /// Environment variable that carries the session's id into its PTY, read back by the hooks (AD-10).
+    public static let sessionEnvironmentKey = "TETHER_SESSION_ID"
+
     /// Exported into every launched session as `TETHER_HOOK_TOKEN` (AD-10).
     public nonisolated let hookToken: HookToken?
     /// Fed every delta, so idle sleep follows agent states (AD-17).
@@ -124,7 +127,7 @@ public actor SessionRegistry {
         var env = ProcessInfo.processInfo.environment
         env.merge(environment) { _, new in new }
         env["TERM"] = "xterm-256color"
-        env["TETHER_SESSION_ID"] = id.string
+        env[Self.sessionEnvironmentKey] = id.string
         if let hookToken {
             env[HookToken.environmentKey] = hookToken.value
         } else {
