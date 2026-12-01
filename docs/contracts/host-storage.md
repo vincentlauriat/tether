@@ -1,0 +1,117 @@
+# Host storage — on-disk layout of `tetherd`
+
+Status: canonical (spine contract index, "Host on-disk layout", owner E01).
+Governing decisions: arch spine AD-4, AD-7, AD-13, AD-14 and the consistency conventions.
+Implemented by `Packages/TetherHost/Sources/TetherHost/Storage/` (`HostStorage`, `HostSettings`, `SessionMeta`,
+`JournalWriter`) and `Session/SessionRegistry.swift`.
+
+When this document and the code disagree, that is a bug in one of them.
+
+## 1. Root and permissions
+
+- Root: `~/Library/Application Support/Tether/` (`HostStorage.defaultRoot`). Tests use a temporary root.
+- Every directory under the root, the root included, is mode **0700**. The host resets the mode of the root and of
+  `sessions/` to 0700 when it opens them.
+- Every file is mode **0600**. Files are created with that mode explicitly, never through the umask.
+- JSON files use `snake_case` keys. Optional keys are omitted rather than written as `null`. Unknown keys are ignored
+  on read, so a newer host can add keys.
+- Times in files are ISO 8601 strings with an offset, in UTC with milliseconds (`2026-12-01T09:30:00.123Z`).
+  The wire uses Unix milliseconds instead (TSP §2.2).
+- **Atomic write**: the host writes a 0600 temporary file `.<name>.tmp-<uuid>` in the same directory, calls
+  `fsync`, then renames it over the target. A reader sees the old file or the new one, never a partial one.
+- Secrets never live here: identity keys, the hook token, the APNs `.p8` key and per-device push keys are in the
+  Keychain only (AD-13, INV-8).
+
+## 2. Layout
+
+```text
+~/Library/Application Support/Tether/          0700
+├── host.json                                  0600  settings (non-secret)          read: 1.4, written: 1.6
+├── devices.json                               0600  paired devices, push tokens     owner: 1.9 (pairing), E03 (push)
+├── tetherd.sock                               0600  local TSP socket (AD-3)         owner: 1.5
+├── events.jsonl                               0600  host event log                  owner: E03
+├── metrics.jsonl                              0600  local OKR metrics               owner: 1.10 (soak), E03
+└── sessions/                                  0700
+    └── <session_id>/                          0700  one folder per session (UUIDv7, lowercase)
+        ├── meta.json                          0600  session record (atomic)          owner: 1.4
+        └── scrollback.log                     0600  PTY output journal               owner: 1.4
+```
+
+Story 1.4 writes `sessions/` and reads `host.json`. The other files are named here so their owners add them
+to this layout without inventing another one; each owner extends the matching section below.
+
+## 3. `host.json`
+
+A JSON object. Story 1.4 reads only the session keys below; a missing file, a missing key or an unreadable file
+gives the default. Other stories add keys (ports, power assertion and so on) to the same object.
+
+| Key | Type | Default | Rule |
+|---|---|---|---|
+| `ring_bytes` | int | 8 388 608 (8 MiB) | In-memory output ring per session; clamped to 1 MiB…64 MiB (AD-7) |
+| `journal_cap_bytes` | int | 67 108 864 (64 MiB) | Maximum size of each `scrollback.log` (§6) |
+| `retention_days` | int | 7 | Exited sessions older than this are pruned at host start (§7) |
+
+Writing `host.json` (atomically, 0600) belongs to story 1.6 (`host.settings_set`).
+
+## 4. `devices.json`, `events.jsonl`, `metrics.jsonl`
+
+- `devices.json`: paired devices (`device_id`, SPKI, name, `paired_at`) and their push tokens (`token`,
+  `environment`, `bundle_id`). Written atomically. Fields belong to story 1.9 (pairing) and E03 (push).
+- `events.jsonl`: the host event log, one JSON object per line, behind the `ev_seq` ring (AD-7), rotated at 16 MiB.
+  Fields belong to E03 (`docs/contracts/agent-events-v1.md`).
+- `metrics.jsonl`: local metrics, one JSON object per line (`os_signpost` interval results for the OKRs). Nothing is
+  uploaded (INV-2). Fields belong to story 1.10 (soak) and E03.
+
+## 5. `sessions/<session_id>/meta.json`
+
+| Key | Type | | Meaning |
+|---|---|---|---|
+| `session_id` | uuid string | R | Same as the folder name |
+| `argv` | [string] | R | Command as launched |
+| `cwd` | string | O | Working directory |
+| `created_at` | ISO 8601 | R | |
+| `ended_at` | ISO 8601 | O | Set when the state becomes `exited` |
+| `state` | string | R | `starting`, `running` or `exited` |
+| `exit_reason` | string | O | `process_exited`, `killed`, `host_restarted` (TSP `ExitReason`) |
+| `exit_code` | int | O | `WEXITSTATUS`, or 128 + signal number when the child was signalled |
+| `journal_start_seq` | u64 | R | `out_seq` of the first byte of `scrollback.log` |
+| `out_seq` | u64 | R | Output head when the file was last written; exact once `exited` |
+| `cols` | int | R | Terminal size |
+| `rows` | int | R | |
+
+- `starting` is host-internal: a spawned session whose first output has not been read yet. The wire maps it to
+  `running`; TSP has only `running` and `exited`.
+- The file is rewritten atomically on creation, on the first output, on resize, after every journal head
+  truncation and at exit. It is not rewritten for every output byte, so while a session runs `out_seq` may be stale;
+  the journal gives the true value (§7).
+
+## 6. `sessions/<session_id>/scrollback.log`
+
+The session's PTY output, append-only, raw bytes.
+
+- **Invariant**: the file holds exactly `output[journal_start_seq ..< journal_start_seq + file size]`.
+- **Flush**: output is buffered in the session actor and written when 64 KiB are pending, or by a timer 1 s after
+  the first unwritten byte (AD-13), and on exit or shutdown. No timer runs while nothing is pending.
+- **Cap**: when a flush leaves the file above `journal_cap_bytes`, the host rewrites it with its last ¾ of the cap
+  (hysteresis: a full journal is not rewritten on every flush), atomically (§1), then advances `journal_start_seq` by
+  the dropped length and rewrites `meta.json`.
+- Exit is recorded only after the child has exited **and** the PTY reader has reached EOF (or 1 s after the exit
+  when another process still holds the terminal open), so the journal holds every byte the host read.
+
+## 7. Host start, restart and pruning
+
+On start, for every `sessions/<id>/` whose name is a session id and whose `meta.json` is readable:
+
+1. **Not `exited`** (`starting` or `running`): its PTY died with the previous host (AD-4). The host sets `state`
+   `exited`, `exit_reason` `host_restarted`, `ended_at` = now, drops `exit_code`, sets `out_seq` =
+   `journal_start_seq` + the size of `scrollback.log`, and rewrites `meta.json`. The journal is left untouched.
+2. **`exited` and older than `retention_days`** (by `ended_at`, else `created_at`): the folder is removed.
+3. Otherwise the session is kept and listed as it is.
+
+Folders whose name is not a session id, or whose `meta.json` is unreadable, are left in place.
+
+**Graceful shutdown** (host teardown): for each live session the host flushes the journal and writes `meta.json`
+with `out_seq`, then closes the PTY master and sends `SIGHUP` to the child's process group, sends `SIGKILL` after 2 s
+if the child is still alive, reaps it, and flushes and records any bytes read meanwhile. `meta.json` keeps `state`
+`running` throughout. The next start then applies rule 1, the same as
+after a crash, so a crash and a clean restart list sessions identically.

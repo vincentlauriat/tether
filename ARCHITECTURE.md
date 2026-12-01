@@ -59,7 +59,7 @@ Les dépendances vont dans un seul sens : apps → `TetherUI` / `TetherClient` /
 | AD-10 | Hook http `PermissionRequest` de Claude Code vers `127.0.0.1` (swift-nio), authentifié par un jeton bearer et `X-Tether-Session`. Le démon répond immédiatement « pas de décision » quand la session est inconnue ou qu'aucun appareil ne peut répondre. Il ne bloque jamais en cas d'échec. |
 | AD-11 | Le push part du Mac directement vers APNs ; la clé `.p8` reste dans le trousseau. En v1, les alertes ne contiennent rien et n'ont **pas d'actions Approuver/Refuser** : la décision se prend dans l'app. Les charges chiffrées, la NSE et les actions de notification viendront plus tard. |
 | AD-12 | L'état des agents est calculé uniquement sur l'hôte, à partir d'un seul modèle normalisé, `AgentEvent`. |
-| AD-13 | La persistance repose sur des fichiers JSON et un journal d'historique dans `~/Library/Application Support/Tether/`. Les secrets restent uniquement dans le trousseau. Pas de base de données. |
+| AD-13 | La persistance repose sur des fichiers JSON et un journal d'historique dans `~/Library/Application Support/Tether/`. Les secrets restent uniquement dans le trousseau. Pas de base de données. Contrat de l'arborescence : [`docs/contracts/host-storage.md`](docs/contracts/host-storage.md). |
 | AD-14 | Acteurs : un par session, un par connexion, un courtier d'approbations (la première réponse valide l'emporte), un service de push, un magasin d'appairage. L'interface tourne sur `@MainActor`. |
 | AD-15 | SwiftTerm 1.99.4 en version exacte, derrière `TerminalSurface` (côté client) et `ScreenModel` (côté hôte). |
 | AD-16 | Licence MIT. Une vérification en CI n'accepte que des dépendances MIT, Apache-2.0 ou de la famille BSD. |

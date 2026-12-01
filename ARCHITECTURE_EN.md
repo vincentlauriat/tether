@@ -59,7 +59,7 @@ Dependencies point one way: apps → `TetherUI` / `TetherClient` / `TetherHost` 
 | AD-10 | Claude Code `PermissionRequest` http hook to `127.0.0.1` (swift-nio), authenticated with a bearer token and `X-Tether-Session`. The daemon answers "no decision" immediately when the session is unknown or no device can answer. It never fails closed. |
 | AD-11 | Push goes from the Mac straight to APNs; the `.p8` key stays in the Keychain. v1 sends content-free alerts **without Approve/Deny actions**, and the decision is made in the app. Encrypted payloads, the NSE and notification actions come later. |
 | AD-12 | Agent state is derived only on the host, from one normalized `AgentEvent` model. |
-| AD-13 | Persistence uses JSON files and a scrollback journal in `~/Library/Application Support/Tether/`. Secrets live only in the Keychain. No database. |
+| AD-13 | Persistence uses JSON files and a scrollback journal in `~/Library/Application Support/Tether/`. Secrets live only in the Keychain. No database. Layout contract: [`docs/contracts/host-storage.md`](docs/contracts/host-storage.md). |
 | AD-14 | Actors: one per session, one per connection, one approval broker (first valid answer wins), a push service, a pairing store. The UI runs on `@MainActor`. |
 | AD-15 | SwiftTerm 1.99.4 pinned exactly, behind `TerminalSurface` (client side) and `ScreenModel` (host side). |
 | AD-16 | MIT licence. A CI gate allows only MIT, Apache-2.0 and BSD-family dependencies. |
