@@ -20,7 +20,7 @@ let package = Package(
         .package(path: "../TetherCore"),
         // Tests only: end-to-end attach through the real client (the TetherHost target never links it).
         .package(path: "../TetherClient"),
-        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.4"),
+        .package(path: "../../Vendor/SwiftTerm"), // Vendored SwiftTerm 1.99.4 without its build-tool plugin; see Vendor/SwiftTerm/VENDORED.md
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.105.2"),
     ],
     targets: [

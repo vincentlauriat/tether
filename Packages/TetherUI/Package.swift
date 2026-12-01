@@ -15,7 +15,7 @@ let package = Package(
     dependencies: [
         .package(path: "../TetherCore"),
         .package(path: "../TetherClient"),
-        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.4"),
+        .package(path: "../../Vendor/SwiftTerm"), // Vendored SwiftTerm 1.99.4 without its build-tool plugin; see Vendor/SwiftTerm/VENDORED.md
     ],
     targets: [
         .target(
