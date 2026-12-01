@@ -139,6 +139,8 @@ deferred: []
 - `swift package dump-package` is the manifest reader of `check-boundaries.sh` (it ships with Xcode and needs no resolution); the gate takes about 12 s.
 - `HostConnection.port` is `nonisolated let` so callers outside the actor can read it without `await`.
 - The licence gate's "real tree" also reads the Xcode workspace `Package.resolved` (inside the ignored `Tether.xcodeproj`) once xcodebuild has resolved packages.
+- `.gitignore` also gets `.build` without a trailing slash: in a fresh clone `git check-ignore Packages/TetherCore/.build` printed nothing for `.build/` because the folder did not exist yet. `.build/` is kept.
+- **Fresh-clone run of the Verification block (commit 4ead77b, clone in the scratchpad, DerivedData inside the clone, both deleted afterwards):** `xcodegen generate` leaves porcelain empty; `check-ignore` prints all 3 paths; the licence and telemetry gates pass before any `.build/` exists (no-checkout path) and again after; the `swift test` loop (not piped) exits 0 with 2+2+2+1+2 passing tests; all three gates plus `run-gate-tests.sh` (15/15) pass; SwiftTerm resolves to `['1.99.4']`; both xcodebuild commands exit 65 at the plugin wall; porcelain is still empty afterwards, so Xcode's resolution does not rewrite the committed `Package.resolved` files. `xcodebuild -showBuildSettings -json` reports `fr.lauriat.tether.mac` / `Apps/TetherMac/Info.plist` and `fr.lauriat.tether.ios` / `Apps/TetheriOS/Info.plist`.
 
 ## Plan Change Log
 
