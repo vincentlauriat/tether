@@ -1,0 +1,70 @@
+# E03 Agent hook, events and approvals: stories in build order. Each is sized for one bmad-build run.
+# Parked (not tabled): encrypted push + NSE + notification Approve/Deny actions (spine D-2); see the epic Notes.
+
+[[entry]]
+id = 1
+type = "story"
+title = "Claude Code events reach the host as one agent state per session"
+description = "Claude Code event hooks posted to the loopback listener become normalized agent events folded into one agent state per session and broadcast to clients; the story first checks the current Claude Code hooks docs for the empty-2xx and timeout behaviour and writes the hook and event contracts."
+verify = "swift test --package-path Packages/TetherHost passes the hook listener suite with recorded Claude Code payloads (bad token 401, unknown session recorded as observed, state folding, SessionUpdate and Event broadcast, events.jsonl) and swift test --package-path Packages/TetherCore passes the AgentState folding table; docs/contracts/hook-api-v1.md records the Q-3 findings with the docs URL."
+covers = ["R1"]
+after = ["1.6", "1.9"]
+hitl = false
+risk = "high"
+references = ["architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-10, AD-12, AD-13, AD-17, Contract index, Open questions Q-3)", "research — _bmad-output/initiative-tether-v1/inputs/tech-research.md, section 6 (Claude Code)", "research — https://code.claude.com/docs/en/hooks", "contract — docs/protocol/tsp-v1.md, section 6 (Event, SessionInfo agent_state)", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#agent-and-session-status-vocabulary"]
+plan_checkpoint = true
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "The owner installs and removes Tether's Claude Code hooks without touching his other settings"
+description = "Mac Settings → Agents shows whether the Claude Code hooks are installed, shows the diff before writing, and installs or removes exactly Tether's entries in ~/.claude/settings.json with a backup; a person confirms the install on his real settings file."
+verify = "swift test --package-path Packages/TetherHost passes the installer suite on fixture settings files (existing OMC and superpowers hooks and statusLine kept, idempotent re-install, exact uninstall, backup written, malformed JSON refused); on the Mac, Install then a Claude Code session posts events that change its agent state."
+covers = ["R2"]
+after = [1]
+hitl = true
+risk = "high"
+references = ["architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-10, AD-18)", "contract — docs/contracts/hook-api-v1.md (written by story 1)", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/DESIGN.md", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#mac", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#empty-and-error-states"]
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "A Claude Code approval is answered in the iPhone app and the agent resumes"
+description = "A permission request in a Tether-hosted session raises an Approval, the iPhone shows it on the shared approval card and answers it, the agent resumes with that decision and every client sees the result; requests nobody can answer get no decision at once. A person runs the live check with a real Claude Code session."
+verify = "swift test --package-path Packages/TetherHost passes the ApprovalBroker suite (first valid answer wins, wrong nonce or session refused, late answer approval.not_pending, expiry at timeout − 30 s never approves, each no-decision rule) and swift test --package-path Packages/TetherCore the approval state machine; on the Mac with a paired simulator, a real Claude Code tool request is approved from the app and the agent continues."
+covers = ["R3"]
+after = [2, "2.6"]
+hitl = true
+risk = "high"
+references = ["architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-10, AD-14, AI and probabilistic boundaries, Approval round-trip)", "contract — docs/protocol/tsp-v1.md, section 6 (ApprovalRequest, ApprovalAnswer, ApprovalResolved)", "contract — docs/contracts/hook-api-v1.md (written by story 1)", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/DESIGN.md", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#approval-states", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#component-patterns", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#interaction-primitives", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#accessibility-floor"]
+plan_checkpoint = true
+refine = true
+
+[[entry]]
+id = 4
+type = "story"
+title = "Approvals reach the iPhone through APNs even with the app killed"
+description = "The owner imports his .p8 key on the Mac, the iPhone registers its push token, and the host sends content-free alerts for approvals and needs-input moments; tapping one opens the app at the real request. A person imports the key and checks real delivery on a real iPhone."
+verify = "swift test --package-path Packages/TetherHost passes the PushService suite (ES256 JWT shape and 40-minute reuse, payload has no tool, command, path or session name, BadDeviceToken and Unregistered invalidate the token, sandbox vs production host) against a stub transport; on a real iPhone with the app killed, an approval alert arrives and its tap opens that approval."
+covers = ["R4"]
+after = [3]
+hitl = true
+risk = "high"
+references = ["architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-11, AD-13, AD-19, Structural seed and operations iOS entitlements)", "contract — docs/protocol/tsp-v1.md, section 6 (PushRegister, host.key_import)", "research — _bmad-output/initiative-tether-v1/inputs/tech-research.md, section 5", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/DESIGN.md", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#permission-states", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#approval-flow", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#mac"]
+plan_checkpoint = true
+refine = true
+
+[[entry]]
+id = 5
+type = "story"
+title = "The two-week run reads the approval OKRs at Passable with a clean capture"
+description = "A metrics report reads host and client approval timings and receipts into OKR-3 and OKR-4, and the owner runs two weeks of real use plus a 24 h packet capture on Mac and iPhone; a person runs the capture and reports any mistaken approval."
+verify = "Scripts/approval-report.sh over the two-week metrics prints OKR-3 p90 ≤ 10 s over ≥ 30 approvals, OKR-4 ≥ 95% and the mistaken-approval count 0; the 24 h capture lists no destination other than peers, the tailnet and APNs."
+covers = ["R5"]
+after = [4]
+hitl = true
+risk = "medium"
+references = ["prd — _bmad-output/initiative-tether-v1/prd-tether-v1/prd-tether-v1.md (OKRs: OKR-3, OKR-4, OKR-5, OKR-7, counter-metrics)", "architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-19, AD-20, Design paradigm telemetry hooks)"]
+refine = true

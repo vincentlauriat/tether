@@ -1,0 +1,53 @@
+# E04 Multi-agent cockpit: stories in build order. Each is sized for one bmad-build run.
+
+[[entry]]
+id = 1
+type = "story"
+title = "The Mac cockpit lists every session with its status, sorted by attention"
+description = "The Mac cockpit window and menu bar show every session with one display status mapped from the host's state, sorted by attention, with an inspector and a jump into the session's terminal window."
+verify = "swift test --package-path Packages/TetherUI passes the display-status mapping and sort-order tables; the TetherMac build-and-test passes and, on the Mac, five sessions in mixed states appear in the cockpit and menu bar in the stated order and Open Terminal opens the right window."
+covers = ["R1"]
+after = ["1.9", "3.2"]
+hitl = false
+risk = "medium"
+references = ["architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-3, AD-12)", "contract — docs/contracts/agent-events-v1.md (written by story 3.1)", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/DESIGN.md", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#mac", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#agent-and-session-status-vocabulary", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#component-patterns", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#empty-and-error-states", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#accessibility-floor"]
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "Pending approvals are answered from the Mac cockpit and menu bar"
+description = "On the Mac, pending approvals show in the cockpit Inbox, the cockpit detail and the menu bar panel on the shared approval card, are answered there with the keyboard shortcuts, keep 24 h of greyed history, and raise a Mac notification when the cockpit is closed."
+verify = "swift test --package-path Packages/TetherUI passes the Inbox ordering and history tests; on the Mac, an approval raised by a test session is answered with ⌘⏎ from the menu bar panel, the iPhone simulator's card turns to 'Already approved on Mac', and Return alone does nothing."
+covers = ["R2"]
+after = [1, "3.4"]
+hitl = false
+risk = "medium"
+references = ["architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-10, AD-11, AD-12)", "contract — docs/protocol/tsp-v1.md, section 6 (ApprovalRequest, ApprovalAnswer, ApprovalResolved)", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/DESIGN.md", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#mac", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#component-patterns", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#approval-states", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#permission-states"]
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "The iPhone and iPad cockpit shows which agent needs the owner and jumps there in one tap"
+description = "The iOS Sessions tab and iPad sidebar list every session grouped by host with its display status, sorted by attention, with Review, swipe and context actions, and the Inbox shows pending approvals with a count badge, history and the iPad approval banner."
+verify = "The TetheriOS build passes and swift test --package-path Packages/TetherClient passes the multi-host cache tests; on an iPad simulator with five test sessions, the waiting one is on top, ⌘⇧A opens its approval, the Inbox badge counts only pending ones, and an offline host shows greyed rows with their age."
+covers = ["R3"]
+after = [2, "2.6"]
+hitl = false
+risk = "medium"
+references = ["architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-12)", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/DESIGN.md", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#information-architecture", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#component-patterns", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#agent-and-session-status-vocabulary", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#empty-and-error-states", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#accessibility-floor", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#key-flows"]
+refine = true
+
+[[entry]]
+id = 4
+type = "story"
+title = "UJ-3 is timed on Mac and iPad and status freshness is measured"
+description = "Host and clients record state-change and state-shown timestamps, a report reads the display lag over 100 changes, a fixture of five sessions supports the timed time-to-spot trial, and each device keeps a local launch count; a person runs the timed trials."
+verify = "swift test --package-path Packages/TetherHost passes the state.change metrics tests; Scripts/cockpit-report.sh prints OKR-7 p90 ≤ 3 s over ≥ 100 state changes from host and client metrics.jsonl; the owner's 10 timed trials per app on Mac and iPad read ≤ 5 s; the launch count is present on each device and nothing leaves it."
+covers = ["R4"]
+after = [3]
+hitl = true
+risk = "low"
+references = ["prd — _bmad-output/initiative-tether-v1/prd-tether-v1/prd-tether-v1.md (OKRs: OKR-6, OKR-7, OKR-8)", "architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-12, AD-19, Design paradigm telemetry hooks)", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#key-flows"]
+refine = true

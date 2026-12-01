@@ -1,0 +1,81 @@
+# E02 iOS/iPadOS client: stories in build order. Each is sized for one bmad-build run.
+
+[[entry]]
+id = 1
+type = "story"
+title = "The iPhone pairs with a Mac by scanning its QR code"
+description = "On first launch the iPhone creates its own identity, scans the Mac's pairing QR, pins the host and proves the code over TLS, and keeps identity and host pins in its Keychain. A person scans a real QR on a real iPhone."
+verify = "swift test --package-path Packages/TetherClient passes pairing against an in-process host with a test identity (good, expired, reused and wrong-host codes); on a real iPhone a scan of the Mac's QR lists the device in Mac Settings → Devices."
+covers = ["R1"]
+after = ["1.8", "1.9"]
+hitl = true
+risk = "high"
+references = ["contract — docs/protocol/pairing-v1.md (written by story 1.9)", "contract — docs/protocol/tsp-v1.md, section 6 (PairComplete)", "architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-9, AD-13, Owner resolutions Q-2)", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/DESIGN.md", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#key-flows", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#permission-states", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#empty-and-error-states"]
+plan_checkpoint = true
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "The owner opens a Mac session on the iPhone in a live terminal"
+description = "A paired iPhone connects to its host over mutual TLS on the fastest stored address, lists the host's sessions and opens one in a live terminal that shows the current screen at once and takes typing from the keyboard and accessory bar."
+verify = "swift test --package-path Packages/TetherClient passes the address race and attach-over-TLS suite against an in-process host; the TetheriOS simulator build passes and, on a simulator paired to a loopback test host, a session row opens a terminal that echoes typed input."
+covers = ["R2"]
+after = [1, "1.7"]
+hitl = false
+risk = "high"
+references = ["contract — docs/protocol/tsp-v1.md, sections 1, 8 and 9", "architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-5, AD-6, AD-14, AD-15)", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/DESIGN.md", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#iphone-compact-width", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#component-patterns", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#terminal-interaction", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#empty-and-error-states"]
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "Sessions resume on the iPhone after background, lock or network change with nothing lost"
+description = "The client reconnects on foreground and on network change, replays what it missed, shows abnormal link states in a capsule, queues and caps input, marks gaps, and logs resume timings; a person runs the OKR-2 and network-change trials on a real iPhone over Tailscale."
+verify = "swift test --package-path Packages/TetherClient passes reconnect, replay, snapshot-gap and input-queue tests against a fake host; on a real iPhone over Tailscale the resume report shows p90 ≤ 5 s over 50 resumes and the Wi-Fi↔cellular ×10 and app-kill ×10 runs lose no output."
+covers = ["R3", "R7"]
+after = [2]
+hitl = true
+risk = "high"
+references = ["contract — docs/protocol/tsp-v1.md, section 8 (Resume semantics)", "prd — _bmad-output/initiative-tether-v1/prd-tether-v1/prd-tether-v1.md (OKRs: OKR-1, OKR-2, OKR-5, counter-metrics)", "architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-5, AD-7, AD-19, Design paradigm telemetry hooks)", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/DESIGN.md", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#connection-and-resume", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#voice-and-tone"]
+plan_checkpoint = true
+refine = true
+
+[[entry]]
+id = 4
+type = "story"
+title = "The iPhone terminal takes gestures, clipboard and paste like a native terminal"
+description = "Touch gestures, selection and copy, OSC 52, bracketed and confirmed paste, IME input, pinch font size and the VoiceOver terminal summary work in the iOS terminal."
+verify = "swift test --package-path Packages/TetherUI passes the gesture-to-bytes, paste-wrapping and OSC 52 tests; on the simulator the gesture table, a 6-line paste confirmation and a Japanese IME entry behave as EXPERIENCE.md states."
+covers = ["R4"]
+after = [3]
+hitl = false
+risk = "medium"
+references = ["architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-15)", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/DESIGN.md", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#terminal-interaction", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#accessibility-floor"]
+refine = true
+
+[[entry]]
+id = 5
+type = "story"
+title = "The last active client owns the terminal size"
+description = "With the Mac and the iPhone attached to one session, the host applies only the size of the client that last typed, resized or focused it, announces the owner to all clients, and the others letter-box the owner's grid."
+verify = "swift test --package-path Packages/TetherHost passes the two-client size-ownership suite (input, resize and Mac focus each transfer ownership; an idle client never changes the size; SessionUpdate carries size_owner); on the Mac and a simulator attached together, typing on one makes the other letter-box."
+covers = ["R5"]
+after = [4, "1.9"]
+hitl = false
+risk = "medium"
+references = ["design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/DESIGN.md", "architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-8)", "contract — docs/protocol/tsp-v1.md, sections 4 and 6 (Resize, SessionUpdate size_owner)", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#agent-and-session-status-vocabulary", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#terminal-interaction"]
+refine = true
+
+[[entry]]
+id = 6
+type = "story"
+title = "The iPad shows sessions in a split view driven from the hardware keyboard"
+description = "On iPad the app becomes a split view with a sessions sidebar and the terminal as detail, takes the hardware-keyboard shortcuts and Option-as-Meta, allows one session per window, and falls back to the iPhone stack at compact width."
+verify = "The TetheriOS build passes; on an iPad simulator with a hardware keyboard, ⌘1 to ⌘9, ⌘[ ⌘], ⌘+ ⌘− ⌘0, ⌘K and ⌘. act as EXPERIENCE.md states, two windows hold different sessions, and Slide Over shows the stack."
+covers = ["R6"]
+after = [5]
+hitl = false
+risk = "low"
+references = ["design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/DESIGN.md", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#ipad-regular-width", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#terminal-interaction", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#responsive--platform"]
+refine = true
