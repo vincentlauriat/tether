@@ -3,7 +3,7 @@ title: 'Sessions live in persistent PTYs with journaled scrollback'
 type: feature
 ticket: '4'
 created: '2026-12-01'
-status: built
+status: done
 baseline_revision: '7bfade384041f466512f551c762e454ebf722994'
 route: full
 route_source: auto
@@ -166,7 +166,7 @@ deferred:
 
 ## Auto Run Result
 
-Status: built
+Status: done
 
 - Summary: TetherHost now runs any command in a forkpty PTY owned by a `SessionActor` (TetherCore `OutputRing` ring, 1 s/64 KiB journal with 64 MiB head-truncating cap, headless SwiftTerm screen model with VT repaint), a `SessionRegistry` over a 0700 `HostStorage` root that marks leftover sessions `host_restarted` on boot and prunes exited ones past 7 days; `docs/contracts/host-storage.md` documents the layout.
 - Files: `PTY/PTYProcess.swift` (spawn/read/exit/hangup), `Session/*` (actor, registry, phase, errors), `Storage/*` (storage, settings, meta, journal), `Screen/SwiftTermScreenModel.swift` (feed/repaint/dump), `TetherCore/Protocol/WireID.swift` (`makeV7`), tests (`SessionTests`, `BurstTests`, `TestSupport`, `WireIDV7Tests`), `docs/contracts/host-storage.md`, AD-13 links in `ARCHITECTURE_EN.md`/`ARCHITECTURE.md`.
