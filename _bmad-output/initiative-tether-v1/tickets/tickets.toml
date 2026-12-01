@@ -1,0 +1,33 @@
+# Tether v1 epics, in build order (verbatim from the PRD Epic map, E01 to E04).
+# Later epics E05 to E14 stay in the PRD map (see the initiative's Boundaries).
+
+[[epic]]
+id = 1
+slug = "epic-host-session-daemon"
+title = "Host session daemon (macOS)"
+description = "Agent and shell sessions on the Mac live in native persistent PTYs that survive client disconnect, sleep/wake and network change, reachable locally and by paired devices over an encrypted endpoint. (PRD E01)"
+covers = ["R1"]
+
+[[epic]]
+id = 2
+slug = "epic-ios-live-terminal"
+title = "iOS/iPadOS client: live terminal and resume"
+description = "The iPhone/iPad app pairs with a Mac host over LAN or Tailscale, shows a live interactive terminal and resumes instantly after background, lock or network change. (PRD E02)"
+covers = ["R2"]
+after = [{ epic = 1, needs = "the mutual-TLS session endpoint, TSP v1 and host-side pairing" }]
+
+[[epic]]
+id = 3
+slug = "epic-agent-approvals-push"
+title = "Agent hook, events and approval round-trip with serverless push"
+description = "Claude Code hook activity becomes normalized Agent events; the host raises Approvals, pushes them through APNs with the owner's key and returns the paired device's decision to the agent. (PRD E03)"
+covers = ["R3"]
+after = [{ epic = 1, needs = "hosted sessions, TSP and paired devices" }, { epic = 2, needs = "the iOS device identity, push-token registration and in-app answer surface" }]
+
+[[epic]]
+id = 4
+slug = "epic-multi-agent-cockpit"
+title = "Multi-agent cockpit (macOS and iOS)"
+description = "Both apps list every session on a host with its agent state, pending approvals and a one-tap jump into the session. (PRD E04)"
+covers = ["R4"]
+after = [{ epic = 1, needs = "the session list and SessionUpdate stream" }, { epic = 3, needs = "host-derived agent states and approvals (AgentEvent contract)" }, { epic = 2, needs = "the iOS app shell and terminal for the iOS cockpit" }]

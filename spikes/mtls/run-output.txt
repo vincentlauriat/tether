@@ -1,0 +1,84 @@
+Building for debugging...
+[Computing dependencies]
+[Using on-disk description]
+[1 / 15] Crypto
+[1 / 17] CCryptoBoringSSL
+[2 / 6] SpikeMTLS-product
+[4 / 8] SpikeMTLS-product
+[5 / 8] SpikeMTLS-product
+[7 / 8] SpikeMTLS-product
+Build complete! (5,43 s)
+host   cert 369 B, SPKI sha256 = 137df3eaaa174fe32b088a497d7058888ea0585d97fc97182480bdd2b01e68fc
+client cert 373 B, SPKI sha256 = 580eb00869820991acd6d512c88f97f098d97f26d30bff9596e48afffd73ae24
+(fingerprints are exchanged in-process, simulating the QR pairing step)
+
+=== good pins [identity: secIdentityCreate] ===
+  identities built (host + client) via secIdentityCreate
+  host listening on 127.0.0.1:64882
+  [client] verify: peer SPKI sha256=137df3eaaa174fe3… expected=137df3eaaa174fe3… -> ACCEPT
+  client ready: TLS version=1.3 ciphersuite=0x1302
+  [host  ] verify: peer SPKI sha256=580eb00869820991… expected=580eb00869820991… -> ACCEPT
+  [host  ] <- frame #1 from client
+  [client] <- ack(frame #1 from client) from host
+  [host  ] <- frame #2 from client
+  [client] <- ack(frame #2 from client) from host
+  [host  ] <- frame #3 from client
+  [client] <- ack(frame #3 from client) from host
+  RESULT: SUCCESS (mutual TLS 1.3 + pinned SPKI, frames exchanged)
+
+=== client has WRONG host pin [identity: secIdentityCreate] ===
+  identities built (host + client) via secIdentityCreate
+  host listening on 127.0.0.1:64883
+  [client] verify: peer SPKI sha256=137df3eaaa174fe3… expected=a5a384d422fab93a… -> REJECT
+  connection/exchange failed: -9808: bad certificate format
+  RESULT: REJECTED as expected
+  [host  ] session error: -9825: misc. bad certificate
+
+=== host has WRONG client pin [identity: secIdentityCreate] ===
+  identities built (host + client) via secIdentityCreate
+  [host  ] connection failed: -9825: misc. bad certificate
+  host listening on 127.0.0.1:64884
+  [client] verify: peer SPKI sha256=137df3eaaa174fe3… expected=137df3eaaa174fe3… -> ACCEPT
+  client ready: TLS version=1.3 ciphersuite=0x1302
+  [host  ] verify: peer SPKI sha256=580eb00869820991… expected=a5a384d422fab93a… -> REJECT
+  [host  ] session error: -9808: bad certificate format
+  [host  ] connection failed: -9808: bad certificate format
+  connection/exchange failed: -9825: misc. bad certificate
+  RESULT: REJECTED as expected
+
+=== good pins [identity: pkcs12InMemory] ===
+  identities built (host + client) via pkcs12InMemory
+  host listening on 127.0.0.1:64885
+  [client] verify: peer SPKI sha256=137df3eaaa174fe3… expected=137df3eaaa174fe3… -> ACCEPT
+  client ready: TLS version=1.3 ciphersuite=0x1302
+  [host  ] verify: peer SPKI sha256=580eb00869820991… expected=580eb00869820991… -> ACCEPT
+  [host  ] <- frame #1 from client
+  [client] <- ack(frame #1 from client) from host
+  [host  ] <- frame #2 from client
+  [client] <- ack(frame #2 from client) from host
+  [host  ] <- frame #3 from client
+  [client] <- ack(frame #3 from client) from host
+  RESULT: SUCCESS (mutual TLS 1.3 + pinned SPKI, frames exchanged)
+
+=== client has WRONG host pin [identity: pkcs12InMemory] ===
+  identities built (host + client) via pkcs12InMemory
+  host listening on 127.0.0.1:64886
+  [client] verify: peer SPKI sha256=137df3eaaa174fe3… expected=a5a384d422fab93a… -> REJECT
+  connection/exchange failed: -9808: bad certificate format
+  RESULT: REJECTED as expected
+  [host  ] session error: -9825: misc. bad certificate
+
+=== host has WRONG client pin [identity: pkcs12InMemory] ===
+  [host  ] connection failed: -9825: misc. bad certificate
+  identities built (host + client) via pkcs12InMemory
+  host listening on 127.0.0.1:64887
+  [client] verify: peer SPKI sha256=137df3eaaa174fe3… expected=137df3eaaa174fe3… -> ACCEPT
+  client ready: TLS version=1.3 ciphersuite=0x1302
+  [host  ] verify: peer SPKI sha256=580eb00869820991… expected=a5a384d422fab93a… -> REJECT
+  [host  ] session error: -9808: bad certificate format
+  [host  ] connection failed: -9808: bad certificate format
+  connection/exchange failed: -9825: misc. bad certificate
+  RESULT: REJECTED as expected
+
+OVERALL: ALL SCENARIOS BEHAVED AS EXPECTED
+exit=0

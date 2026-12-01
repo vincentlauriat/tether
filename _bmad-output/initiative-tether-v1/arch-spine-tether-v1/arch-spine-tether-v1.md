@@ -677,7 +677,8 @@ Specs to be written by the owning epic's `arch-epic`. These paths do not exist y
 - **Q-1 resolved:** amendment accepted — daemon restarts removed from the v1 OKR-1 soak; clean-exit check with preserved scrollback replaces them; D-1 (session keeper) stays deferred.
 - **Q-4 resolved:** bundle prefix `fr.lauriat.tether`, ports 7341 (TSP) and 7342 (hooks) confirmed.
 - **Q-5 resolved:** keep the local Mac terminal window in v1 (recommendation accepted).
-- Q-2 under spike (mutual TLS / SecIdentity); Q-3 verified during E03.
+- **Q-2 resolved (spike `spikes/mtls/`, macOS 27.3 + iOS 27.1 sim):** identity via `SecKeyCreateWithData` + `SecCertificateCreateWithData` + `SecIdentityCreate` (public on iOS/macOS SDK 27), no keychain; fallback PKCS#12 + `SecPKCS12Import` with `kSecImportToMemoryOnly`. Both sides `peer_authentication_required`, SPKI SHA-256 pin in verify block. TLS 1.3 pitfall: client is `.ready` before server validated client cert → TSP `Hello`/`Welcome` must complete before a session counts as authenticated. swift-certificates pulls BoringSSL (~10 MB debug); acceptable in v1, hand-rolled DER cert is a later size optimisation.
+- Q-3 verified during E03.
 
 ## Open questions
 
