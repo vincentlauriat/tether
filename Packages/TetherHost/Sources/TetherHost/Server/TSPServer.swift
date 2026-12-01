@@ -117,6 +117,7 @@ public actor TSPServer {
     private var eventLog: AgentEventLog?
     private var eventsTask: Task<Void, Never>?
     private var push: PushService?
+    private var approvals: ApprovalBroker?
 
     public init(registry: SessionRegistry, configuration: TSPServerConfiguration = TSPServerConfiguration()) {
         self.registry = registry
@@ -237,10 +238,55 @@ public actor TSPServer {
         push = service
     }
 
+    /// Sends permission requests to the devices and takes their answers through `broker` (E03 story 3). Called once
+    /// by `AgentBridge.start`. From then on the broker is the only source of approval alerts, which carry the real
+    /// `request_id`.
+    public func serveApprovals(_ broker: ApprovalBroker) async {
+        guard approvals == nil else { return }
+        approvals = broker
+        await broker.connect(ApprovalBroker.Outlet(
+            canReachDevice: { [weak self] in await self?.approvalDeviceReachable() ?? false },
+            readyDevices: { [weak self] in await self?.readyDeviceIDs() ?? [] },
+            deliver: { [weak self] message in await self?.broadcast(message) },
+            push: { [weak self] sessionID, requestID in await self?.pushApproval(sessionID, requestID) },
+            deviceName: { [weak self] deviceID in await self?.deviceName(deviceID) }))
+    }
+
     private func publish(_ update: SessionUpdate) async {
         await broadcast(.sessionUpdate(update))
-        guard let push, PushService.alertKind(for: update) != nil else { return }
+        if update.state == .exited, let approvals {
+            await approvals.sessionEnded(update.sessionID)
+        }
+        guard let push, let kind = PushService.alertKind(for: update) else { return }
+        // With a broker, approval alerts come from it (with their request_id), never from the state change.
+        if kind == .approval, approvals != nil { return }
         await push.sessionUpdated(update, connectedDevices: connectedDeviceIDs())
+    }
+
+    /// AD-10: a remote device can answer when it has a live connection or a valid push token (story 4's
+    /// `PushService.isReachable`). The Mac's own socket does not count.
+    private func approvalDeviceReachable() async -> Bool {
+        if !connectedDeviceIDs().isEmpty { return true }
+        guard let push else { return false }
+        return await !push.reachableDeviceIDs().isEmpty
+    }
+
+    /// Devices with a connection past `Hello` (remote and local).
+    private func readyDeviceIDs() async -> Set<String> {
+        var ready: Set<String> = []
+        for connection in connections.values where await connection.isReady {
+            ready.insert(connection.deviceID)
+        }
+        return ready
+    }
+
+    private func pushApproval(_ sessionID: WireID, _ requestID: WireID) async {
+        await push?.notify(.approval, sessionID: sessionID, requestID: requestID, connectedDevices: connectedDeviceIDs())
+    }
+
+    private func deviceName(_ deviceID: String) async -> String? {
+        if deviceID == ConnectionKind.local.deviceID { return Host.current().localizedName ?? "Mac" }
+        return await remoteConfiguration?.pairing?.devices().first { $0.deviceID == deviceID }?.name
     }
 
     /// Ids of the paired devices with a live TSP connection.
@@ -345,6 +391,13 @@ public actor TSPServer {
                                             fatal: true, ref: request.requestID.string))
             }
             return .hostOK(HostRequest(requestID: request.requestID))
+        case .hostSessionFocus(let request):
+            guard await registry.session(request.sessionID) != nil else {
+                return .error(ProtocolError(.sessionNotFound, message: "no live session with this id",
+                                            ref: request.requestID.string))
+            }
+            await approvals?.setFocused(request.focused, sessionID: request.sessionID)
+            return .hostOK(HostRequest(requestID: request.requestID))
         case .hostKeyImport(let request):
             guard let push else {
                 return .error(ProtocolError(code: TetherError.internalError.wireCode, message: "push is not running",
@@ -403,6 +456,16 @@ public actor TSPServer {
                 },
                 pushRegister: { [weak self] deviceID, registration in
                     await self?.pushRegister(deviceID, registration)
+                },
+                approvalAnswer: { [weak self] deviceID, answer in
+                    guard let broker = await self?.approvals else {
+                        return ProtocolError(.approvalNotPending, message: "no approval is pending",
+                                             ref: answer.requestID.string)
+                    }
+                    return await broker.answer(answer, from: deviceID)
+                },
+                pendingApprovals: { [weak self] deviceID in
+                    await self?.approvals?.pendingRequests(for: deviceID) ?? []
                 }))
         connections[id] = connection
         await connection.start()

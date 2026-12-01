@@ -46,6 +46,12 @@ struct ConnectionHooks: Sendable {
     var eventReplay: @Sendable (UInt64?) async -> AgentEventLog.Replay = ConnectionHooks.noEvents
     /// Records a `PushRegister` from the paired remote device named by the first argument (E03 story 4).
     var pushRegister: @Sendable (String, PushRegister) async -> Void = { _, _ in }
+    /// An `ApprovalAnswer` from the device named by the first argument; returns the error to send back, if any.
+    var approvalAnswer: @Sendable (String, ApprovalAnswer) async -> ProtocolError? = { _, answer in
+        ProtocolError(.approvalNotPending, message: "no approval is pending", ref: answer.requestID.string)
+    }
+    /// The approvals still pending, sent right after `Welcome` (TSP §9); they count as seen by that device.
+    var pendingApprovals: @Sendable (String) async -> [ApprovalRequest] = { _ in [] }
 
     static let none = ConnectionHooks(hostRequest: { _ in nil }, pairComplete: { _, _ in .failure(.noLiveCode) })
 
@@ -204,6 +210,9 @@ actor ConnectionActor {
 
     var isClosed: Bool { closed }
 
+    /// Past `Hello`: a message sent now reaches the peer (queued, or right after `Welcome`).
+    var isReady: Bool { helloDone && !closing && !closed }
+
     // MARK: - Reader
 
     private func readerLoop() async {
@@ -276,6 +285,10 @@ actor ConnectionActor {
             }
             let (_, inNext) = await session.acceptInput(device: deviceID, seq: frame.seq, bytes: frame.bytes)
             enqueue(.inputAck(InputAck(sessionID: frame.sessionID, inNext: inNext)))
+        case .approvalAnswer(let answer):
+            if let error = await hooks.approvalAnswer(deviceID, answer) {
+                enqueue(.error(error))
+            }
         case .pushRegister(let registration):
             // Only a paired remote device has a token worth keeping; the Mac's own socket and pairing links do not.
             if case .remote = kind {
@@ -369,6 +382,10 @@ actor ConnectionActor {
             enqueue(.sessionList(SessionList(sessions: sessions)))
         }
         evNext = replay.next
+        // TSP §9: pending approvals follow Welcome and the event replay, so a stale card becomes live again.
+        for request in await hooks.pendingApprovals(deviceID) {
+            enqueue(.approvalRequest(request))
+        }
         let pending = helloPending ?? []
         helloPending = nil
         for message in pending {

@@ -20,6 +20,12 @@ public enum ClientEvent: Sendable, Equatable {
     case snapshotEnd(SnapshotEnd)
     case inputAck(InputAck)
     case pong(Pong)
+    /// A host-wide agent `Event` (including `approval_raised` / `approval_resolved`, E03 story 3).
+    case event(EventMessage)
+    /// A pending Approval with its real content (live, or re-sent after `Welcome`; key it by `request_id`).
+    case approvalRequest(ApprovalRequest)
+    /// The final state of an Approval, broadcast to every client.
+    case approvalResolved(ApprovalResolved)
     case error(ProtocolError)
     /// The connection closed (peer close, local `disconnect()`, or a frame that did not decode).
     case disconnected
@@ -299,6 +305,21 @@ public actor HostConnection {
         send(.ping(Ping(id: id, sentAt: Self.nowMillis())))
     }
 
+    /// Sends the owner's answer to an Approval (`ApprovalCard.tap`). Throws `notConnected` when there is no
+    /// connection, so the card can show "Couldn't reach {host}" with Retry; the host's verdict arrives as
+    /// `ApprovalResolved` or `Error(approval.not_pending)`.
+    public func answerApproval(_ answer: ApprovalAnswer) throws(HostConnectionError) {
+        guard socket != nil else { throw .notConnected }
+        send(.approvalAnswer(answer))
+    }
+
+    /// `host.session_focus` (local socket, the Mac app): while a session's window is focused, its permission
+    /// requests stay on the Mac's own prompt (AD-10).
+    public func setSessionFocus(_ sessionID: WireID, focused: Bool) throws(HostConnectionError) {
+        guard socket != nil else { throw .notConnected }
+        send(.hostSessionFocus(HostSessionFocus(requestID: WireID.makeV7(), sessionID: sessionID, focused: focused)))
+    }
+
     /// Exclusive offset of the session's rendered output.
     public func renderedOffset(_ sessionID: WireID) -> UInt64 {
         streams[sessionID]?.outNext ?? 0
@@ -351,6 +372,12 @@ public actor HostConnection {
             send(.pong(Pong(echoing: ping)))
         case .pong(let pong):
             eventsContinuation.yield(.pong(pong))
+        case .event(let event):
+            eventsContinuation.yield(.event(event))
+        case .approvalRequest(let request):
+            eventsContinuation.yield(.approvalRequest(request))
+        case .approvalResolved(let resolved):
+            eventsContinuation.yield(.approvalResolved(resolved))
         default:
             logger.debug("ignored \(message.type.name, privacy: .public)")
         }

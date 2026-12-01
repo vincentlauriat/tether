@@ -145,6 +145,7 @@ Direction: C→H client to host, H→C host to client. Codes are grouped by area
 | 0x0108 | host.settings | H→C | control | JSON | Host settings after get/set |
 | 0x0109 | host.ok | H→C | control | JSON | Generic success |
 | 0x010A | host.pairing_cancel | C→H | control | JSON | Invalidate the live pairing code |
+| 0x010B | host.session_focus | C→H | control | JSON | A session's Mac window gained or lost focus (approvals stay local while focused) |
 
 `0x0100–0x01FF` is the `host.*` range: accepted only on the local Unix socket. On a TCP connection the host
 answers `Error(host.local_only, ref: request_id)` and ignores the request. The pairing handlers
@@ -282,15 +283,18 @@ is answered with `Error(internal, fatal, ref: request_id)` in v1: §7 has no non
 | | tool_input | any JSON | O | Agent-supplied; rendered inert |
 | | session_name | string | O | Host-supplied |
 | | cwd | string | O | Host-supplied |
+| | agent_kind | string | O | Host-supplied (`claude_code`); the card's agent |
 | ApprovalAnswer | request_id | uuid | R | |
 | | nonce | b64u | R | |
 | | decision | string | R | `approve`, `deny` |
-| | message | string | O | |
+| | message | string | O | Deny reason, passed to the agent |
+| | session_id | uuid | O | Echo of the request's session; a different one is refused |
 | ApprovalResolved | request_id | uuid | R | |
 | | session_id | uuid | R | |
 | | outcome | string | R | `approved`, `denied`, `expired`, `cancelled` (open) |
 | | at | ms | R | |
 | | resolved_by | devid | O | Answering device; another device's id means "answered elsewhere" |
+| | resolved_by_name | string | O | Host-supplied name of the answering device |
 | PushRegister | token | string | R | Hex APNs token |
 | | environment | string | R | `sandbox`, `production` |
 | | bundle_id | string | R | |
@@ -313,6 +317,7 @@ belong to story 1.6 (handlers) and 1.9 (pairing).
 | host.pairing_issue | request_id R | host.pairing_issued |
 | host.pairing_issued | request_id R; uri string R (`tether://pair?...`); expires_at ms R | — |
 | host.pairing_cancel | request_id R | host.ok |
+| host.session_focus | request_id R; session_id uuid R; focused bool R | host.ok, or `Error(session.not_found)` |
 | host.device_list | request_id R | host.devices |
 | host.devices | request_id R; devices [PairedDeviceInfo] R | — |
 | host.device_revoke | request_id R; device_id devid R | host.ok |
@@ -395,6 +400,14 @@ Receivers accept unknown codes and use `fatal` to decide whether to expect a clo
 ```text
 C → H  Hello{proto_min, proto_max, device_id, app_version, resume[], ev_ack?}
 H → C  Welcome{proto, host_id, host_version, sessions[], ev_seq}     (or Error(proto.incompatible) + close)
-H → C  per resume cursor: InputAck, then Replay… or Snapshot*… + Replay…; missed Events
+H → C  missed Events (or a fresh SessionList), then every pending ApprovalRequest
+H → C  per resume cursor: InputAck, then Replay… or Snapshot*… + Replay…
 C ↔ H  Ping/Pong every 10 s; Attach/Detach/Ack/Input/Resize; Output/SessionUpdate/Event/Approval*
 ```
+
+Pending approvals follow a connect or resume (E03 story 3): right after `Welcome` and the event replay the host
+sends every `ApprovalRequest` still pending, so a card that went stale while the client was away becomes live
+again. An approval raised while `Hello` is being answered can reach the client twice; clients key approvals by
+`request_id`. The host accepts an `ApprovalAnswer` only from a device it has sent that `ApprovalRequest` to
+(INV-7: no blind approval), with the request's `nonce` and, when present, its `session_id`; anything else, and any
+answer after the first valid one, gets `Error(approval.not_pending)` and changes nothing (AD-14).

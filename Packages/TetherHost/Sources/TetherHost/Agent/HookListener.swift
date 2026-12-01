@@ -27,7 +27,9 @@ public struct HookRequest: Sendable {
 /// - `POST /v1/claude/event` and `POST /v1/claude/permission`; a request without `Authorization: Bearer <token>`
 ///   gets 401. Every other request (bad JSON, unknown route or method, oversized body) gets 200 with an empty body,
 ///   which Claude Code reads as success with no decision. Nothing ever answers 4xx/5xx besides the 401.
-/// - The handler runs before the answer is written, and never blocks on a device in this story.
+/// - The handler runs before the answer is written. It returns the answer body: `nil` for "no decision" (empty), or a
+///   JSON body (the `PermissionRequest` decision, E03 story 3). When the client closes the connection first, the
+///   handler's task is cancelled.
 /// - Unparseable HTTP framing closes the connection (a non-blocking error for Claude Code); no 400 is sent.
 public final class HookListener: Sendable {
     /// The only host the listener binds (AD-10).
@@ -42,9 +44,15 @@ public final class HookListener: Sendable {
     public let requestedPort: UInt16
     private let token: HookToken
     private let maxBodyBytes: Int
-    private let handler: @Sendable (HookRequest) async -> Void
+    private let handler: @Sendable (HookRequest) async -> Data?
     private let state = Mutex<State>(State())
     private static let logger = Logger(subsystem: TetherConstants.logSubsystem, category: "hook")
+
+    /// The request a connection is handling, and whether the connection has closed.
+    private struct Inflight {
+        var task: Task<Data?, Never>?
+        var closed = false
+    }
 
     private struct State {
         var channel: (any Channel)?
@@ -57,7 +65,7 @@ public final class HookListener: Sendable {
     ///   - port: 7342 in `tetherd`, 0 for an ephemeral port (tests).
     public init(host: String = HookListener.loopbackHost, port: UInt16, token: HookToken,
                 maxBodyBytes: Int = HookListener.defaultMaxBodyBytes,
-                handler: @escaping @Sendable (HookRequest) async -> Void) throws(HookListenerError) {
+                handler: @escaping @Sendable (HookRequest) async -> Data?) throws(HookListenerError) {
         guard host == Self.loopbackHost else { throw .nonLoopbackBind(host) }
         self.host = host
         requestedPort = port
@@ -130,6 +138,15 @@ public final class HookListener: Sendable {
     }
 
     private func serve(_ connection: NIOAsyncChannel<HTTPServerRequestPart, HTTPServerResponsePart>) async {
+        // The request being handled on this connection; cancelled if the connection closes first (one callback per
+        // connection, however many keep-alive requests it carries).
+        let inflight = Mutex<Inflight>(Inflight())
+        connection.channel.closeFuture.whenComplete { _ in
+            inflight.withLock {
+                $0.closed = true
+                $0.task?.cancel()
+            }
+        }
         do {
             try await connection.executeThenClose { inbound, outbound in
                 var head: HTTPRequestHead?
@@ -155,13 +172,20 @@ public final class HookListener: Sendable {
                     case .end:
                         guard let requestHead = head else { continue }
                         head = nil
-                        let status = await answer(requestHead, body: oversized ? nil : Data(body.readableBytesView))
-                        var headers = HTTPHeaders([("Content-Length", "0")])
+                        let (status, answerBody) = await answer(requestHead, body: oversized ? nil : Data(body.readableBytesView),
+                                                                inflight: inflight)
+                        var headers = HTTPHeaders([("Content-Length", String(answerBody?.count ?? 0))])
+                        if answerBody != nil {
+                            headers.add(name: "Content-Type", value: "application/json")
+                        }
                         if !requestHead.isKeepAlive {
                             headers.add(name: "Connection", value: "close")
                         }
                         try await outbound.write(.head(HTTPResponseHead(version: requestHead.version, status: status,
                                                                          headers: headers)))
+                        if let answerBody {
+                            try await outbound.write(.body(.byteBuffer(ByteBuffer(bytes: answerBody))))
+                        }
                         try await outbound.write(.end(nil))
                         if !requestHead.isKeepAlive { return }
                     }
@@ -172,18 +196,28 @@ public final class HookListener: Sendable {
         }
     }
 
-    /// 401 for a bad token; otherwise runs the handler for a known route and answers 200 (empty).
-    private func answer(_ head: HTTPRequestHead, body: Data?) async -> HTTPResponseStatus {
-        guard token.authorizes(head.headers.first(name: "Authorization")) else { return .unauthorized }
+    /// 401 for a bad token; otherwise runs the handler for a known route and answers 200 with its body (empty for
+    /// `nil`). The handler's task is cancelled if the connection closes while it runs (Claude Code gave up).
+    private func answer(_ head: HTTPRequestHead, body: Data?, inflight: borrowing Mutex<Inflight>) async
+        -> (HTTPResponseStatus, Data?) {
+        guard token.authorizes(head.headers.first(name: "Authorization")) else { return (.unauthorized, nil) }
         let path = head.uri.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init)
         let route: ClaudeAdapter.Route? = switch path {
         case Self.eventPath: .event
         case Self.permissionPath: .permission
         default: nil
         }
-        guard head.method == .POST, let route, let body else { return .ok }
+        guard head.method == .POST, let route, let body else { return (.ok, nil) }
         let session = head.headers.first(name: Self.sessionHeader).flatMap { $0.isEmpty ? nil : $0 }
-        await handler(HookRequest(route: route, sessionHeader: session, body: body))
-        return .ok
+        let request = HookRequest(route: route, sessionHeader: session, body: body)
+        let handler = handler
+        let task = Task { await handler(request) }
+        inflight.withLock {
+            $0.task = task
+            if $0.closed { task.cancel() }
+        }
+        let answer = await task.value
+        inflight.withLock { $0.task = nil }
+        return (.ok, answer)
     }
 }

@@ -63,6 +63,7 @@ extension AgentBridgeTests {
             let token = HookToken.random()
             let listener = try HookListener(port: 0, token: token, maxBodyBytes: 64) { _ in
                 Issue.record("an oversized body must not reach the handler")
+                return nil
             }
             let port = try await listener.start()
             let result = try await hookRequest(port: port, token: token.value, session: nil,
@@ -123,10 +124,10 @@ extension AgentBridgeTests {
             let token = HookToken.random()
             for host in ["0.0.0.0", "::", "::1", "localhost", "192.168.1.10", "100.64.0.1", ""] {
                 #expect(throws: HookListenerError.nonLoopbackBind(host)) {
-                    _ = try HookListener(host: host, port: 0, token: token) { _ in }
+                    _ = try HookListener(host: host, port: 0, token: token) { _ in nil }
                 }
             }
-            let listener = try HookListener(port: 0, token: token) { _ in }
+            let listener = try HookListener(port: 0, token: token) { _ in nil }
             let port = try await listener.start()
             #expect(tcpConnects(host: "127.0.0.1", port: port))
             let lan = HostAddresses.current().filter { !$0.hasPrefix("127.") }

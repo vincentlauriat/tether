@@ -79,6 +79,7 @@ struct AgentHost {
 }
 
 func withAgentHost<T>(settings: HostSettings? = nil, idleSleep: IdleSleepPolicy? = nil,
+                      approvals: ApprovalBroker.Configuration = ApprovalBroker.Configuration(),
                       _ body: (AgentHost) async throws -> T) async throws -> T {
     try await withTempRoot { root in
         let storage = HostStorage(root: root)
@@ -90,7 +91,8 @@ func withAgentHost<T>(settings: HostSettings? = nil, idleSleep: IdleSleepPolicy?
         let server = TSPServer(registry: registry, configuration: configuration)
         do {
             try await server.start()
-            let bridge = try await AgentBridge.start(registry: registry, server: server, token: token, port: 0)
+            let bridge = try await AgentBridge.start(registry: registry, server: server, token: token, port: 0,
+                                                     approvals: approvals)
             let port = try #require(await bridge.port)
             do {
                 let result = try await body(AgentHost(registry: registry, server: server, bridge: bridge,

@@ -68,6 +68,42 @@ public enum ClaudeAdapter {
                           at: SessionMeta.unixMillis(at), attrs: attrs)
     }
 
+    /// What an Approval shows of a `PermissionRequest`: the tool, a one-line summary and the raw `tool_input`.
+    /// Read only for the `ApprovalBroker`; none of it reaches `attrs`, logs or `events.jsonl`.
+    public struct Permission: Sendable, Equatable {
+        public var tool: String
+        public var summary: String
+        public var toolInput: JSONValue?
+    }
+
+    /// Longest summary kept, in UTF-8 bytes.
+    static let maxSummaryBytes = 1024
+
+    /// The permission request in `body`, or `nil` when the body is not a JSON object.
+    public static func permission(from body: Data) -> Permission? {
+        struct Payload: Decodable {
+            var toolName: String?
+            var toolInput: JSONValue?
+            enum CodingKeys: String, CodingKey {
+                case toolName = "tool_name"
+                case toolInput = "tool_input"
+            }
+        }
+        guard (try? JSONSerialization.jsonObject(with: body)) is [String: Any],
+              let payload = try? JSONDecoder().decode(Payload.self, from: body) else { return nil }
+        let tool = clip(payload.toolName.flatMap { $0.isEmpty ? nil : $0 } ?? "Unknown tool")
+        var summary = tool
+        if case .object(let input)? = payload.toolInput {
+            for key in ["command", "file_path", "notebook_path", "path", "url", "pattern", "query", "description"] {
+                if case .string(let value)? = input[key], !value.isEmpty {
+                    summary = value
+                    break
+                }
+            }
+        }
+        return Permission(tool: tool, summary: clip(summary, maxBytes: maxSummaryBytes), toolInput: payload.toolInput)
+    }
+
     private static func copyString(_ key: String, as attribute: String, from object: [String: Any],
                                    into attrs: inout [String: JSONValue]) {
         guard let value = object[key] as? String, !value.isEmpty else { return }
@@ -75,13 +111,13 @@ public enum ClaudeAdapter {
     }
 
     /// `value` cut to `maxAttributeBytes` UTF-8 bytes on a character boundary.
-    static func clip(_ value: String) -> String {
-        guard value.utf8.count > maxAttributeBytes else { return value }
+    static func clip(_ value: String, maxBytes: Int = maxAttributeBytes) -> String {
+        guard value.utf8.count > maxBytes else { return value }
         var result = ""
         var bytes = 0
         for character in value {
             let size = character.utf8.count
-            guard bytes + size <= maxAttributeBytes else { break }
+            guard bytes + size <= maxBytes else { break }
             result.append(character)
             bytes += size
         }

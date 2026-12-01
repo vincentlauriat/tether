@@ -52,6 +52,7 @@ public enum MessageType: UInt16, Sendable, Equatable, Hashable, CaseIterable {
     case hostSettings = 0x0108
     case hostOK = 0x0109
     case hostPairingCancel = 0x010A
+    case hostSessionFocus = 0x010B
 
     /// The name used in the spec (`Hello`, `host.key_import`, …).
     public var name: String {
@@ -95,6 +96,7 @@ public enum MessageType: UInt16, Sendable, Equatable, Hashable, CaseIterable {
         case .hostSettings: "host.settings"
         case .hostOK: "host.ok"
         case .hostPairingCancel: "host.pairing_cancel"
+        case .hostSessionFocus: "host.session_focus"
         }
     }
 
@@ -105,7 +107,7 @@ public enum MessageType: UInt16, Sendable, Equatable, Hashable, CaseIterable {
         case .hello, .sessionCreate, .sessionKill, .attach, .detach, .ack, .input, .resize,
              .approvalAnswer, .pushRegister, .pairComplete,
              .hostKeyImport, .hostPairingIssue, .hostDeviceList, .hostDeviceRevoke,
-             .hostSettingsGet, .hostSettingsSet, .hostPairingCancel:
+             .hostSettingsGet, .hostSettingsSet, .hostPairingCancel, .hostSessionFocus:
             .clientToHost
         case .welcome, .sessionList, .sessionUpdate, .sessionCreated, .output, .replay,
              .snapshotBegin, .snapshotChunk, .snapshotEnd, .inputAck, .event,

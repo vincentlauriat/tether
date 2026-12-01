@@ -555,6 +555,7 @@ extension ClaudeHookInstallerTests {
             let received = Received()
             let listener = try HookListener(port: 0, token: token) { request in
                 received.requests.withLock { $0.append(request) }
+                return nil
             }
             let port = try await listener.start()
             let installer = ClaudeHookInstaller(settingsURL: URL(filePath: "/unused"), port: port)

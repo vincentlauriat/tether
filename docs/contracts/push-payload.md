@@ -31,7 +31,7 @@ Apple developer documentation, read 2026-12-01:
 
 | Trigger (`SessionUpdate`) | Kind | Body (fixed) | `interruption-level` | `apns-priority` | Lifetime |
 |---|---|---|---|---|---|
-| `agent_state: waiting_for_approval` | `approval` | "A session needs your approval" | `time-sensitive` | 10 | 600 s |
+| an Approval raised by the `ApprovalBroker` (story 3); without a broker, `agent_state: waiting_for_approval` | `approval` | "A session needs your approval" | `time-sensitive` | 10 | 600 s |
 | `agent_state: waiting_for_input` | `waiting_for_input` | "A session is waiting for your input" | `active` | 10 | 600 s |
 | `hook_silent: true`, or `state: exited` with `exit_reason: process_exited` and `exit_code ≠ 0` | `error` | "A session stopped with an error" | `active` | 5 | 3600 s |
 
@@ -45,8 +45,11 @@ already shows the change). Rules, per host:
 - a device gets at most 6 pushes in any 60 s; more are dropped and logged;
 - after `TooManyRequests` a device gets nothing for 60 s.
 
-Story 3 (in-app approvals) will pass the Approval's `request_id` through `PushService.notify(_:sessionID:requestID:…)`;
-until then the reference is the opaque `session_id`.
+Approval alerts come only from the `ApprovalBroker` (E03 story 3), through `PushService.notify(.approval, sessionID:,
+requestID:, connectedDevices:)`, so each carries the Approval's real `request_id`. Once a broker is attached the
+server no longer pushes `approval` for a `waiting_for_approval` state change: a request that gets "no decision"
+(nobody can answer, local-only, focused on the Mac) raises no alert. The broker's no-decision rule asks
+`PushService.reachableDeviceIDs()`, the devices `isReachable(deviceID:)` holds for (key ready, token valid).
 
 ## 3. Request
 

@@ -26,7 +26,9 @@ Only the adapter reads vendor JSON; nothing above it does.
 
 **Never in `attrs`, `events.jsonl` or logs:** `tool_input`, `tool_response`, `prompt`, `last_assistant_message`,
 notification `message`/`title`, transcript paths, or the hook token. `tool_input` reaches a client only inside an
-`ApprovalRequest` (story 3).
+`ApprovalRequest` (story 3); the approval kinds carry ids, the tool name and the outcome, never the request's summary
+or input. The approval kinds are raised by the host itself, not by the adapter, so clients can rebuild approval
+history (who answered, and when) from replayed `Event`s.
 
 ## 2. Kinds (Claude Code adapter)
 
@@ -43,6 +45,8 @@ notification `message`/`title`, transcript paths, or the hook token. `tool_input
 | `subagent_finished` | `SubagentStop` | `agent_type` |
 | `session_ended` | `SessionEnd` | `reason` |
 | `other` | any other `hook_event_name` | — |
+| `approval_raised` | (host) the `ApprovalBroker` parked a `PermissionRequest` (story 3) | `request_id`, `tool` |
+| `approval_resolved` | (host) an Approval ended | `request_id`, `tool`, `outcome` (`approved`, `denied`, `expired`, `cancelled`), `resolved_by` and `resolved_by_name` (when a device answered) |
 
 Every event also carries `hook_event` (the Claude Code `hook_event_name`) and, when present, `agent_session_id`
 (Claude Code's own `session_id`, not a secret) and `permission_mode`. String attributes are cut to 256 bytes.
@@ -66,6 +70,8 @@ stays `done` whatever arrives later.
 | `subagent_finished` | unchanged |
 | `session_ended` | `done` |
 | `other` | unchanged |
+| `approval_raised` | unchanged |
+| `approval_resolved` | unchanged |
 | (PTY exited) | `done` |
 
 Notes:

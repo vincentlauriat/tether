@@ -124,6 +124,26 @@ public struct HostDeviceRevoke: Sendable, Equatable, Codable {
     }
 }
 
+/// `host.session_focus`: the Mac app tells the host whether a session's window is focused. While it is, the host
+/// answers that session's permission requests with no decision, so the Mac's own terminal shows the prompt (AD-10).
+public struct HostSessionFocus: Sendable, Equatable, Codable {
+    public var requestID: WireID
+    public var sessionID: WireID
+    public var focused: Bool
+
+    public init(requestID: WireID, sessionID: WireID, focused: Bool) {
+        self.requestID = requestID
+        self.sessionID = sessionID
+        self.focused = focused
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "request_id"
+        case sessionID = "session_id"
+        case focused
+    }
+}
+
 /// `host.settings_set` (changed keys only) and `host.settings` (full settings after the change).
 public struct HostSettingsPayload: Sendable, Equatable, Codable {
     public var requestID: WireID

@@ -58,4 +58,8 @@ extension EventKind {
     public static let sessionEnded = EventKind(rawValue: "session_ended")
     /// A hook event the adapter does not map; recorded, no state change.
     public static let other = EventKind(rawValue: "other")
+    /// The host raised an Approval for a permission request (E03 story 3); no state change.
+    public static let approvalRaised = EventKind(rawValue: "approval_raised")
+    /// An Approval was resolved: approved, denied, expired or cancelled, with who answered; no state change.
+    public static let approvalResolved = EventKind(rawValue: "approval_resolved")
 }

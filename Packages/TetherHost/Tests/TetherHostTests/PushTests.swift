@@ -569,9 +569,9 @@ func bearer(_ request: URLRequest) -> String? {
         }
     }
 
-    /// The story's path end to end: a Claude Code PermissionRequest hook for a hosted session moves the agent to
-    /// `waiting_for_approval`, the registry's `SessionUpdate` reaches `PushService` through the server, and a
-    /// content-free alert leaves for the device.
+    /// The story's path end to end: a Claude Code PermissionRequest hook for a hosted session raises an Approval
+    /// (the device is reachable by push), and the broker sends a content-free alert with the real `request_id`
+    /// (E03 story 3). The hook stays parked; the test drops it.
     @Test func aPermissionRequestHookSendsAContentFreeAlert() async throws {
         try await withAgentHost { host in
             let clock = TestClock()
@@ -587,10 +587,17 @@ func bearer(_ request: URLRequest) -> String? {
             await host.server.servePush(service)
             let session = try await host.registry.create(argv: ["/bin/cat"], cwd: host.storage.root.path(percentEncoded: false),
                                                          name: "secret-project-name")
-            try await host.post(RecordedPayloads.permissionRequest, session: session.id, path: HookListener.permissionPath)
+            let post = Task {
+                try await host.post(RecordedPayloads.permissionRequest, session: session.id,
+                                    path: HookListener.permissionPath)
+            }
+            defer { post.cancel() }
             try await waitUntil("an alert is sent") { !apns.requests.isEmpty }
             await service.drain()
             let request = try #require(apns.requests.first)
+            let requestID = try #require(await host.bridge.approvalBroker?.pendingIDs.first)
+            #expect(String(decoding: try #require(request.httpBody), as: UTF8.self)
+                .contains("\"request_id\":\"\(requestID.string)\""))
             #expect(request.value(forHTTPHeaderField: "apns-collapse-id") == "approval.\(session.id.string)")
             let body = String(decoding: try #require(request.httpBody), as: UTF8.self)
             #expect(body.contains("A session needs your approval") && body.contains(session.id.string))

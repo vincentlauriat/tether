@@ -41,6 +41,7 @@ public enum TSPMessage: Sendable, Equatable {
     case hostSettings(HostSettingsPayload)
     case hostOK(HostRequest)
     case hostPairingCancel(HostRequest)
+    case hostSessionFocus(HostSessionFocus)
 
     public var type: MessageType {
         switch self {
@@ -83,6 +84,7 @@ public enum TSPMessage: Sendable, Equatable {
         case .hostSettings: .hostSettings
         case .hostOK: .hostOK
         case .hostPairingCancel: .hostPairingCancel
+        case .hostSessionFocus: .hostSessionFocus
         }
     }
 
@@ -144,6 +146,7 @@ public enum TSPMessage: Sendable, Equatable {
         case .hostDevices(let m): return try JSONCoding.encode(m)
         case .hostDeviceRevoke(let m): return try JSONCoding.encode(m)
         case .hostSettingsSet(let m), .hostSettings(let m): return try JSONCoding.encode(m)
+        case .hostSessionFocus(let m): return try JSONCoding.encode(m)
         }
     }
 
@@ -198,6 +201,7 @@ public enum TSPMessage: Sendable, Equatable {
         case .hostSettings: return .hostSettings(try JSONCoding.decode(p))
         case .hostOK: return .hostOK(try JSONCoding.decode(p))
         case .hostPairingCancel: return .hostPairingCancel(try JSONCoding.decode(p))
+        case .hostSessionFocus: return .hostSessionFocus(try JSONCoding.decode(p))
         }
     }
 }

@@ -33,7 +33,8 @@ import Testing
     @Test func theDocumentListsEveryV1Kind() throws {
         let kinds = Set(try Self.documentedRows().map(\.0))
         let v1: Set<EventKind> = [.sessionStarted, .promptSubmitted, .toolFinished, .permissionRequested, .inputNeeded,
-                                  .idleReminder, .notification, .turnFinished, .subagentFinished, .sessionEnded, .other]
+                                  .idleReminder, .notification, .turnFinished, .subagentFinished, .sessionEnded, .other,
+                                  .approvalRaised, .approvalResolved]
         #expect(kinds == v1)
     }
 

@@ -75,12 +75,12 @@ enum MessageSamples {
                 requestID: rid, sessionID: sid, nonce: nonce, tool: "Bash", summary: "rm -rf build/ && make",
                 createdAt: 1_764_547_200_000, expiresAt: 1_764_547_770_000,
                 toolInput: .object(["command": .string("rm -rf build/"), "timeout": .int(120)]),
-                sessionName: "claude — Tether", cwd: "/Users/owner/DevApps/Tether"))
+                sessionName: "claude — Tether", cwd: "/Users/owner/DevApps/Tether", agentKind: .claudeCode))
         case .approvalAnswer:
-            .approvalAnswer(ApprovalAnswer(requestID: rid, nonce: nonce, decision: .deny, message: "not now"))
+            .approvalAnswer(ApprovalAnswer(requestID: rid, nonce: nonce, decision: .deny, message: "not now", sessionID: sid))
         case .approvalResolved:
             .approvalResolved(ApprovalResolved(requestID: rid, sessionID: sid, outcome: .approved,
-                                               at: 1_764_547_201_000, resolvedBy: deviceID))
+                                               at: 1_764_547_201_000, resolvedBy: deviceID, resolvedByName: "iPhone"))
         case .pushRegister:
             .pushRegister(PushRegister(token: String(repeating: "ab", count: 32), environment: .sandbox,
                                        bundleID: "fr.lauriat.tether.ios"))
@@ -107,6 +107,7 @@ enum MessageSamples {
             .hostSettings(HostSettingsPayload(requestID: rid, settings: ["ring_mib": .int(16), "power_assertion": .bool(true)]))
         case .hostOK: .hostOK(HostRequest(requestID: rid))
         case .hostPairingCancel: .hostPairingCancel(HostRequest(requestID: rid))
+        case .hostSessionFocus: .hostSessionFocus(HostSessionFocus(requestID: rid, sessionID: sid, focused: true))
         }
     }
 
@@ -154,6 +155,7 @@ enum MessageSamples {
         case .hostSettings: .hostSettings(HostSettingsPayload(requestID: rid, settings: [:]))
         case .hostOK: .hostOK(HostRequest(requestID: rid))
         case .hostPairingCancel: .hostPairingCancel(HostRequest(requestID: rid))
+        case .hostSessionFocus: .hostSessionFocus(HostSessionFocus(requestID: rid, sessionID: sid, focused: false))
         }
     }
 
@@ -187,6 +189,7 @@ enum MessageSamples {
         case .hostDevices: ["request_id", "devices"]
         case .hostDeviceRevoke: ["request_id", "device_id"]
         case .hostSettingsSet, .hostSettings: ["request_id", "settings"]
+        case .hostSessionFocus: ["request_id", "session_id", "focused"]
         case .output, .replay, .snapshotChunk, .input: []
         }
     }

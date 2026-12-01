@@ -150,6 +150,12 @@ public actor PushService {
         return await devices.pushTargets().contains { $0.deviceID == deviceID }
     }
 
+    /// The devices `isReachable` holds for (E03 story 3's no-decision rule).
+    public func reachableDeviceIDs() async -> Set<String> {
+        guard isReady else { return [] }
+        return Set(await devices.pushTargets().map(\.deviceID))
+    }
+
     /// One `SessionUpdate`, with the devices that have a live TSP connection.
     public func sessionUpdated(_ update: SessionUpdate, connectedDevices: Set<String>) async {
         guard let kind = Self.alertKind(for: update) else { return }

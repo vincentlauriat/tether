@@ -53,10 +53,12 @@ public struct ApprovalRequest: Sendable, Equatable, Codable {
     public var sessionName: String?
     /// Host-supplied working directory.
     public var cwd: String?
+    /// Host-supplied agent kind of the session (`claude_code`), shown as the card's agent.
+    public var agentKind: AgentKind?
 
     public init(requestID: WireID, sessionID: WireID, nonce: Base64URLBytes, tool: String, summary: String,
                 createdAt: Int64, expiresAt: Int64, toolInput: JSONValue? = nil, sessionName: String? = nil,
-                cwd: String? = nil) {
+                cwd: String? = nil, agentKind: AgentKind? = nil) {
         self.requestID = requestID
         self.sessionID = sessionID
         self.nonce = nonce
@@ -67,6 +69,7 @@ public struct ApprovalRequest: Sendable, Equatable, Codable {
         self.toolInput = toolInput
         self.sessionName = sessionName
         self.cwd = cwd
+        self.agentKind = agentKind
     }
 
     enum CodingKeys: String, CodingKey {
@@ -78,6 +81,7 @@ public struct ApprovalRequest: Sendable, Equatable, Codable {
         case toolInput = "tool_input"
         case sessionName = "session_name"
         case cwd
+        case agentKind = "agent_kind"
     }
 }
 
@@ -88,17 +92,22 @@ public struct ApprovalAnswer: Sendable, Equatable, Codable {
     public var decision: ApprovalDecision
     /// Optional text the user typed (for example a deny reason).
     public var message: String?
+    /// The request's session, echoed from the `ApprovalRequest`; the host refuses an answer naming another session.
+    public var sessionID: WireID?
 
-    public init(requestID: WireID, nonce: Base64URLBytes, decision: ApprovalDecision, message: String? = nil) {
+    public init(requestID: WireID, nonce: Base64URLBytes, decision: ApprovalDecision, message: String? = nil,
+                sessionID: WireID? = nil) {
         self.requestID = requestID
         self.nonce = nonce
         self.decision = decision
         self.message = message
+        self.sessionID = sessionID
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
         case nonce, decision, message
+        case sessionID = "session_id"
     }
 }
 
@@ -111,13 +120,17 @@ public struct ApprovalResolved: Sendable, Equatable, Codable {
     public var at: Int64
     /// Device id that answered; a client that sees another device here shows "answered elsewhere".
     public var resolvedBy: String?
+    /// Host-supplied name of the answering device ("Approved on {device}"): clients cannot list other devices.
+    public var resolvedByName: String?
 
-    public init(requestID: WireID, sessionID: WireID, outcome: ApprovalOutcome, at: Int64, resolvedBy: String? = nil) {
+    public init(requestID: WireID, sessionID: WireID, outcome: ApprovalOutcome, at: Int64, resolvedBy: String? = nil,
+                resolvedByName: String? = nil) {
         self.requestID = requestID
         self.sessionID = sessionID
         self.outcome = outcome
         self.at = at
         self.resolvedBy = resolvedBy
+        self.resolvedByName = resolvedByName
     }
 
     enum CodingKeys: String, CodingKey {
@@ -125,6 +138,7 @@ public struct ApprovalResolved: Sendable, Equatable, Codable {
         case sessionID = "session_id"
         case outcome, at
         case resolvedBy = "resolved_by"
+        case resolvedByName = "resolved_by_name"
     }
 }
 

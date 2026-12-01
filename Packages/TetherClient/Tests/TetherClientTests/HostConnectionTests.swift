@@ -104,6 +104,37 @@ struct HostConnectionTests {
         await client.disconnect()
     }
 
+    @Test func approvalsArriveAsEventsAndAnswersGoOut() async throws {
+        let host = try FakeHost()
+        defer { host.stop() }
+        let client = HostConnection()
+        let rid = WireID.makeV7()
+        let sid = WireID.makeV7()
+        let answer = ApprovalAnswer(requestID: rid, nonce: Base64URLBytes([1, 2]), decision: .approve, sessionID: sid)
+        await #expect(throws: HostConnectionError.notConnected) { try await client.answerApproval(answer) }
+        async let welcome = client.connect(socketPath: host.path)
+        try await host.accept()
+        _ = try await host.receive()
+        try await host.send(host.welcome())
+        _ = try await welcome
+        let request = ApprovalRequest(requestID: rid, sessionID: sid, nonce: Base64URLBytes([1, 2]), tool: "Bash",
+                                      summary: "ls", createdAt: 1, expiresAt: 2)
+        try await host.send(.approvalRequest(request))
+        #expect(try await next(client.events) { if case .approvalRequest(let r) = $0 { r } else { nil } } == request)
+        try await client.answerApproval(answer)
+        #expect(try await host.receive() == .approvalAnswer(answer))
+        let resolved = ApprovalResolved(requestID: rid, sessionID: sid, outcome: .approved, at: 3, resolvedBy: "local")
+        try await host.send(.approvalResolved(resolved))
+        #expect(try await next(client.events) { if case .approvalResolved(let r) = $0 { r } else { nil } } == resolved)
+        try await client.setSessionFocus(sid, focused: true)
+        guard case .hostSessionFocus(let focus)? = try await host.receive() else {
+            Issue.record("no host.session_focus")
+            return
+        }
+        #expect(focus.sessionID == sid && focus.focused)
+        await client.disconnect()
+    }
+
     @Test func incompatibleHostRejectsTheConnect() async throws {
         let host = try FakeHost()
         defer { host.stop() }

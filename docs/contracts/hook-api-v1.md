@@ -60,7 +60,7 @@ leave it out. The other event hooks in AD-10 accept `http`.
 | Route | Body | Answer |
 |---|---|---|
 | `POST /v1/claude/event` | The Claude Code hook input JSON (any event) | 200, empty, after the event is folded |
-| `POST /v1/claude/permission` | The `PermissionRequest` hook input JSON | 200, empty, at once: **no decision** in this story; story 3 may park it and answer `hookSpecificOutput.decision` |
+| `POST /v1/claude/permission` | The `PermissionRequest` hook input JSON | 200, empty, at once (**no decision**) unless the `ApprovalBroker` parks it (§6); then 200 with the decision JSON, or empty on expiry |
 
 Headers read: `Authorization`, `X-Tether-Session` (the Tether session id). Every other outcome — bad JSON, a body
 that is not an object, no `hook_event_name`, an unknown route, a method other than `POST`, an unknown, empty or
@@ -136,7 +136,52 @@ tether-hooks uninstall [--settings-path P] [--port N] [--json] [--dry-run | --ye
 - `--json` prints one object: `state`, `installed` and `missing` for status, or `diff`, `events`, `written`,
   `original_sha256` (dry run) and `backup_path` for an edit, or `error` and `message` on failure.
 
-## 6. Secrecy
+## 6. Approvals (E03 story 3)
+
+Implemented by `ApprovalBroker` (`Packages/TetherHost/Sources/TetherHost/Agent/ApprovalBroker.swift`, an actor,
+AD-14). A `PermissionRequest` for a live hosted session is first folded into agent state (`permission_requested`,
+so the session shows `waiting_for_approval` either way), then:
+
+**No decision at once** (200, empty; the local prompt shows) when any of these holds (AD-10):
+- the session header is missing, empty, unknown or names an exited session (§4);
+- the session is in local-only mode (`ApprovalBroker.setMode(.localOnly, for:)`; every session Tether launched is
+  opted in by default; the Mac surface that sets it is not built yet);
+- the session's Mac window is focused (`host.session_focus`, `docs/protocol/tsp-v1.md` §6);
+- no remote device has a live TSP connection and no paired device is reachable by push
+  (`PushService.reachableDeviceIDs()`: key ready, token valid). The Mac's own Unix-socket client does not count;
+- the tool is `AskUserQuestion` or `ExitPlanMode`: Claude Code needs `updatedInput` with `allow` for them ("allow
+  with updatedInput"), which a plain Approve cannot give;
+- the encoded `ApprovalRequest` would exceed 512 KiB: the card must show the whole request (INV-7), and control
+  frames stop at 1 MiB.
+
+**Otherwise** the broker raises an Approval: a UUIDv7 `request_id`, a 16-byte random `nonce`,
+`expires_at = created_at + (timeout − 30 s)` with the installed `timeout` of 600 s, the host-supplied session name,
+cwd and agent kind. It sends `ApprovalRequest` to every client past `Hello` and an approval alert with the
+`request_id` (`push-payload.md` §2), logs `approval_raised`, writes a `hook.in` line to `metrics.jsonl` and begins
+an `approval` signpost interval, and holds the HTTP request open.
+
+**The answer**, once resolved:
+
+| Resolution | HTTP body |
+|---|---|
+| `approve` from a device that was sent the request | `{"hookSpecificOutput":{"decision":{"behavior":"allow"},"hookEventName":"PermissionRequest"}}` |
+| `deny` | `{"hookSpecificOutput":{"decision":{"behavior":"deny","message":"<the answer's message, ≤ 1 KiB>"},"hookEventName":"PermissionRequest"}}` (`message` only when given) |
+| nobody answered by `expires_at` (`expired`) | empty: no decision, the local prompt shows; never an approval (INV-7) |
+| Claude Code closed the connection, or the session exited (`cancelled`) | empty (nobody reads it) |
+
+The body has `Content-Type: application/json` and keys sorted. It never carries `updatedInput` or
+`updatedPermissions`: Tether never rewrites a tool call and never adds a permission rule.
+
+**First valid answer wins.** An `ApprovalAnswer` counts only when the request is still pending, the answering
+device was sent it (live, or in the pending list after `Welcome`), the `nonce` matches (constant-time compare),
+its `session_id`, when present, is the request's, and the decision is `approve` or `deny`. Anything else, and
+every answer after the first valid one, gets `Error(approval.not_pending)` (non-fatal) and changes nothing. Every
+resolution then goes to every client as `ApprovalResolved` (with `resolved_by` and the host-supplied
+`resolved_by_name` when a device answered), is logged as `approval_resolved` and ends the signpost interval with a
+`decision.out` line (`outcome`, `resolved_by`, `duration_ms`).
+
+## 7. Secrecy
 
 `tool_input`, `tool_response`, `prompt`, `last_assistant_message`, notification text, transcript paths and the token
-never appear in logs above `.debug`, in `events.jsonl` or in `Event` frames. Only the adapter reads the body.
+never appear in logs above `.debug`, in `events.jsonl`, in `metrics.jsonl` or in `Event` frames. Only the adapter
+reads the body; `tool_input` and the summary built from it leave the host only inside `ApprovalRequest` (§6).

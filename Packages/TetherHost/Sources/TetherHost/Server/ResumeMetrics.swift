@@ -63,10 +63,11 @@ final class ResumeMetrics: Sendable {
             "path": path.rawValue,
             "duration_ms": (millis * 1000).rounded() / 1000,
         ]
-        append(line)
+        Self.appendLine(line, to: url, logger: logger)
     }
 
-    private func append(_ object: [String: Any]) {
+    /// Appends one JSON object as a line of `metrics.jsonl`.
+    static func appendLine(_ object: [String: Any], to url: URL, logger: Logger) {
         guard var data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]) else {
             return
         }
