@@ -80,3 +80,4 @@ This makes the Mac UI a TSP client like the iPhone will be (AD-3), and proves re
 
 - Verify commands: `swift test --package-path Packages/TetherHost` and `swift test --package-path Packages/TetherClient` (in-process server and client).
 - Risk high: resume correctness is OKR-1/OKR-2. Extra check: run criterion 4 in a loop of 100 random detach points with no mismatch.
+- Story 1.3 built TetherCore FrameDecoder (every error terminal: close the connection), LaneQueue, InputCursor and VersionNegotiation; seed InputCursor from Attach/Hello in_next per docs/protocol/tsp-v1.md section 8.
