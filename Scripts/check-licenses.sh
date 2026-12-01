@@ -1,44 +1,52 @@
 #!/bin/bash
 # Licence gate (AD-16).
 #
-# Usage: Scripts/check-licenses.sh [--third-party FILE] [Package.resolved ...]
+# Usage: Scripts/check-licenses.sh [--third-party FILE] [--vendor DIR] [Package.resolved ...]
 #
 # Every pin of every given Package.resolved must have a row in THIRD_PARTY.md whose licence is on
 # the allowlist. When a SwiftPM checkout of the pin exists next to the resolved file
 # (<dir>/.build/checkouts/<repo>), its LICENSE text is classified and must agree with the declared
-# licence. With no resolved file given, the gate reads Packages/*/Package.resolved and the Xcode
-# workspace Package.resolved when present.
+# licence. Every package vendored as a subdirectory of DIR (identity: the lowercased directory name)
+# must also have an allowed row, and its LICENSE text must agree with it. With neither a resolved
+# file nor --vendor given, the gate reads Packages/*/Package.resolved, the Xcode workspace
+# Package.resolved when present, and the vendored packages under Vendor/.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 THIRD_PARTY="$ROOT/THIRD_PARTY.md"
 RESOLVED=()
+VENDOR=()
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --third-party)
             [ $# -ge 2 ] || { echo "check-licenses: --third-party needs a file" >&2; exit 2; }
             THIRD_PARTY="$2"; shift 2 ;;
+        --vendor)
+            [ $# -ge 2 ] || { echo "check-licenses: --vendor needs a directory" >&2; exit 2; }
+            VENDOR+=("$2"); shift 2 ;;
         -h|--help)
-            sed -n '2,11p' "$0"; exit 0 ;;
+            sed -n '2,13p' "$0"; exit 0 ;;
         *)
             RESOLVED+=("$1"); shift ;;
     esac
 done
 
-if [ ${#RESOLVED[@]} -eq 0 ]; then
+if [ ${#RESOLVED[@]} -eq 0 ] && [ ${#VENDOR[@]} -eq 0 ]; then
+    [ -d "$ROOT/Vendor" ] && VENDOR+=("$ROOT/Vendor")
     for f in "$ROOT"/Packages/*/Package.resolved \
              "$ROOT"/Tether.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved; do
         [ -f "$f" ] && RESOLVED+=("$f")
     done
 fi
 
-if [ ${#RESOLVED[@]} -eq 0 ]; then
-    echo "check-licenses: no Package.resolved found" >&2
+if [ ${#RESOLVED[@]} -eq 0 ] && [ ${#VENDOR[@]} -eq 0 ]; then
+    echo "check-licenses: no Package.resolved or vendored package found" >&2
     exit 2
 fi
 
-exec python3 -I - "$THIRD_PARTY" "${RESOLVED[@]}" <<'PY'
+# Vendor directories and resolved files reach Python as one list, split on a "--" separator.
+exec python3 -I - "$THIRD_PARTY" ${VENDOR[@]+"${VENDOR[@]}"} -- ${RESOLVED[@]+"${RESOLVED[@]}"} <<'PY'
 import json
 import os
 import sys
@@ -104,7 +112,9 @@ def license_text(checkout):
     return None, None
 
 
-third_party, resolved_files = sys.argv[1], sys.argv[2:]
+third_party, rest = sys.argv[1], sys.argv[2:]
+split = rest.index("--")
+vendor_dirs, resolved_files = rest[:split], rest[split + 1:]
 try:
     declared = parse_third_party(third_party)
 except OSError as exc:
@@ -142,11 +152,38 @@ for resolved in resolved_files:
         if actual != licence:
             failures.append(f"{identity} {version}: {checkout}/{name} reads as {actual or 'unknown'}, but {os.path.basename(third_party)} declares {licence}")
 
+vendored = 0
+for vendor_dir in vendor_dirs:
+    if not os.path.isdir(vendor_dir):
+        failures.append(f"{vendor_dir}: vendor directory does not exist")
+        continue
+    for entry in sorted(os.listdir(vendor_dir)):
+        package_dir = os.path.join(vendor_dir, entry)
+        if entry.startswith(".") or not os.path.isdir(package_dir):
+            continue
+        identity = entry.lower()
+        checked += 1
+        vendored += 1
+        licence = declared.get(identity)
+        if licence is None:
+            failures.append(f"{identity} (vendored at {package_dir}): undeclared package, add a row to {os.path.basename(third_party)}")
+            continue
+        if licence not in ALLOWED:
+            failures.append(f"{identity} (vendored at {package_dir}): licence {licence} is not allowed")
+            continue
+        name, text = license_text(package_dir)
+        if text is None:
+            failures.append(f"{identity} (vendored): no LICENSE file in {package_dir}")
+            continue
+        actual = classify(text)
+        if actual != licence:
+            failures.append(f"{identity} (vendored): {package_dir}/{name} reads as {actual or 'unknown'}, but {os.path.basename(third_party)} declares {licence}")
+
 if failures:
     print("check-licenses: FAILED", file=sys.stderr)
     for failure in sorted(set(failures)):
         print(f"  - {failure}", file=sys.stderr)
     sys.exit(1)
 
-print(f"check-licenses: OK ({checked} pins in {len(resolved_files)} resolved file(s), all declared and allowed)")
+print(f"check-licenses: OK ({checked - vendored} pins in {len(resolved_files)} resolved file(s) and {vendored} vendored package(s), all declared and allowed)")
 PY

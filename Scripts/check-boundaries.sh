@@ -112,10 +112,11 @@ EXPECTED_TARGET_DEPS = {
     ("TetherUI", "TetherUI"): {"TetherClient:TetherClient", "TetherCore:TetherCore", "SwiftTerm:SwiftTerm"},
 }
 ALLOWED_REMOTE = {
-    "swiftterm": {"TetherUI", "TetherHost"},
     "swift-certificates": {"TetherCore"},
     "swift-nio": {"TetherHost"},
 }
+VENDORED_SWIFTTERM = os.path.join(root, "Vendor", "SwiftTerm")
+VENDORED_SWIFTTERM_OWNERS = {"TetherUI", "TetherHost"}
 
 
 def dep_name(dep):
@@ -152,14 +153,24 @@ for pkg in packages:
                 if kind == "fileSystem":
                     if identity == "tetherhost":
                         failures.append(f"package {pkg}: depends on package TetherHost, which only tetherd may link")
+                    if identity == "swiftterm":
+                        # SwiftTerm 1.99.4 is vendored without its build-tool plugin (Vendor/SwiftTerm/VENDORED.md).
+                        if pkg not in VENDORED_SWIFTTERM_OWNERS:
+                            failures.append(f"package {pkg}: package SwiftTerm may be declared only by "
+                                            f"{', '.join(sorted(VENDORED_SWIFTTERM_OWNERS))}")
+                        if os.path.realpath(entry.get("path", "")) != os.path.realpath(VENDORED_SWIFTTERM):
+                            failures.append(f"package {pkg}: package SwiftTerm must be the vendored copy at "
+                                            f"Vendor/SwiftTerm, found {entry.get('path')}")
+                    continue
+                if identity == "swiftterm":
+                    failures.append(f"package {pkg}: package SwiftTerm must be the vendored copy at Vendor/SwiftTerm, "
+                                    f"not a remote package")
                     continue
                 owners = ALLOWED_REMOTE.get(identity)
                 if owners is None:
                     failures.append(f"package {pkg}: remote package {identity} is not part of the spine")
                 elif pkg not in owners:
                     failures.append(f"package {pkg}: package {identity} may be declared only by {', '.join(sorted(owners))}")
-                if identity == "swiftterm" and entry.get("requirement") != {"exact": ["1.99.4"]}:
-                    failures.append(f"package {pkg}: package SwiftTerm must be pinned exact 1.99.4, found {entry.get('requirement')}")
 
     for target in manifest.get("targets", []):
         name, kind = target["name"], target.get("type")
@@ -176,6 +187,25 @@ for pkg in packages:
             failures.append(f"package {pkg}: target {name} is not part of the spine")
         elif deps != expected:
             failures.append(f"package {pkg}: target {name} depends on {sorted(deps)}, the spine allows {sorted(expected)}")
+
+# ---------------------------------------------------------------- vendored SwiftTerm
+# The vendored copy must stay SwiftTerm 1.99.4 and must not bring back a build-tool plugin, which
+# Xcode refuses to run on a fresh clone until someone trusts it.
+vendored_manifest = os.path.join(VENDORED_SWIFTTERM, "Package.swift")
+vendored_build_info = os.path.join(VENDORED_SWIFTTERM, "Sources", "SwiftTerm", "Generated", "SwiftTermBuildInfo.swift")
+if not os.path.isfile(vendored_manifest):
+    failures.append("Vendor/SwiftTerm/Package.swift is missing")
+else:
+    with open(vendored_manifest, encoding="utf-8") as fh:
+        manifest_text = fh.read()
+    if re.search(r"\.plugin\s*\(", manifest_text) or re.search(r"plugins\s*:", manifest_text):
+        failures.append("Vendor/SwiftTerm/Package.swift: the vendored SwiftTerm must not declare or use a package plugin")
+if not os.path.isfile(vendored_build_info):
+    failures.append("Vendor/SwiftTerm: Sources/SwiftTerm/Generated/SwiftTermBuildInfo.swift is missing")
+else:
+    with open(vendored_build_info, encoding="utf-8") as fh:
+        if 'public static let tag: String? = "v1.99.4"' not in fh.read():
+            failures.append("Vendor/SwiftTerm: generated build info does not name tag v1.99.4")
 
 # ---------------------------------------------------------------- project.yml
 

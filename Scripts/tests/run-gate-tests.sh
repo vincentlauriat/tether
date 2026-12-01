@@ -67,6 +67,19 @@ cp "$FIX/license-mismatch/LICENSE-GPL.txt" "$mismatch/.build/checkouts/SwiftTerm
 expect_fail "licences: LICENSE text disagrees" "swiftterm" \
     "$SCRIPTS/check-licenses.sh" --third-party "$FIX/license-mismatch/THIRD_PARTY.md" "$mismatch/Package.resolved"
 
+# Vendored packages (Vendor/<name>): the real copy passes; a GPL, undeclared or mislabelled one fails.
+expect_pass "licences: vendored SwiftTerm declared MIT" "$SCRIPTS/check-licenses.sh" --vendor "$ROOT/Vendor"
+mkdir -p "$WORK/vendor-gpl/gpl-terminal" "$WORK/vendor-undeclared/mystery-kit" "$WORK/vendor-mismatch/SwiftTerm"
+cp "$FIX/license-mismatch/LICENSE-GPL.txt" "$WORK/vendor-gpl/gpl-terminal/LICENSE"
+cp "$ROOT/Vendor/SwiftTerm/LICENSE" "$WORK/vendor-undeclared/mystery-kit/LICENSE"
+cp "$FIX/license-mismatch/LICENSE-GPL.txt" "$WORK/vendor-mismatch/SwiftTerm/LICENSE"
+expect_fail "licences: vendored GPL package" "gpl-terminal (vendored at" \
+    "$SCRIPTS/check-licenses.sh" --third-party "$FIX/gpl/THIRD_PARTY.md" --vendor "$WORK/vendor-gpl"
+expect_fail "licences: vendored undeclared package" "mystery-kit (vendored at" \
+    "$SCRIPTS/check-licenses.sh" --vendor "$WORK/vendor-undeclared"
+expect_fail "licences: vendored LICENSE text disagrees" "swiftterm (vendored)" \
+    "$SCRIPTS/check-licenses.sh" --vendor "$WORK/vendor-mismatch"
+
 # ------------------------------------------------------------------ telemetry gate
 expect_pass "telemetry: real tree" "$SCRIPTS/check-telemetry.sh"
 expect_fail "telemetry: sentry-cocoa" "sentry-cocoa" \
@@ -91,7 +104,7 @@ expect_pass "boundaries: real tree" "$SCRIPTS/check-boundaries.sh"
 
 tree="$WORK/tree"
 mkdir -p "$tree"
-rsync -a --exclude .build --exclude .swiftpm "$ROOT/Packages" "$ROOT/Apps" "$tree/"
+rsync -a --exclude .build --exclude .swiftpm "$ROOT/Packages" "$ROOT/Apps" "$ROOT/Vendor" "$tree/"
 cp "$ROOT/project.yml" "$tree/project.yml"
 
 surface="$tree/Packages/TetherUI/Sources/TetherUI/Terminal/TerminalSurface.swift"
@@ -126,6 +139,29 @@ PY
 expect_fail "boundaries: TetheriOS links TetherHost" "TetheriOS links package TetherHost" \
     "$SCRIPTS/check-boundaries.sh" --root "$tree"
 cp "$WORK/project.bak" "$tree/project.yml"
+
+# SwiftTerm must come from the vendored copy, and that copy must not regain its build-tool plugin.
+uipkg="$tree/Packages/TetherUI/Package.swift"
+cp "$uipkg" "$WORK/uipkg.bak"
+python3 -I - "$uipkg" <<'PY2'
+import sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+marker = '.package(path: "../../Vendor/SwiftTerm")'
+assert marker in text, "fixture marker not found in TetherUI/Package.swift"
+text = text.replace(marker, '.package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.4")')
+open(path, "w", encoding="utf-8").write(text)
+PY2
+expect_fail "boundaries: TetherUI declares remote SwiftTerm" "SwiftTerm must be the vendored copy" \
+    "$SCRIPTS/check-boundaries.sh" --root "$tree"
+cp "$WORK/uipkg.bak" "$uipkg"
+
+vendored="$tree/Vendor/SwiftTerm/Package.swift"
+cp "$vendored" "$WORK/vendored.bak"
+printf '\npackage.targets.append(.plugin(name: "SwiftTermBuildInfoPlugin", capability: .buildTool()))\n' >> "$vendored"
+expect_fail "boundaries: vendored SwiftTerm regains a plugin" "must not declare or use a package plugin" \
+    "$SCRIPTS/check-boundaries.sh" --root "$tree"
+cp "$WORK/vendored.bak" "$vendored"
 
 expect_pass "boundaries: restored copy passes" "$SCRIPTS/check-boundaries.sh" --root "$tree"
 
