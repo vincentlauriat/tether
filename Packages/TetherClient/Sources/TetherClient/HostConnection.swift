@@ -71,6 +71,7 @@ public actor HostConnection {
     private var tasks: [Task<Void, Never>] = []
     private var handshake: Handshake = .idle
     private var createWaiters: [WireID: CheckedContinuation<SessionInfo, any Error>] = [:]
+    private var deviceWaiters: [WireID: CheckedContinuation<[PairedDeviceInfo], any Error>] = [:]
     private var streams: [WireID: StreamState] = [:]
 
     /// The last `Welcome` received.
@@ -226,6 +227,9 @@ public actor HostConnection {
         let waiters = createWaiters.values
         createWaiters.removeAll()
         for waiter in waiters { waiter.resume(throwing: HostConnectionError.connectionClosed) }
+        let deviceWaiters = deviceWaiters.values
+        self.deviceWaiters.removeAll()
+        for waiter in deviceWaiters { waiter.resume(throwing: HostConnectionError.connectionClosed) }
         eventsContinuation.yield(.disconnected)
     }
 
@@ -241,6 +245,22 @@ public actor HostConnection {
         do {
             return try await withCheckedThrowingContinuation { continuation in
                 createWaiters[requestID] = continuation
+            }
+        } catch let error as HostConnectionError {
+            throw error
+        } catch {
+            throw .connectionClosed
+        }
+    }
+
+    /// `host.device_list` (local socket only): the paired devices.
+    public func listDevices() async throws(HostConnectionError) -> [PairedDeviceInfo] {
+        guard socket != nil else { throw .notConnected }
+        let requestID = WireID.makeV7()
+        send(.hostDeviceList(HostRequest(requestID: requestID)))
+        do {
+            return try await withCheckedThrowingContinuation { continuation in
+                deviceWaiters[requestID] = continuation
             }
         } catch let error as HostConnectionError {
             throw error
@@ -344,6 +364,9 @@ public actor HostConnection {
             if let ref = error.ref, let id = WireID(string: ref), let waiter = createWaiters.removeValue(forKey: id) {
                 waiter.resume(throwing: HostConnectionError.rejected(error))
             }
+            if let ref = error.ref, let id = WireID(string: ref), let waiter = deviceWaiters.removeValue(forKey: id) {
+                waiter.resume(throwing: HostConnectionError.rejected(error))
+            }
             eventsContinuation.yield(.error(error))
         case .sessionList(let list):
             eventsContinuation.yield(.sessionList(list.sessions))
@@ -378,6 +401,8 @@ public actor HostConnection {
             eventsContinuation.yield(.approvalRequest(request))
         case .approvalResolved(let resolved):
             eventsContinuation.yield(.approvalResolved(resolved))
+        case .hostDevices(let devices):
+            deviceWaiters.removeValue(forKey: devices.requestID)?.resume(returning: devices.devices)
         default:
             logger.debug("ignored \(message.type.name, privacy: .public)")
         }

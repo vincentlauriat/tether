@@ -40,6 +40,14 @@ targets:
     platform: macOS
     sources:
       - path: Apps/TetherMac
+        excludes:
+          - LaunchAgents
+      # SMAppService.agent(plistName:) looks in Contents/Library/LaunchAgents (story 1.6).
+      - path: Apps/TetherMac/LaunchAgents/fr.lauriat.tether.daemon.plist
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Library/LaunchAgents
     info:
       path: Apps/TetherMac/Info.plist
       properties:

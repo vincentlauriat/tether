@@ -177,6 +177,12 @@ public final class InMemoryKeyStore: HostKeyStore {
 
 /// The Keychain key store (AD-13, INV-8): one generic password per account, readable after first unlock, never
 /// synchronised or migrated to another device.
+///
+/// Keychain choice (story 1.6): the **login keychain**. The queries name no access group and do not set
+/// `kSecUseDataProtectionKeychain`, so they work for an ad-hoc or Developer ID signed, non-sandboxed `tetherd`
+/// without keychain entitlements. The data-protection keychain would need a `keychain-access-groups` entitlement
+/// (and so a provisioning profile). The item's ACL trusts the binary that created it: an ad-hoc signature changes
+/// at every rebuild, so a rebuilt `tetherd` may prompt once; a stable Developer ID signature does not.
 public struct KeychainKeyStore: HostKeyStore {
     /// Account of the host identity key.
     public static let hostAccount = "host"

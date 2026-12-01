@@ -68,3 +68,4 @@ This is the Mac as a first-class client (PRD D-3, Q-5) and the first real user o
 
 - Verify commands: `xcodebuild -scheme TetherMac -destination 'platform=macOS' build test`, `grep -rl "import SwiftTerm" Packages Apps` for criterion 6, then the manual checks on the Mac.
 - From 1.9 (blocked on UI): build the pairing SwiftUI in TetherMac — QR panel over TetherUI.PairingPanelModel (CoreImage QR, black on white, quiet zone >= 4, countdown, Esc/Cancel), Settings -> Devices list over DevicesListModel with Remove, Pair Device menu item; adapt the daemon connection to TetherUI.PairingControl. Then close 1.9 (AC2, AC4 UI half, AC6 Remove button).
+- From 1.6: TetherMac is a MenuBarExtra over AppController/HostLink (TetherUI, Apps/TetherMac); session rows live in MenuBarPanel.SessionRow and are where double-click/Open Terminal hooks in; HostLink owns the HostConnection (local socket).

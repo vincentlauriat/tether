@@ -135,6 +135,38 @@ struct HostConnectionTests {
         await client.disconnect()
     }
 
+    @Test func listDevicesAsksTheHostAndFailsOnError() async throws {
+        let host = try FakeHost()
+        defer { host.stop() }
+        let client = HostConnection()
+        await #expect(throws: HostConnectionError.notConnected) { try await client.listDevices() }
+        async let welcome = client.connect(socketPath: host.path)
+        try await host.accept()
+        _ = try await host.receive()
+        try await host.send(host.welcome())
+        _ = try await welcome
+
+        async let listed = client.listDevices()
+        guard case .hostDeviceList(let request)? = try await host.receive() else {
+            Issue.record("no host.device_list")
+            return
+        }
+        let phone = PairedDeviceInfo(deviceID: "phone", name: "iPhone", pairedAt: 1)
+        try await host.send(.hostDevices(HostDevices(requestID: request.requestID, devices: [phone])))
+        #expect(try await listed == [phone])
+
+        let refused = Task { try await client.listDevices() }
+        guard case .hostDeviceList(let second)? = try await host.receive() else {
+            Issue.record("no second host.device_list")
+            return
+        }
+        let error = ProtocolError(code: TetherError.internalError.wireCode, message: "pairing is not running",
+                                  fatal: false, ref: second.requestID.string)
+        try await host.send(.error(error))
+        await #expect(throws: HostConnectionError.rejected(error)) { try await refused.value }
+        await client.disconnect()
+    }
+
     @Test func incompatibleHostRejectsTheConnect() async throws {
         let host = try FakeHost()
         defer { host.stop() }
