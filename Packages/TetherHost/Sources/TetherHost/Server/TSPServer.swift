@@ -48,7 +48,7 @@ public struct RemoteListenerConfiguration: Sendable {
     public var serviceName: String?
     /// Advertise `_tether._tcp`.
     public var advertise: Bool
-    /// Accept on the loopback interface only (tests).
+    /// Bind the remote listener to 127.0.0.1 only (tests, smoke runs).
     public var loopbackOnly: Bool
     public var liveness: Liveness
     public var handshakeTimeout: Duration

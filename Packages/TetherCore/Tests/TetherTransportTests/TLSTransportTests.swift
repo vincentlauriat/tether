@@ -88,6 +88,24 @@ func withListener<T>(host: TLSIdentity, peers: PinnedPeers, advertise: Bool = fa
         rogue = try TLSIdentity.generate(commonName: "tether-rogue")
     }
 
+    /// `loopbackOnly` binds 127.0.0.1, not the wildcard address: `requiredInterfaceType = .loopback` alone left the
+    /// socket on `*:port` (seen with lsof on tetherd --loopback-only).
+    @Test func loopbackOnlyBindsTheLoopbackAddressNotTheWildcard() async throws {
+        try await withListener(host: host, peers: PinnedPeers([])) { _, port in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+            process.arguments = ["-nP", "-a", "-p", "\(getpid())", "-iTCP:\(port)", "-sTCP:LISTEN", "-F", "n"]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            try process.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            let names = String(decoding: data, as: UTF8.self).split(separator: "\n")
+                .filter { $0.hasPrefix("n") }.map { String($0.dropFirst()) }
+            #expect(names == ["127.0.0.1:\(port)"])
+        }
+    }
+
     @Test func goodPinsHandshakeAndCarryBytesBothWays() async throws {
         try await withListener(host: host, peers: PinnedPeers([device.spkiHash])) { listener, port in
             let client = try await TLSClient.connect(host: "127.0.0.1", port: port, identity: device,

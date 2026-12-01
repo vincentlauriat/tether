@@ -2,7 +2,8 @@
 # Headless smoke test of the built tetherd (story 1.6). Runs the binary directly, never through launchd: it does not
 # register a LaunchAgent or login item, and it does not touch ~/Library/Application Support/Tether or the Keychain
 # (--keystore memory). It checks that tetherd listens on its Unix socket, on 127.0.0.1:<hook port> and on the TSP
-# port, that a TetherClient creates, attaches to and kills a session, and that SIGTERM leaves nothing behind.
+# port (every TCP listener on loopback, none on *:port), that a TetherClient creates, attaches to and kills a
+# session, and that SIGTERM leaves nothing behind.
 #
 # Usage: Scripts/smoke-tetherd.sh [--binary PATH] [--tsp-port N] [--hook-port N]
 #   PATH defaults to TetherMac.app/Contents/MacOS/tetherd in xcodebuild's products (build TetherMac first).
@@ -114,7 +115,14 @@ tcp = subprocess.run(["lsof", "-nP", "-a", "-p", pid, f"-iTCP:{hook}", "-sTCP:LI
 names = [line[1:] for line in tcp.splitlines() if line.startswith("n")]
 if names != [f"127.0.0.1:{hook}"]:
     sys.exit(f"hook listener is {names}, expected loopback only")
-print(f"unix socket and 127.0.0.1:{hook} ok")
+# --loopback-only: no TCP listener of tetherd may sit on a wildcard address (*:port, IPv4 or IPv6).
+every = subprocess.run(["lsof", "-nP", "-a", "-p", pid, "-iTCP", "-sTCP:LISTEN", "-F", "n"],
+                       capture_output=True, text=True).stdout
+all_names = [line[1:] for line in every.splitlines() if line.startswith("n")]
+wildcard = [n for n in all_names if not (n.startswith("127.0.0.1:") or n.startswith("[::1]:"))]
+if wildcard:
+    sys.exit(f"non-loopback listeners in --loopback-only mode: {wildcard}")
+print(f"unix socket ok; all TCP listeners loopback: {' '.join(all_names)}")
 PY
 
 OUT="$WORK/client.out"

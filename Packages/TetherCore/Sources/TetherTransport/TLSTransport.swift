@@ -259,7 +259,7 @@ public final class TLSListener: @unchecked Sendable {
     public struct Configuration: Sendable {
         /// TCP port; 0 picks an ephemeral port (tests).
         public var port: UInt16
-        /// Accept only on the loopback interface (tests); the host listens on all interfaces.
+        /// Bind 127.0.0.1 only (tests, smoke runs); the host listens on all interfaces.
         public var loopbackOnly: Bool
         /// Bonjour service name; `nil` lets the system use the computer name. Ignored when `advertise` is false.
         public var serviceName: String?
@@ -311,9 +311,6 @@ public final class TLSListener: @unchecked Sendable {
         self.peers = peers
         self.pairingOpen = pairingOpen
         parameters = try MutualTLS.parameters(identity: identity, queue: queue) { peers.contains($0) || pairingOpen() }
-        if configuration.loopbackOnly {
-            parameters.requiredInterfaceType = .loopback
-        }
         parameters.allowLocalEndpointReuse = true
         (connections, connectionsContinuation) = AsyncStream.makeStream(of: TLSConnection.self)
         (serviceEvents, serviceContinuation) = AsyncStream.makeStream(of: ServiceEvent.self)
@@ -331,7 +328,14 @@ public final class TLSListener: @unchecked Sendable {
         guard let port else { throw .listener("invalid port \(configuration.port)") }
         let listener: NWListener
         do {
-            listener = try NWListener(using: parameters, on: port)
+            if configuration.loopbackOnly {
+                // `requiredInterfaceType = .loopback` only filters the interface; the socket is still bound to the
+                // wildcard address (`*:port`). Binding the local endpoint itself is what keeps it off the network.
+                parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: port)
+                listener = try NWListener(using: parameters)
+            } else {
+                listener = try NWListener(using: parameters, on: port)
+            }
         } catch {
             throw .listener("\(error)")
         }
