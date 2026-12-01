@@ -71,7 +71,8 @@ public actor HostConnection {
     private var tasks: [Task<Void, Never>] = []
     private var handshake: Handshake = .idle
     private var createWaiters: [WireID: CheckedContinuation<SessionInfo, any Error>] = [:]
-    private var deviceWaiters: [WireID: CheckedContinuation<[PairedDeviceInfo], any Error>] = [:]
+    /// Local `host.*` requests waiting for their answer (`host.devices`, `host.pairing_issued`, `host.ok`).
+    private var hostWaiters: [WireID: CheckedContinuation<TSPMessage, any Error>] = [:]
     private var streams: [WireID: StreamState] = [:]
 
     /// The last `Welcome` received.
@@ -227,9 +228,9 @@ public actor HostConnection {
         let waiters = createWaiters.values
         createWaiters.removeAll()
         for waiter in waiters { waiter.resume(throwing: HostConnectionError.connectionClosed) }
-        let deviceWaiters = deviceWaiters.values
-        self.deviceWaiters.removeAll()
-        for waiter in deviceWaiters { waiter.resume(throwing: HostConnectionError.connectionClosed) }
+        let hostWaiters = hostWaiters.values
+        self.hostWaiters.removeAll()
+        for waiter in hostWaiters { waiter.resume(throwing: HostConnectionError.connectionClosed) }
         eventsContinuation.yield(.disconnected)
     }
 
@@ -255,12 +256,38 @@ public actor HostConnection {
 
     /// `host.device_list` (local socket only): the paired devices.
     public func listDevices() async throws(HostConnectionError) -> [PairedDeviceInfo] {
+        let answer = try await hostRequest { .hostDeviceList(HostRequest(requestID: $0)) }
+        guard case .hostDevices(let devices) = answer else { throw .connectionClosed }
+        return devices.devices
+    }
+
+    /// `host.pairing_issue` (local socket only): a fresh pairing code. The URI holds the one-time code: render it,
+    /// never log it.
+    public func issuePairingCode() async throws(HostConnectionError) -> HostPairingIssued {
+        let answer = try await hostRequest { .hostPairingIssue(HostRequest(requestID: $0)) }
+        guard case .hostPairingIssued(let issued) = answer else { throw .connectionClosed }
+        return issued
+    }
+
+    /// `host.pairing_cancel` (local socket only): the live code stops working at once.
+    public func cancelPairingCode() async throws(HostConnectionError) {
+        _ = try await hostRequest { .hostPairingCancel(HostRequest(requestID: $0)) }
+    }
+
+    /// `host.device_revoke` (local socket only): deletes the pairing and closes the device's connections.
+    public func revokeDevice(_ deviceID: String) async throws(HostConnectionError) {
+        _ = try await hostRequest { .hostDeviceRevoke(HostDeviceRevoke(requestID: $0, deviceID: deviceID)) }
+    }
+
+    /// Sends a local `host.*` request and waits for the answer that carries its `request_id`, or for an `Error`
+    /// whose `ref` names it.
+    private func hostRequest(_ make: (WireID) -> TSPMessage) async throws(HostConnectionError) -> TSPMessage {
         guard socket != nil else { throw .notConnected }
         let requestID = WireID.makeV7()
-        send(.hostDeviceList(HostRequest(requestID: requestID)))
+        send(make(requestID))
         do {
             return try await withCheckedThrowingContinuation { continuation in
-                deviceWaiters[requestID] = continuation
+                hostWaiters[requestID] = continuation
             }
         } catch let error as HostConnectionError {
             throw error
@@ -364,7 +391,7 @@ public actor HostConnection {
             if let ref = error.ref, let id = WireID(string: ref), let waiter = createWaiters.removeValue(forKey: id) {
                 waiter.resume(throwing: HostConnectionError.rejected(error))
             }
-            if let ref = error.ref, let id = WireID(string: ref), let waiter = deviceWaiters.removeValue(forKey: id) {
+            if let ref = error.ref, let id = WireID(string: ref), let waiter = hostWaiters.removeValue(forKey: id) {
                 waiter.resume(throwing: HostConnectionError.rejected(error))
             }
             eventsContinuation.yield(.error(error))
@@ -402,7 +429,11 @@ public actor HostConnection {
         case .approvalResolved(let resolved):
             eventsContinuation.yield(.approvalResolved(resolved))
         case .hostDevices(let devices):
-            deviceWaiters.removeValue(forKey: devices.requestID)?.resume(returning: devices.devices)
+            hostWaiters.removeValue(forKey: devices.requestID)?.resume(returning: message)
+        case .hostPairingIssued(let issued):
+            hostWaiters.removeValue(forKey: issued.requestID)?.resume(returning: message)
+        case .hostOK(let request):
+            hostWaiters.removeValue(forKey: request.requestID)?.resume(returning: message)
         default:
             logger.debug("ignored \(message.type.name, privacy: .public)")
         }

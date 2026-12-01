@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import Testing
+import TetherCore
 import TetherUI
 @testable import TetherMac
 
@@ -52,5 +53,113 @@ import TetherUI
             #expect(image.isTemplate)
             #expect(image.size == NSSize(width: 18, height: 18))
         }
+    }
+}
+
+// MARK: - Story 1.7: terminal windows
+
+@MainActor final class RecordingControl: TerminalSessionControl {
+    var calls: [String] = []
+    func attach(_ terminal: TerminalSessionModel) { calls.append("attach") }
+    func detach(_ terminal: TerminalSessionModel) { calls.append("detach") }
+    func sendInput(_ bytes: [UInt8], to sessionID: WireID) { calls.append("input \(String(decoding: bytes, as: UTF8.self))") }
+    func resize(_ sessionID: WireID, columns: Int, rows: Int) { calls.append("resize") }
+}
+
+@MainActor final class RecordingActions: TerminalWindowActions {
+    var calls: [String] = []
+    func newTab(from window: TerminalWindowController) { calls.append("newTab") }
+    func restart(_ window: TerminalWindowController) { calls.append("restart") }
+    func windowClosed(_ window: TerminalWindowController) { calls.append("closed") }
+    func windowKeyChanged(_ window: TerminalWindowController, isKey: Bool) { calls.append("key \(isKey)") }
+}
+
+@MainActor @Suite struct TerminalWindowTests {
+    let control = RecordingControl()
+    let actions = RecordingActions()
+    let session = SessionInfo(sessionID: WireID.makeV7(), state: .running, cols: 80, rows: 24, outSeq: 0,
+                              createdAt: 1, name: "Shell", cwd: "/tmp/project")
+
+    private func window() -> TerminalWindowController {
+        let model = TerminalSessionModel(session: session, surface: SwiftTermSurface(), control: control)
+        return TerminalWindowController(model: model, actions: actions)
+    }
+
+    @Test func opensAsANativeTabbableWindowAndAttaches() throws {
+        let controller = window()
+        let window = try #require(controller.window)
+        #expect(window.title == "Shell")
+        #expect(window.subtitle == "/tmp/project")
+        #expect(window.tabbingMode == .preferred)
+        #expect(window.tabbingIdentifier == TerminalWindows.tabbingIdentifier)
+        #expect(!window.isRestorable)
+        #expect(control.calls == ["attach"])
+        #expect(window.firstResponder === controller.model.surface.view, "keys go to the grid")
+        controller.close()
+    }
+
+    @Test func closingDetachesAndNeverKills() {
+        let controller = window()
+        controller.showWindow(nil)
+        controller.close()
+        #expect(control.calls == ["attach", "detach"])
+        #expect(actions.calls.contains("closed"))
+    }
+
+    @Test func fontAndOptionAsMetaArePerWindow() {
+        let controller = window()
+        #expect(controller.model.surface.fontSize == 13)
+        controller.biggerFont()
+        controller.biggerFont()
+        controller.smallerFont()
+        #expect(controller.model.surface.fontSize == 14)
+        #expect(controller.optionAsMeta)
+        controller.optionAsMeta = false
+        #expect(!controller.model.surface.optionAsMeta)
+        let other = window()
+        #expect(other.optionAsMeta, "another window keeps its own setting")
+        controller.close()
+        other.close()
+    }
+
+    @Test func newTabAndRestartGoThroughTheApp() {
+        let controller = window()
+        controller.newWindowForTab(nil)
+        #expect(actions.calls == ["newTab"])
+        controller.close()
+    }
+
+    @Test func canvasFollowsTheAppearance() {
+        let controller = window()
+        let canvas = controller.window?.contentView
+        canvas?.appearance = NSAppearance(named: .darkAqua)
+        canvas?.viewDidChangeEffectiveAppearance()
+        #expect(controller.model.surface.theme == .night)
+        canvas?.appearance = NSAppearance(named: .aqua)
+        canvas?.viewDidChangeEffectiveAppearance()
+        #expect(controller.model.surface.theme == .day)
+        controller.close()
+    }
+}
+
+@Suite struct LaunchOptionsTests {
+    @Test func defaultsManageTheRealHost() {
+        let options = LaunchOptions(arguments: [:])
+        #expect(options.socketPath == nil)
+        #expect(options.manageHost)
+        #expect(options.openOnLaunch.isEmpty)
+    }
+
+    @Test func testFlagsPointAtAnotherHostAndNeverTouchLaunchd() {
+        let options = LaunchOptions(arguments: ["TetherSocketPath": "/tmp/t.sock", "TetherManageHost": "NO",
+                                                "TetherOpenOnLaunch": "sessions, pairing"])
+        #expect(options.socketPath == "/tmp/t.sock")
+        #expect(!options.manageHost)
+        #expect(options.openOnLaunch == ["sessions", "pairing"])
+    }
+
+    @MainActor @Test func unmanagedHostUsesTheInertDaemon() {
+        let controller = AppController(options: LaunchOptions(arguments: ["TetherManageHost": "NO"]))
+        #expect(controller.daemon is InertDaemon)
     }
 }

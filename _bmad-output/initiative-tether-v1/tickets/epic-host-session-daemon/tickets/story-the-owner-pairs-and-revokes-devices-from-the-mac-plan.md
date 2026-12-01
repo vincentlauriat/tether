@@ -3,7 +3,7 @@ title: 'The owner pairs and revokes devices from the Mac'
 type: feature
 ticket: '9'
 created: '2026-12-01'
-status: blocked
+status: done
 baseline_revision: '46c28406908189779667631f82b71e9fef18552a'
 route: full
 route_source: auto
@@ -23,11 +23,11 @@ deferred:
   - summary: >-
       SwiftUI pairing panel, Settings -> Devices list and the Pair Device menu item are not built.
     evidence: |-
-      They need the TetherMac Xcode build, which waits on the owner's plugin-trust action. View models
-      (PairingPanelModel, DevicesListModel) and the PairingControl seam are built and tested; note left on story 1.7.
+      Resolved 2026-12-02 by story 1.7: PairingPanelView + PairingQRCode (black on white, 4-module quiet zone,
+      countdown, Esc/Cancel cancels the code), Settings -> Devices with Remove, Pair Device in the menu bar.
     location: >-
-      Apps/TetherMac (stories 1.6/1.7)
-    severity: high
+      Apps/TetherMac/{PairingPanelView,SettingsView,MenuBarPanel}.swift
+    severity: resolved
   - summary: >-
       AC7 log check is by review only.
     evidence: |-
@@ -36,8 +36,6 @@ deferred:
     location: >-
       Packages/TetherHost/Sources/TetherHost/Pairing/PairingStore.swift
     severity: low
-blocked_at: "2026-12-01"
-blocked_reason: "UI needs Xcode build (owner plugin trust)"
 ---
 
 <intent-contract>
@@ -144,8 +142,18 @@ Plan checkpoint: pre-approved by the orchestrator (headless, 2026-12-01) for a p
 
 ## Auto Run Result
 
-Status: blocked
-Blocking condition: UI needs Xcode build (owner plugin trust)
+Status: done
+
+- 2026-12-02: the Mac UI half was built with story 1.7 (TetherMac Xcode build now works). AC2: the QR panel shows a
+  black-on-white `tether://pair` code (LAN + Tailscale addrs from the host) with a 5-minute countdown, re-issues on
+  expiry (`PairingPanelModel`), and Esc/Cancel/close sends `host.pairing_cancel`; screenshot
+  `docs/screenshots/pairing-panel.png`, captured against a smoke tetherd. AC4 UI half: Settings -> Devices reloads
+  `host.device_list` on open and after the panel closes. AC6: Remove calls `host.device_revoke` (connections cut
+  host-side, tested in 1.9). AC7 log side stays checked by review (deferred, low).
+- Verification: `HostConnectionTests.pairingRequestsWaitForTheirAnswers`, `PairingQRCodeTests`, TetherMac build test
+  exit 0, plus the 1.9 library tests (TetherHost 164 green).
+
+Earlier run (2026-12-01): blocked on "UI needs Xcode build (owner plugin trust)"; library layer committed in c760596.
 
 - Summary: library layer of pairing complete and committed (c760596): URI codec + HMAC proof (TetherCore), pairing gate on the TLS listener (TetherTransport), `PairingStore` + `devices.json` + pairing-mode connection + local `host.pairing_*`/`host.device_*` handlers + live-closing revoke (TetherHost), pairing panel and devices list view models (TetherUI), `docs/protocol/pairing-v1.md`.
 - Blocked on: AC2 (QR panel), the "appears in Settings → Devices" half of AC4 and the Remove button of AC6 need the TetherMac SwiftUI build.

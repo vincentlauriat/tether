@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import TetherUI
 
@@ -11,7 +12,44 @@ import Testing
     @Test func acceptsBytesAndResets() {
         let surface = SwiftTermSurface()
         surface.feed(Array("hello".utf8))
+        #expect(surface.text().contains("hello"))
         surface.reset()
         #expect(surface.size.columns == 80)
     }
+
+    @Test func fontSizeIsClamped() {
+        let surface = SwiftTermSurface()
+        surface.fontSize = 40
+        #expect(surface.fontSize == 28)
+        surface.fontSize = 2
+        #expect(surface.fontSize == 9)
+    }
+
+    #if os(macOS)
+    /// Reopening a window replays the session from offset 0; a device-attributes query in that history must not
+    /// be answered into the live session. The same query arriving live is answered.
+    @Test func queriesInHistoryAreNotAnsweredButLiveOnesAre() async throws {
+        let surface = SwiftTermSurface()
+        var sent: [[UInt8]] = []
+        surface.onInput = { sent.append($0) }
+        surface.feedHistory(Array("\u{1b}[c".utf8))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(sent.isEmpty)
+
+        surface.feed(Array("\u{1b}[c".utf8))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!sent.isEmpty, "a live DA1 query is answered")
+    }
+
+    @Test func clearLocalViewSendsNothing() async throws {
+        let surface = SwiftTermSurface()
+        var sent: [[UInt8]] = []
+        surface.onInput = { sent.append($0) }
+        surface.feed(Array("old output\r\n".utf8))
+        surface.clearLocalView()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(sent.isEmpty)
+        #expect(!surface.text().contains("old output"))
+    }
+    #endif
 }

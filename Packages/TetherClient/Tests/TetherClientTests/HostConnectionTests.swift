@@ -167,6 +167,49 @@ struct HostConnectionTests {
         await client.disconnect()
     }
 
+    @Test func pairingRequestsWaitForTheirAnswers() async throws {
+        let host = try FakeHost()
+        defer { host.stop() }
+        let client = HostConnection()
+        await #expect(throws: HostConnectionError.notConnected) { try await client.issuePairingCode() }
+        async let welcome = client.connect(socketPath: host.path)
+        try await host.accept()
+        _ = try await host.receive()
+        try await host.send(host.welcome())
+        _ = try await welcome
+
+        async let issued = client.issuePairingCode()
+        guard case .hostPairingIssue(let issue)? = try await host.receive() else {
+            Issue.record("no host.pairing_issue")
+            return
+        }
+        let answer = HostPairingIssued(requestID: issue.requestID, uri: "tether://pair?v=1", expiresAt: 42)
+        try await host.send(.hostPairingIssued(answer))
+        #expect(try await issued == answer)
+
+        async let cancelled: Void = client.cancelPairingCode()
+        guard case .hostPairingCancel(let cancel)? = try await host.receive() else {
+            Issue.record("no host.pairing_cancel")
+            return
+        }
+        try await host.send(.hostOK(cancel))
+        try await cancelled
+
+        async let revoked: Void = client.revokeDevice("phone")
+        guard case .hostDeviceRevoke(let revoke)? = try await host.receive() else {
+            Issue.record("no host.device_revoke")
+            return
+        }
+        #expect(revoke.deviceID == "phone")
+        try await host.send(.hostOK(HostRequest(requestID: revoke.requestID)))
+        try await revoked
+
+        let pending = Task { try await client.revokeDevice("tablet") }
+        _ = try await host.receive()
+        await client.disconnect()
+        await #expect(throws: HostConnectionError.connectionClosed) { try await pending.value }
+    }
+
     @Test func incompatibleHostRejectsTheConnect() async throws {
         let host = try FakeHost()
         defer { host.stop() }

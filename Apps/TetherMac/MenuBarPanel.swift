@@ -2,8 +2,8 @@ import SwiftUI
 import TetherCore
 import TetherUI
 
-/// The menu bar extra's panel (EXPERIENCE.md#mac): host line, up to 8 sessions, New Session, Open Cockpit, Quit Host.
-/// Pair Device arrives with story 9.
+/// The menu bar extra's panel (EXPERIENCE.md#mac): host line, up to 8 sessions (click opens the terminal window),
+/// New Session, Open Cockpit, Pair Device, Quit Host.
 struct MenuBarPanel: View {
     let controller: AppController
     @Environment(\.openWindow) private var openWindow
@@ -57,7 +57,10 @@ struct MenuBarPanel: View {
                 Text("No sessions").foregroundStyle(.secondary)
             }
             ForEach(model.menuSessions, id: \.sessionID) { session in
-                SessionRow(session: session)
+                Button { controller.openTerminal(session) } label: {
+                    SessionRow(session: session).contentShape(Rectangle())
+                }
+                .help("Open in a terminal window")
             }
             if model.hiddenSessionCount > 0 {
                 Button("Show all in Cockpit") { open("cockpit") }
@@ -67,6 +70,7 @@ struct MenuBarPanel: View {
                 .keyboardShortcut("n")
             Button("Open Cockpit") { open("cockpit") }
                 .keyboardShortcut("0")
+            Button("Pair Device…") { controller.openPairing() }
             Divider()
             Button("Quit Host") {
                 guard controller.confirmQuit() else { return }

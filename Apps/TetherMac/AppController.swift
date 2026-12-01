@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import TetherClient
 import TetherCore
 import TetherUI
 
@@ -16,8 +17,17 @@ final class AppController {
     }
 
     let model = HostMenuModel()
+    @ObservationIgnored let options: LaunchOptions
     @ObservationIgnored let daemon: any DaemonControlling
     @ObservationIgnored private(set) var link: HostLink?
+    /// Open terminal windows, one per session (story 1.7).
+    @ObservationIgnored private(set) lazy var terminals = TerminalWindows(controller: self)
+    /// Settings → Devices and the pairing panel (story 1.9); `nil` until the link exists.
+    private(set) var devices: DevicesListModel?
+    @ObservationIgnored private(set) var pairingWindow: PairingWindowController?
+    /// argv of the sessions this app started, for Restart (`SessionInfo` carries no argv).
+    @ObservationIgnored private var startedArgv: [WireID: [String]] = [:]
+    @ObservationIgnored private var openedOnLaunch = false
     /// Set when this app's build differs from the daemon's while sessions run.
     private(set) var pendingUpdate: HostUpdateDecision = .upToDate
     /// The last registration or quit failure, shown in the menu.
@@ -25,25 +35,29 @@ final class AppController {
     /// One silent re-registration per launch at most, so a version that never matches cannot loop.
     @ObservationIgnored private var restartedSilently = false
 
-    init(daemon: (any DaemonControlling)? = nil) {
-        self.daemon = daemon ?? (Self.isHostedByTests ? InertDaemon() : LaunchAgentDaemon())
+    init(daemon: (any DaemonControlling)? = nil, options: LaunchOptions = LaunchOptions()) {
+        self.options = options
+        self.daemon = daemon ?? (Self.isHostedByTests || !options.manageHost ? InertDaemon() : LaunchAgentDaemon())
     }
 
     /// First launch registers the agent; then the link dials the socket and retries while the host is down.
     func launch() {
         guard !Self.isHostedByTests, link == nil else { return }
-        if daemon.registration == .notRegistered {
+        if options.manageHost, daemon.registration == .notRegistered {
             registerHost()
         }
-        let link = HostLink(model: model, appVersion: Self.appBuild) { [weak self] in
-            self?.daemon.registration.reason
+        let link = HostLink(model: model, socketPath: options.socketPath ?? HostLink.defaultSocketPath,
+                            appVersion: Self.appBuild) { [weak self] in
+            self?.options.manageHost == false ? "Started with -TetherManageHost NO." : self?.daemon.registration.reason
         }
         link.onConnected = { [weak self] model in self?.connected(model) }
         self.link = link
+        devices = DevicesListModel(control: HostLinkPairingControl(link: link))
         link.start()
     }
 
     private func connected(_ model: HostMenuModel) {
+        openOnLaunchIfAsked()
         let decision = model.updateDecision(appVersion: Self.appBuild)
         switch decision {
         case .upToDate:
@@ -98,10 +112,97 @@ final class AppController {
         link?.reconnect()
     }
 
+    /// New Session: starts it, then opens its window (R7 AC1).
     func createSession(_ preset: SessionPreset, customCommand: String, directory: URL?) async throws {
-        guard let link, let argv = preset.argv(customCommand: customCommand) else { return }
-        _ = try await link.createSession(argv: argv, cwd: directory?.path(percentEncoded: false),
-                                         name: preset.sessionName(customCommand: customCommand))
+        guard let argv = preset.argv(customCommand: customCommand) else { return }
+        let session = try await startSession(argv: argv, cwd: directory?.path(percentEncoded: false),
+                                             name: preset.sessionName(customCommand: customCommand))
+        terminals.open(session)
+    }
+
+    @discardableResult
+    func startSession(argv: [String], cwd: String?, name: String?) async throws -> SessionInfo {
+        guard let link else { throw HostConnectionError.notConnected }
+        let session = try await link.createSession(argv: argv, cwd: cwd, name: name)
+        startedArgv[session.sessionID] = argv
+        return session
+    }
+
+    // MARK: - Terminal windows (story 1.7)
+
+    /// Opens the session's window, or brings it to the front.
+    func openTerminal(_ session: SessionInfo) {
+        NSApp.activate()
+        terminals.open(session)
+    }
+
+    /// ⌘T: a new shell session in the key window's directory, as a tab of that window.
+    func newSessionTab() {
+        let anchor = terminals.key
+        let cwd = anchor?.model.session.cwd
+        Task {
+            do {
+                let session = try await startSession(argv: SessionPreset.shell.argv() ?? [], cwd: cwd,
+                                                     name: SessionPreset.shell.title)
+                terminals.open(session, tabbedWith: anchor)
+            } catch {
+                lastError = "Couldn't start the session: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// Restart (exited footer): the same command in the same directory, in the same window position.
+    func restart(_ terminal: TerminalWindowController) {
+        let old = terminal.model.session
+        let argv = startedArgv[old.sessionID] ?? SessionPreset.shell.argv() ?? []
+        Task {
+            do {
+                let session = try await startSession(argv: argv, cwd: old.cwd, name: old.name)
+                terminals.open(session, tabbedWith: terminal)
+                terminal.close()
+            } catch {
+                lastError = "Couldn't restart the session: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    // MARK: - Pairing (story 1.9)
+
+    /// Pair Device (menu bar, Settings → Devices): the QR panel.
+    func openPairing() {
+        guard let link else { return }
+        NSApp.activate()
+        if let pairingWindow {
+            pairingWindow.showWindow(nil)
+            return
+        }
+        let window = PairingWindowController(model: PairingPanelModel(control: HostLinkPairingControl(link: link)))
+        window.onClose = { [weak self] in
+            self?.pairingWindow = nil
+            Task { await self?.devices?.reload() }
+        }
+        pairingWindow = window
+        window.showWindow(nil)
+    }
+
+    /// `-TetherOpenOnLaunch sessions,pairing`: opens those windows once connected (screenshots, manual checks).
+    private func openOnLaunchIfAsked() {
+        guard !openedOnLaunch, !options.openOnLaunch.isEmpty else { return }
+        openedOnLaunch = true
+        if options.openOnLaunch.contains("sessions") {
+            for session in model.sessions where session.state == .running {
+                terminals.open(session)
+            }
+        }
+        if options.openOnLaunch.contains("pairing") {
+            openPairing()
+        }
+        if let directory = options.snapshotDirectory {
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                DevSnapshots.write(to: directory)
+            }
+        }
     }
 
     // MARK: - Confirmations
@@ -127,5 +228,27 @@ final class AppController {
         alert.addButton(withTitle: action)
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
+    }
+}
+
+/// Test and development flags, read only from the launch arguments (`UserDefaults`' volatile argument domain),
+/// never from persisted defaults: `-TetherSocketPath PATH` dials another tetherd, `-TetherManageHost NO` never
+/// registers or unregisters the LaunchAgent, `-TetherOpenOnLaunch sessions,pairing` opens those windows,
+/// `-TetherSnapshotDir DIR` writes a PNG of each of them (`DevSnapshots`).
+struct LaunchOptions {
+    var socketPath: String?
+    var manageHost = true
+    var openOnLaunch: Set<String> = []
+    var snapshotDirectory: String?
+
+    init(arguments: [String: Any] = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)) {
+        socketPath = (arguments["TetherSocketPath"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        if let manage = arguments["TetherManageHost"] as? String {
+            manageHost = !["NO", "no", "false", "0"].contains(manage)
+        }
+        snapshotDirectory = arguments["TetherSnapshotDir"] as? String
+        if let open = arguments["TetherOpenOnLaunch"] as? String {
+            openOnLaunch = Set(open.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
+        }
     }
 }
