@@ -36,7 +36,7 @@ Every later story adds code into this layout, so it fixes the module boundaries 
 3. **Pinned third-party packages** (R1)
    **Given** the package manifests
    **When** `Package.resolved` is read
-   **Then** SwiftTerm resolves to exactly 1.99.4 (declared `.exact("1.99.4")`), used only by TetherUI and TetherHost
+   **Then** SwiftTerm is the vendored v1.99.4 copy in `Vendor/SwiftTerm` (no build plugin; enforced by check-boundaries.sh; owner-approved 2026-12-01), used only by TetherUI and TetherHost
    **And** swift-certificates is used only by TetherTransport and swift-nio only by TetherHost.
 
 4. **Strict Swift 6 everywhere** (R1)
