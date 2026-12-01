@@ -3,7 +3,7 @@ title: 'The Mac app runs the host and starts sessions from the menu bar'
 type: feature
 ticket: '6'
 created: '2026-12-02'
-status: in-progress
+status: done
 baseline_revision: 'f0c4d4aa5300698f7a56b93346716c25d4936ca9'
 route: full
 route_source: auto
@@ -137,3 +137,10 @@ deferred:
 5. Bump `CURRENT_PROJECT_VERSION`, rebuild, relaunch with a session running → PID unchanged, "Restart host: 1 session will end" offered (AC6).
 6. Run Claude Code in a session: `pmset -g assertions` lists one Tether PreventUserIdleSystemSleep while it works; gone 2 min after it idles (AC7).
 7. No client for 10 min: `top -l 2 -stats pid,command,idlew -pid $(pgrep tetherd)` ≈ 0 idle wake-ups, Activity Monitor not "High" (AC8).
+
+## Auto Run Result
+
+Status: done
+- Commit 8e6f6a3cf (feat: run tetherd as a LaunchAgent and drive it from the menu bar).
+- Verified: swift test on all four packages, the 3 gates and the gate self-test, `xcodebuild TetherMac build test` (exit 0), TetheriOS simulator build plus `Scripts/test-ios.sh`, and `Scripts/smoke-tetherd.sh` → "smoke: OK". The smoke run left no process, listener or socket behind, and the real data dir, launchd and Keychain were unchanged.
+- Non-hitl ACs are met. Still owner hitl: AC1 (Login Item approval + launchctl), AC6 live build bump, AC7 pmset, AC8 Activity Monitor. See Manual checks.
