@@ -15,6 +15,12 @@ When this document and the code disagree, that is a bug in one of them; `Message
 - One connection carries every session the device attaches to.
 - A session counts as authenticated only once `Hello`/`Welcome` has completed (TLS 1.3 client-certificate
   pitfall, spine Q-2).
+- Remote connections (story 1.8): TLS 1.3 only, both sides present a self-signed P-256 certificate and pin the
+  peer's SPKI SHA-256; the host accepts only SPKIs in its paired-device list and re-checks the verified peer
+  certificate once the handshake completes. Session tickets are off in v1 (a resumption could skip the pin check).
+  `Hello.device_id` must equal the id of the verified SPKI, otherwise `Error(auth.unauthorized, fatal)`.
+  The host sends `Ping` every 10 s and closes a connection that has received no frame for 25 s.
+  None of this applies to the Unix socket.
 
 ## 2. Framing
 

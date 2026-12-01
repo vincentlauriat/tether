@@ -19,7 +19,8 @@ When this document and the code disagree, that is a bug in one of them.
   The wire uses Unix milliseconds instead (TSP §2.2).
 - **Atomic write**: the host writes a 0600 temporary file `.<name>.tmp-<uuid>` in the same directory, calls
   `fsync`, then renames it over the target. A reader sees the old file or the new one, never a partial one.
-- Secrets never live here: identity keys, the hook token, the APNs `.p8` key and per-device push keys are in the
+- Secrets never live here: identity keys (the host's raw P-256 key is a Keychain generic password, service
+  `fr.lauriat.tether.identity`, account `host`; its certificate is minted in memory at each start, story 1.8), the hook token, the APNs `.p8` key and per-device push keys are in the
   Keychain only (AD-13, INV-8).
 
 ## 2. Layout
@@ -55,7 +56,7 @@ The local TSP socket (`docs/protocol/tsp-v1.md` §1), served by `TSPServer` over
 
 ## 3. `host.json`
 
-A JSON object. Story 1.4 reads only the session keys below; a missing file, a missing key or an unreadable file
+A JSON object. Story 1.4 reads the session keys below and story 1.8 `tsp_port`; a missing file, a missing key or an unreadable file
 gives the default. Other stories add keys (ports, power assertion and so on) to the same object.
 
 | Key | Type | Default | Rule |
@@ -63,6 +64,7 @@ gives the default. Other stories add keys (ports, power assertion and so on) to 
 | `ring_bytes` | int | 8 388 608 (8 MiB) | In-memory output ring per session; clamped to 1 MiB…64 MiB (AD-7) |
 | `journal_cap_bytes` | int | 67 108 864 (64 MiB) | Maximum size of each `scrollback.log` (§6) |
 | `retention_days` | int | 7 | Exited sessions older than this are pruned at host start (§7) |
+| `tsp_port` | int | 7341 | TCP port of the remote mutual-TLS TSP listener (AD-5, story 1.8) |
 
 Writing `host.json` (atomically, 0600) belongs to story 1.6 (`host.settings_set`).
 

@@ -3,7 +3,37 @@ import os
 import TetherCore
 import TetherTransport
 
-/// One TSP peer on the local Unix socket: the implicit device `local` (AD-3).
+/// Who a connection speaks for, and the rules that follow from it.
+enum ConnectionKind: Sendable, Equatable {
+    /// The local Unix socket: the implicit device `local` (AD-3); `host.*` allowed; no liveness watchdog.
+    case local
+    /// A mutual-TLS TCP peer (AD-5, AD-9) whose verified SPKI gives `deviceID`. `Hello.device_id` must match it,
+    /// `host.*` is refused with `host.local_only`, and a silent peer is closed after the liveness timeout.
+    case remote(deviceID: String, liveness: Liveness)
+
+    var deviceID: String {
+        switch self {
+        case .local: "local"
+        case .remote(let deviceID, _): deviceID
+        }
+    }
+}
+
+/// Liveness of a remote connection (AD-5): the host pings every `pingInterval` and closes a connection that has
+/// received no frame for `timeout`.
+public struct Liveness: Sendable, Equatable {
+    public var timeout: Duration
+    public var pingInterval: Duration
+
+    public static let `default` = Liveness(timeout: .seconds(25), pingInterval: .seconds(10))
+
+    public init(timeout: Duration, pingInterval: Duration) {
+        self.timeout = timeout
+        self.pingInterval = pingInterval
+    }
+}
+
+/// One TSP peer: the local Unix socket (the implicit device `local`, AD-3) or a mutual-TLS device (AD-5).
 ///
 /// - Reader: decodes frames with `FrameDecoder`; any decoder error is terminal (`Error{fatal}`, then close).
 /// - Writer: drains a `LaneQueue` one frame per socket write, control before input before bulk (AD-6).
@@ -17,10 +47,13 @@ actor ConnectionActor {
     static let fatalCloseGrace: Duration = .seconds(2)
 
     nonisolated let id: UInt64
-    /// The device this connection speaks for: the Unix socket is the local device.
-    nonisolated let deviceID = "local"
+    nonisolated let kind: ConnectionKind
+    /// The device this connection speaks for: `local` on the Unix socket, the SPKI-derived id over TLS.
+    nonisolated var deviceID: String { kind.deviceID }
 
-    private let socket: UnixSocketConnection
+    private let socket: any TSPByteStream
+    /// `Welcome.host_id`.
+    private let hostID: String
     private let registry: SessionRegistry
     private let configuration: TSPServerConfiguration
     private let metrics: ResumeMetrics
@@ -43,6 +76,9 @@ actor ConnectionActor {
     private var pendingResumes: [UInt64: ResumeMetrics.Interval] = [:]
     private var nextResumeToken: UInt64 = 0
     private var tasks: [Task<Void, Never>] = []
+    /// When the last frame arrived (remote liveness).
+    private var lastFrameAt = ContinuousClock.now
+    private var nextPingID: UInt64 = 0
 
     // Test counters.
     /// Bulk frames whose write started (`Output`, `Replay`, `Snapshot*`).
@@ -68,11 +104,14 @@ actor ConnectionActor {
         var task: Task<Void, Never>
     }
 
-    init(id: UInt64, socket: UnixSocketConnection, registry: SessionRegistry, configuration: TSPServerConfiguration,
+    init(id: UInt64, socket: any TSPByteStream, kind: ConnectionKind = .local, hostID: String? = nil,
+         registry: SessionRegistry, configuration: TSPServerConfiguration,
          metrics: ResumeMetrics, onClose: @escaping @Sendable (UInt64) async -> Void,
          onSessionsChanged: @escaping @Sendable () async -> Void) {
         self.id = id
         self.socket = socket
+        self.kind = kind
+        self.hostID = hostID ?? configuration.hostID
         self.registry = registry
         self.configuration = configuration
         self.metrics = metrics
@@ -83,6 +122,11 @@ actor ConnectionActor {
     func start() {
         tasks.append(Task { await self.readerLoop() })
         tasks.append(Task { await self.writerLoop() })
+        if case .remote(_, let liveness) = kind {
+            lastFrameAt = .now
+            tasks.append(Task { await self.watchdogLoop(liveness.timeout) })
+            tasks.append(Task { await self.pingLoop(liveness.pingInterval) })
+        }
     }
 
     /// Queues a control frame (`SessionUpdate`, `SessionList`) once `Hello` is done.
@@ -117,6 +161,7 @@ actor ConnectionActor {
                     return
                 }
                 guard let message else { break }
+                lastFrameAt = .now
                 await handle(message)
             }
         }
@@ -170,7 +215,11 @@ actor ConnectionActor {
             }
             await session.resize(cols: resize.cols, rows: resize.rows)
         default:
-            if message.type.isHostOnly {
+            if message.type.isHostOnly, case .remote = kind {
+                // TSP §5: local-only control; answered, ignored, and the connection stays open.
+                enqueue(.error(ProtocolError(.hostOnly, message: "host.* is accepted only on the local socket",
+                                             ref: Self.requestID(of: message)?.string)))
+            } else if message.type.isHostOnly {
                 // host.* handlers arrive with story 1.6: accepted on this socket and ignored.
                 logger.debug("ignored \(message.type.name, privacy: .public) (no handler yet)")
             } else {
@@ -187,12 +236,21 @@ actor ConnectionActor {
             fail(error, "no common protocol version (host supports \(VersionNegotiation.hostSupported))")
             return
         }
-        if hello.deviceID != deviceID {
-            logger.debug("Hello device_id ignored: the Unix socket is the local device")
+        switch kind {
+        case .local:
+            if hello.deviceID != deviceID {
+                logger.debug("Hello device_id ignored: the Unix socket is the local device")
+            }
+        case .remote:
+            // TSP §6: `device_id` must match the TLS SPKI the handshake verified.
+            guard hello.deviceID == deviceID else {
+                fail(.unauthorized, "Hello device_id does not match the TLS identity")
+                return
+            }
         }
         helloDone = true
         let sessions = await registry.list()
-        enqueue(.welcome(Welcome(proto: proto, hostID: configuration.hostID, hostVersion: configuration.hostVersion,
+        enqueue(.welcome(Welcome(proto: proto, hostID: hostID, hostVersion: configuration.hostVersion,
                                  sessions: sessions, evSeq: 0)))
         for cursor in hello.resume {
             await startAttachment(cursor.sessionID, from: cursor.outAck, inNext: cursor.inNext, trigger: .hello)
@@ -497,6 +555,47 @@ actor ConnectionActor {
         guard info.bulkBytes > 0 else { return }
         bulkBacklogBytes -= info.bulkBytes
         releaseAllBacklogWaiters()
+    }
+
+    /// The `request_id` of a `host.*` message.
+    private static func requestID(of message: TSPMessage) -> WireID? {
+        switch message {
+        case .hostKeyImport(let request): request.requestID
+        case .hostPairingIssue(let request), .hostDeviceList(let request), .hostSettingsGet(let request),
+             .hostOK(let request): request.requestID
+        case .hostPairingIssued(let issued): issued.requestID
+        case .hostDevices(let devices): devices.requestID
+        case .hostDeviceRevoke(let revoke): revoke.requestID
+        case .hostSettingsSet(let settings), .hostSettings(let settings): settings.requestID
+        default: nil
+        }
+    }
+
+    // MARK: - Liveness (remote)
+
+    /// Closes the connection once no frame has arrived for `timeout` (AD-5 dead peer).
+    private func watchdogLoop(_ timeout: Duration) async {
+        while !closed, !Task.isCancelled {
+            let deadline = lastFrameAt + timeout
+            if ContinuousClock.now >= deadline {
+                logger.notice("closing connection: no frame for \(timeout, privacy: .public)")
+                closeNow()
+                return
+            }
+            try? await Task.sleep(until: deadline, clock: .continuous)
+        }
+    }
+
+    /// Pings the peer every `interval` once `Hello` is done, so a live client always has a frame to answer.
+    private func pingLoop(_ interval: Duration) async {
+        while !closed, !Task.isCancelled {
+            try? await Task.sleep(for: interval)
+            guard !closed, !Task.isCancelled else { return }
+            if helloDone {
+                nextPingID += 1
+                enqueue(.ping(Ping(id: nextPingID, sentAt: Int64(Date().timeIntervalSince1970 * 1000))))
+            }
+        }
     }
 
     // MARK: - Closing

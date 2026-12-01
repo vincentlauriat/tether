@@ -1,4 +1,5 @@
 import Foundation
+import TetherCore
 
 /// The session-related keys of `host.json` (AD-13, `docs/contracts/host-storage.md`).
 ///
@@ -17,13 +18,17 @@ public struct HostSettings: Sendable, Equatable, Codable {
     public var journalCapBytes: Int
     /// Days an exited session's folder is kept.
     public var retentionDays: Int
+    /// TCP port of the remote TSP listener (AD-5).
+    public var tspPort: UInt16
 
     public init(ringBytes: Int = HostSettings.defaultRingBytes,
                 journalCapBytes: Int = HostSettings.defaultJournalCapBytes,
-                retentionDays: Int = HostSettings.defaultRetentionDays) {
+                retentionDays: Int = HostSettings.defaultRetentionDays,
+                tspPort: UInt16 = TetherConstants.tspPort) {
         self.ringBytes = ringBytes
         self.journalCapBytes = journalCapBytes
         self.retentionDays = retentionDays
+        self.tspPort = tspPort
     }
 
     /// `ringBytes` clamped to 1…64 MiB (AD-7).
@@ -45,6 +50,7 @@ public struct HostSettings: Sendable, Equatable, Codable {
         case ringBytes = "ring_bytes"
         case journalCapBytes = "journal_cap_bytes"
         case retentionDays = "retention_days"
+        case tspPort = "tsp_port"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -52,5 +58,6 @@ public struct HostSettings: Sendable, Equatable, Codable {
         ringBytes = try container.decodeIfPresent(Int.self, forKey: .ringBytes) ?? Self.defaultRingBytes
         journalCapBytes = try container.decodeIfPresent(Int.self, forKey: .journalCapBytes) ?? Self.defaultJournalCapBytes
         retentionDays = try container.decodeIfPresent(Int.self, forKey: .retentionDays) ?? Self.defaultRetentionDays
+        tspPort = try container.decodeIfPresent(UInt16.self, forKey: .tspPort) ?? TetherConstants.tspPort
     }
 }

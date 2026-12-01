@@ -80,3 +80,4 @@ The owner's daily entry point on the Mac (UJ-1 step 1). Person's step: approve "
 
 - Verify commands: `xcodebuild -scheme TetherMac -destination 'platform=macOS' build test`, then the manual checks above on the owner's Mac (`launchctl print`, `pmset -g assertions`, Activity Monitor).
 - Assumption: Agent "working" before E03 exists is approximated by recent PTY output; E03 replaces it with host-derived agent state (AD-12).
+- Story 8 built the remote listener as library code: at boot tetherd calls TSPServer.startRemote(RemoteListenerConfiguration(identity: TLSIdentity.loadOrCreate(store: KeychainKeyStore(), account: KeychainKeyStore.hostAccount), pairedDevices: PinnedPeers, port: HostSettings.tspPort)), sets TSPServerConfiguration.hostID to the identity id, decides login vs data-protection keychain for the signed tetherd, and runs story 8's dns-sd -B and lsof checks (AC6, AC8).
