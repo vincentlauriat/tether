@@ -1,0 +1,23 @@
+# Personal tracking docs
+COMMANDS.md
+MEMORY.md
+CHANGES.md
+TODOS.md
+PLAN.md
+
+# Release artifacts
+release/
+*.dmg
+*.zip
+
+# Xcode / Swift
+build/
+DerivedData/
+.build/
+*.xcuserstate
+xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+
+# Tooling state
+.omc/
+.DS_Store

@@ -1,0 +1,12 @@
+[core]
+project_name = "Tether"
+output_folder = "{project-root}/_bmad-output"
+
+[modules.core-tools]
+design_system = ""
+
+[modules.founder]
+record_folder = "{project-root}/company"
+
+[modules.method]
+repo_topology = "monorepo"
