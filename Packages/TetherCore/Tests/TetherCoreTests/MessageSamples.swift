@@ -16,7 +16,8 @@ enum MessageSamples {
     static let fullSession = SessionInfo(
         sessionID: sid, state: .running, cols: 120, rows: 40, outSeq: 1_234_567, createdAt: 1_764_547_200_000,
         name: "claude — Tether", cwd: "/Users/owner/DevApps/Tether", agentKind: .claudeCode,
-        agentState: .waitingForApproval, sizeOwner: deviceID, exitReason: .hostRestarted, exitCode: -1)
+        agentState: .waitingForApproval, sizeOwner: deviceID, exitReason: .hostRestarted, exitCode: -1,
+        hookSilent: true)
     static let minimalSession = SessionInfo(sessionID: sid, state: .exited, cols: 80, rows: 24, outSeq: 0,
                                             createdAt: 0)
 
@@ -46,7 +47,8 @@ enum MessageSamples {
         case .sessionUpdate:
             .sessionUpdate(SessionUpdate(sessionID: sid, state: .exited, name: "renamed", cwd: "/tmp",
                                          agentKind: .codex, agentState: .done, cols: 100, rows: 30,
-                                         sizeOwner: deviceID, exitReason: .killed, exitCode: 137, removed: true))
+                                         sizeOwner: deviceID, exitReason: .killed, exitCode: 137, removed: true,
+                                         hookSilent: false))
         case .sessionCreate:
             .sessionCreate(SessionCreate(requestID: rid, argv: ["claude", "--resume", "a b"], cols: 120, rows: 40,
                                          cwd: "/Users/owner", agentKind: .claudeCode, name: "agent"))

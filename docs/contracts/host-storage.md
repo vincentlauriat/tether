@@ -30,7 +30,8 @@ When this document and the code disagree, that is a bug in one of them.
 ├── host.json                                  0600  settings (non-secret)          read: 1.4, written: 1.6
 ├── devices.json                               0600  paired devices, push tokens     owner: 1.9 (pairing), E03 (push)
 ├── tetherd.sock                               0600  local TSP socket (AD-3)         owner: 1.5
-├── events.jsonl                               0600  host event log                  owner: E03
+├── events.jsonl                               0600  host event log                  owner: E03 story 1
+├── events.1.jsonl                             0600  previous event log (rotation)   owner: E03 story 1
 ├── metrics.jsonl                              0600  local OKR metrics               owner: 1.10 (soak), E03
 └── sessions/                                  0700
     └── <session_id>/                          0700  one folder per session (UUIDv7, lowercase)
@@ -65,6 +66,9 @@ gives the default. Other stories add keys (ports, power assertion and so on) to 
 | `journal_cap_bytes` | int | 67 108 864 (64 MiB) | Maximum size of each `scrollback.log` (§6) |
 | `retention_days` | int | 7 | Exited sessions older than this are pruned at host start (§7) |
 | `tsp_port` | int | 7341 | TCP port of the remote mutual-TLS TSP listener (AD-5, story 1.8) |
+| `hook_port` | int | 7342 | Loopback port of the Claude Code hook listener (AD-10, `docs/contracts/hook-api-v1.md`) |
+| `hook_silent_seconds` | number | 60 | Seconds without a hook event before a `working` session is marked hook-silent (UXQ-5); a value that is not positive gives 60 |
+| `prevent_idle_sleep` | bool | true | Hold the idle-sleep assertion while an agent works or waits (AD-17) |
 
 Writing `host.json` (atomically, 0600) belongs to story 1.6 (`host.settings_set`).
 
@@ -72,8 +76,10 @@ Writing `host.json` (atomically, 0600) belongs to story 1.6 (`host.settings_set`
 
 - `devices.json`: paired devices and, from E03, their push tokens (`token`, `environment`, `bundle_id`). Written
   atomically. Fields below belong to story 1.9 (pairing, `docs/protocol/pairing-v1.md`); E03 adds push keys.
-- `events.jsonl`: the host event log, one JSON object per line, behind the `ev_seq` ring (AD-7), rotated at 16 MiB.
-  Fields belong to E03 (`docs/contracts/agent-events-v1.md`).
+- `events.jsonl`: the host event log, one TSP `Event` JSON object per line (`ev_seq` included), behind the `ev_seq`
+  ring (AD-7). Created 0600 with `O_APPEND`; one `write` per line. Before a line would take it past 16 MiB it is
+  renamed `events.1.jsonl` (replacing the previous one) and a new file starts. At start the host continues `ev_seq`
+  after the last line. Fields and rules: `docs/contracts/agent-events-v1.md` §1, §5.
 - `metrics.jsonl`: local metrics, one JSON object per line (`os_signpost` interval results for the OKRs). Nothing is
   uploaded (INV-2). Created 0600 with `O_APPEND`; one `write` per line. Every line has a `metric` key; the other keys
   depend on it. Further metrics belong to story 1.10 (soak) and E03.

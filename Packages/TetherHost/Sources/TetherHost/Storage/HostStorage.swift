@@ -22,6 +22,8 @@ public struct HostStorage: Sendable {
     public var devicesURL: URL { root.appending(path: "devices.json") }
     public var eventsURL: URL { root.appending(path: "events.jsonl") }
     public var metricsURL: URL { root.appending(path: "metrics.jsonl") }
+    /// The previous event log, kept after one rotation.
+    public var rotatedEventsURL: URL { root.appending(path: "events.1.jsonl") }
     public var sessionsURL: URL { root.appending(path: "sessions", directoryHint: .isDirectory) }
 
     public func sessionDirectory(_ id: WireID) -> URL {

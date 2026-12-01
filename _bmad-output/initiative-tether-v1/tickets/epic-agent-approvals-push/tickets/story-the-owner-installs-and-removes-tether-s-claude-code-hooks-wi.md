@@ -77,3 +77,4 @@ Connects real Claude Code sessions to story 1's listener under AD-18. A person c
 - Every `xcodebuild` check waits on SwiftTerm's build-tool plugin being trusted once in Xcode (story 1.1 is blocked on it).
 - Handoff: epic-multi-agent-cockpit story 1 waits on this story's edits of the TetherMac Settings window.
 - Risk high: a bad write breaks the owner's whole Claude Code setup. Extra check: compare the post-uninstall file with the backup using `jq -S` and expect no difference.
+- E03 story 1 (2026-12-01, hook-api-v1.md §1): the Claude Code docs say SessionStart supports only command and mcp_tool hooks, not http; install SessionStart as a command hook that POSTs its stdin to /v1/claude/event with the same Authorization and X-Tether-Session headers (or omit it). Never set onFailure (it denies on PermissionRequest).

@@ -1,0 +1,90 @@
+# Hook API v1 — the loopback listener Claude Code posts to
+
+Status: canonical (spine contract index, "Hook API", owner E03 story 1).
+Governing decisions: arch spine AD-10, AD-13, AD-19; spine open question Q-3 (settled below).
+Implemented by `Packages/TetherHost/Sources/TetherHost/Agent/` (`HookListener`, `HookToken`, `ClaudeAdapter`,
+`AgentBridge`). Event kinds and the agent state table are in `docs/contracts/agent-events-v1.md`.
+
+When this document and the code disagree, that is a bug in one of them.
+
+## 1. Q-3: what Claude Code does with our answers
+
+Source: Claude Code hooks reference, https://code.claude.com/docs/en/hooks (read 2026-12-01, from the page's
+Markdown at https://code.claude.com/docs/en/hooks.md). Quotes are verbatim.
+
+| Question | The docs say | What it means for Tether |
+|---|---|---|
+| 2xx with an empty body | "**2xx with an empty body**: success, equivalent to exit code 0 with no output" (§ HTTP response handling); and "Exit code 0 with no output means the hook has no decision to report, so the tool call continues through the normal permission flow. The hook can deny the call, but staying silent doesn't approve it." (§ How a hook resolves) | "No decision": on `PermissionRequest` the local prompt shows. **Agrees with AD-10.** |
+| Timeout | "Claude Code cancels a `command`, `http`, or `mcp_tool` hook that reaches its `timeout`, discarding the hook's output, so on most events a timed-out hook renders no decision." (§ Timeouts) | A request the host never answers in time is "no decision" as well; the default http timeout is 600 s ("Defaults: 600 for `command`, `http`, and `mcp_tool`", § Common fields). Story 3 still answers at `timeout − 30 s` (AD-10). |
+| Non-2xx status | "**Non-2xx status**: non-blocking error" and "After a non-blocking error, the action goes ahead unless the hook is one whose failure blocks the action." (§ HTTP response handling) | A 401 (wrong token) is a non-blocking error: the local prompt shows. |
+| Connection failure | "**Connection failure**: non-blocking error" (§ HTTP response handling) | `tetherd` down means the local prompt (fail-safe). |
+| Other 2xx bodies | "**2xx with any other body, such as plain text**: non-blocking error, handled the same as a non-2xx status." | Every non-401 answer has a truly empty body (`Content-Length: 0`). |
+| `onFailure: "block"` | "With `"block"` set, a failure does what exit code 2 does on that event, except on `PermissionRequest`, where it denies the request." (§ Block the action when a hook fails) | Tether's hooks never set `onFailure` (AD-10): a dead daemon must never deny. |
+| Header variables | "References to unlisted variables are replaced with empty strings. Required for any env var interpolation to work" (§ HTTP hook fields, `allowedEnvVars`) | An empty `X-Tether-Session` (a Claude session Tether did not launch) is treated as missing. |
+| `-p` runs | "In a `-p` run outside `dontAsk` mode with neither a `--permission-prompt-tool` nor a `canUseTool` callback, nobody can answer a prompt. A call that would prompt you is denied there unless something approves it" (§ PermissionRequest) | Caveat, not a conflict: in a non-interactive run, "no decision" ends as a deny, exactly as without Tether. |
+
+**Verdict:** the docs agree with AD-10 — empty 2xx is "no decision" and the local prompt shows; a timeout, a non-2xx
+answer and a connection failure all let the normal flow go ahead. No `Source conflict`. Story 3 adds the live check
+on a real Claude Code session (with the daemon stopped, the local prompt still shows).
+
+**One discrepancy with the spine (not the Q-3 stop condition):** "SessionStart runs on every session, so keep these
+hooks fast. Only `type: "command"` and `type: "mcp_tool"` hooks are supported." (§ SessionStart). AD-10 lists
+`SessionStart` among the http event hooks. The listener still accepts a `SessionStart` payload on
+`/v1/claude/event`; the installer (E03 story 2) must forward it with a `command` hook that posts the same body, or
+leave it out. The other event hooks in AD-10 accept `http`.
+
+## 2. Endpoint
+
+- HTTP/1.1 on `127.0.0.1:<hook_port>` (`host.json`, default 7342), served with swift-nio (`NIOHTTP1`). The listener
+  binds `127.0.0.1` only; any other bind address is refused at construction (`HookListenerError.nonLoopbackBind`),
+  so the port is not reachable from another interface.
+- Content-Length and chunked bodies are both read; `Expect: 100-continue` gets an interim `100 Continue`;
+  keep-alive connections are served request after request.
+- Bodies over 8 MiB are drained and dropped (answered 200, empty).
+- Unparseable HTTP framing closes the connection without an answer (a connection failure for Claude Code, hence a
+  non-blocking error). No 400 is ever sent.
+
+## 3. Authentication
+
+- Every request needs `Authorization: Bearer <hook token>` (exactly, scheme case included). Otherwise the answer is
+  **401** with an empty body and nothing is recorded.
+- The hook token is 256 random bits, created once and stored only in the Keychain: a generic password, service
+  `fr.lauriat.tether.hook`, account `hook`, accessible after first unlock, this device only (AD-13, INV-8).
+- It reaches Claude Code through the environment of each session the host launches: `TETHER_HOOK_TOKEN` (64
+  lowercase hex digits) beside `TETHER_SESSION_ID` (the session's UUIDv7). A registry without a token removes any
+  inherited `TETHER_HOOK_TOKEN`.
+- The token is compared in constant time and is never logged (its `description` is redacted).
+
+## 4. Routes
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /v1/claude/event` | The Claude Code hook input JSON (any event) | 200, empty, after the event is folded |
+| `POST /v1/claude/permission` | The `PermissionRequest` hook input JSON | 200, empty, at once: **no decision** in this story; story 3 may park it and answer `hookSpecificOutput.decision` |
+
+Headers read: `Authorization`, `X-Tether-Session` (the Tether session id). Every other outcome — bad JSON, a body
+that is not an object, no `hook_event_name`, an unknown route, a method other than `POST`, an unknown, empty or
+exited session — is **200 with an empty body**. Nothing answers 4xx/5xx besides the 401.
+
+A request for a live hosted session is folded into that session's agent state and logged as an `Event`
+(`agent-events-v1.md`). Any other authenticated request is recorded as "observed, not hosted" and changes nothing
+hosted.
+
+## 5. Hook configuration (installed by E03 story 2)
+
+Per AD-10, with no `onFailure`:
+
+```json
+{"type":"http","url":"http://127.0.0.1:7342/v1/claude/permission","timeout":600,
+ "headers":{"Authorization":"Bearer $TETHER_HOOK_TOKEN","X-Tether-Session":"$TETHER_SESSION_ID"},
+ "allowedEnvVars":["TETHER_HOOK_TOKEN","TETHER_SESSION_ID"]}
+```
+
+Event hooks (`UserPromptSubmit`, `PostToolUse`, `Notification`, `Stop`, `SubagentStop`, `SessionEnd`) use the same
+shape with `/v1/claude/event`; `SessionStart` needs a `command` hook (§1). `SessionEnd` hooks share a 1.5 s budget,
+which the immediate answer fits.
+
+## 6. Secrecy
+
+`tool_input`, `tool_response`, `prompt`, `last_assistant_message`, notification text, transcript paths and the token
+never appear in logs above `.debug`, in `events.jsonl` or in `Event` frames. Only the adapter reads the body.

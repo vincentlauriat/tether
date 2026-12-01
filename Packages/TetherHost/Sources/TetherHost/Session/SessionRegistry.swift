@@ -21,6 +21,11 @@ public actor SessionRegistry {
 
     private nonisolated let updatesContinuation: AsyncStream<SessionUpdate>.Continuation
 
+    /// Exported into every launched session as `TETHER_HOOK_TOKEN` (AD-10).
+    public nonisolated let hookToken: HookToken?
+    /// Fed every delta, so idle sleep follows agent states (AD-17).
+    public nonisolated let idleSleep: IdleSleepPolicy?
+
     private let flushInterval: Duration
     private let clock: @Sendable () -> Date
     private let logger = Logger(subsystem: TetherConstants.logSubsystem, category: "session")
@@ -36,9 +41,12 @@ public actor SessionRegistry {
     ///   - flushInterval: journal timer flush interval (AD-13: 1 s).
     ///   - clock: wall clock for `created_at`, `ended_at` and pruning.
     ///   - killGrace: `SessionKill` grace before `SIGKILL` (5 s).
+    ///   - hookToken: the hook bearer token exported to sessions; `nil` exports none.
+    ///   - idleSleep: the power policy fed with every delta; `nil` for none.
     public init(storage: HostStorage, settings: HostSettings? = nil, flushInterval: Duration = .seconds(1),
                 clock: @escaping @Sendable () -> Date = { Date() },
-                killGrace: Duration = SessionRegistry.defaultKillGrace) throws(HostSessionError) {
+                killGrace: Duration = SessionRegistry.defaultKillGrace, hookToken: HookToken? = nil,
+                idleSleep: IdleSleepPolicy? = nil) throws(HostSessionError) {
         try storage.prepare()
         let settings = settings ?? storage.readSettings()
         self.storage = storage
@@ -46,6 +54,8 @@ public actor SessionRegistry {
         self.flushInterval = flushInterval
         self.clock = clock
         self.killGrace = killGrace
+        self.hookToken = hookToken
+        self.idleSleep = idleSleep
         // Deltas are rare (state, title, size); the newest 4096 are kept if nobody consumes them.
         (updates, updatesContinuation) = AsyncStream.makeStream(of: SessionUpdate.self,
                                                                 bufferingPolicy: .bufferingNewest(4096))
@@ -93,8 +103,8 @@ public actor SessionRegistry {
     /// - Parameters:
     ///   - argv: the command, run as is (`argv[0]` is a path or a name found in `PATH`).
     ///   - cwd: working directory; the user's home when `nil`.
-    ///   - environment: extra variables; the child also gets the host's environment, `TERM=xterm-256color` and
-    ///     `TETHER_SESSION_ID`.
+    ///   - environment: extra variables; the child also gets the host's environment, `TERM=xterm-256color`,
+    ///     `TETHER_SESSION_ID` and, when the registry has a hook token, `TETHER_HOOK_TOKEN`.
     ///   - name: the listed name until the program sets a title (not persisted).
     public func create(argv: [String], cwd: String? = nil, cols: UInt16 = UInt16(SwiftTermScreenModel.defaultColumns),
                        rows: UInt16 = UInt16(SwiftTermScreenModel.defaultRows),
@@ -115,6 +125,11 @@ public actor SessionRegistry {
         env.merge(environment) { _, new in new }
         env["TERM"] = "xterm-256color"
         env["TETHER_SESSION_ID"] = id.string
+        if let hookToken {
+            env[HookToken.environmentKey] = hookToken.value
+        } else {
+            env[HookToken.environmentKey] = nil
+        }
         let envp = env.map { "\($0.key)=\($0.value)" }.sorted()
 
         guard PTYProcess.resolveExecutable(command, environment: envp, cwd: workingDirectory) != nil else {
@@ -134,9 +149,13 @@ public actor SessionRegistry {
         let session: SessionActor
         do {
             let updates = updatesContinuation
+            let idleSleep = idleSleep
             session = try SessionActor(meta: meta, pty: pty, storage: storage, settings: settings,
                                        flushInterval: flushInterval, clock: clock, name: name,
-                                       onChange: { updates.yield($0) })
+                                       onChange: { update in
+                                           idleSleep?.observe(update)
+                                           updates.yield(update)
+                                       })
         } catch {
             pty.hangUp()
             pty.signal(SIGKILL)

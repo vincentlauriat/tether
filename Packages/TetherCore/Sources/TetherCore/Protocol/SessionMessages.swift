@@ -21,11 +21,14 @@ public struct SessionInfo: Sendable, Equatable, Codable {
     public var sizeOwner: String?
     public var exitReason: ExitReason?
     public var exitCode: Int32?
+    /// True while the agent is `working`, its PTY is alive and no hook event arrived for the host's threshold
+    /// (E03 story 1); omitted otherwise.
+    public var hookSilent: Bool?
 
     public init(sessionID: WireID, state: SessionStateName, cols: UInt16, rows: UInt16, outSeq: UInt64,
                 createdAt: Int64, name: String? = nil, cwd: String? = nil, agentKind: AgentKind? = nil,
                 agentState: AgentStateName? = nil, sizeOwner: String? = nil, exitReason: ExitReason? = nil,
-                exitCode: Int32? = nil) {
+                exitCode: Int32? = nil, hookSilent: Bool? = nil) {
         self.sessionID = sessionID
         self.state = state
         self.cols = cols
@@ -39,6 +42,7 @@ public struct SessionInfo: Sendable, Equatable, Codable {
         self.sizeOwner = sizeOwner
         self.exitReason = exitReason
         self.exitCode = exitCode
+        self.hookSilent = hookSilent
     }
 
     enum CodingKeys: String, CodingKey {
@@ -52,6 +56,7 @@ public struct SessionInfo: Sendable, Equatable, Codable {
         case sizeOwner = "size_owner"
         case exitReason = "exit_reason"
         case exitCode = "exit_code"
+        case hookSilent = "hook_silent"
     }
 }
 
@@ -83,11 +88,13 @@ public struct SessionUpdate: Sendable, Equatable, Codable {
     public var exitCode: Int32?
     /// True when the session left the host's list (pruned).
     public var removed: Bool?
+    /// The hook-silent mark changed (see `SessionInfo.hookSilent`).
+    public var hookSilent: Bool?
 
     public init(sessionID: WireID, state: SessionStateName? = nil, name: String? = nil, cwd: String? = nil,
                 agentKind: AgentKind? = nil, agentState: AgentStateName? = nil, cols: UInt16? = nil,
                 rows: UInt16? = nil, sizeOwner: String? = nil, exitReason: ExitReason? = nil,
-                exitCode: Int32? = nil, removed: Bool? = nil) {
+                exitCode: Int32? = nil, removed: Bool? = nil, hookSilent: Bool? = nil) {
         self.sessionID = sessionID
         self.state = state
         self.name = name
@@ -100,6 +107,7 @@ public struct SessionUpdate: Sendable, Equatable, Codable {
         self.exitReason = exitReason
         self.exitCode = exitCode
         self.removed = removed
+        self.hookSilent = hookSilent
     }
 
     enum CodingKeys: String, CodingKey {
@@ -112,6 +120,7 @@ public struct SessionUpdate: Sendable, Equatable, Codable {
         case exitReason = "exit_reason"
         case exitCode = "exit_code"
         case removed
+        case hookSilent = "hook_silent"
     }
 }
 

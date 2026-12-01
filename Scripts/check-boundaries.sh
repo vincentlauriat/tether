@@ -106,7 +106,8 @@ for rel, path in swift_files():
 EXPECTED_TARGET_DEPS = {
     ("TetherCore", "TetherCore"): set(),
     ("TetherCore", "TetherTransport"): {"TetherCore", "swift-certificates:X509"},
-    ("TetherHost", "TetherHost"): {"TetherCore:TetherTransport", "SwiftTerm:SwiftTerm", "swift-nio:NIOHTTP1"},
+    ("TetherHost", "TetherHost"): {"TetherCore:TetherTransport", "SwiftTerm:SwiftTerm", "swift-nio:NIOCore",
+                                  "swift-nio:NIOPosix", "swift-nio:NIOHTTP1"},
     ("TetherClient", "TetherClient"): {"TetherCore:TetherTransport"},
     ("TetherUI", "TetherUI"): {"TetherClient:TetherClient", "TetherCore:TetherCore", "SwiftTerm:SwiftTerm"},
 }

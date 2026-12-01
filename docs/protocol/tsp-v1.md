@@ -176,6 +176,9 @@ Notation: **R** required, **O** optional (omitted when absent). `uuid` = lowerca
 | size_owner | devid | O | Current size owner (AD-8) |
 | exit_reason | string | O | `process_exited`, `killed`, `host_restarted` (open) |
 | exit_code | i32 | O | |
+| hook_silent | bool | O | `true` while the agent is `working`, its PTY is alive and no hook event arrived for the host's threshold (`docs/contracts/agent-events-v1.md` §4); omitted otherwise |
+
+An absent `agent_state` means no agent event has been seen for the session (`unknown`).
 
 **ResumeCursor:** `session_id` uuid R; `out_ack` u64 R; `in_next` u64 R (same rule as `Attach.in_next`, §8).
 
@@ -212,6 +215,7 @@ Notation: **R** required, **O** optional (omitted when absent). `uuid` = lowerca
 | SessionList | sessions | [SessionInfo] | R | |
 | SessionUpdate | session_id | uuid | R | |
 | | state, name, cwd, agent_kind, agent_state, cols, rows, size_owner, exit_reason, exit_code | as SessionInfo | O | Only changed fields are present |
+| | hook_silent | bool | O | The hook-silent mark changed: `true` set, `false` cleared |
 | | removed | bool | O | The session left the list (pruned) |
 | SessionCreate | request_id | uuid | R | |
 | | argv | [string] | R | Run through the login shell |
@@ -376,6 +380,10 @@ Receivers accept unknown codes and use `fatal` to decide whether to expect a clo
 
 - Events carry a host-wide `ev_seq`. `Hello.ev_ack` is exclusive. The host replays from its ring of the
   last 10 000 events; a client older than the ring gets a fresh `SessionList` instead.
+- `Welcome.ev_seq` is the next number the host will assign. With `ev_ack`, the replayed `Event`s (from `ev_ack` up
+  to `Welcome.ev_seq`) or the fresh `SessionList` follow `Welcome` directly; live frames come after them. A
+  connection never carries the same `ev_seq` twice and has no gap between replay and live events
+  (`docs/contracts/agent-events-v1.md` §5).
 
 ## 9. Connection sequence
 

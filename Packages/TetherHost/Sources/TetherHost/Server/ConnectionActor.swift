@@ -42,8 +42,15 @@ struct ConnectionHooks: Sendable {
     var hostRequest: @Sendable (TSPMessage) async -> TSPMessage?
     /// Checks a `PairComplete` from a pairing-mode connection.
     var pairComplete: @Sendable (PairComplete, Data) async -> Result<PairAccepted, PairingError>
+    /// The event head and the replay for a `Hello.ev_ack` (`docs/contracts/agent-events-v1.md` §5).
+    var eventReplay: @Sendable (UInt64?) async -> AgentEventLog.Replay = ConnectionHooks.noEvents
 
     static let none = ConnectionHooks(hostRequest: { _ in nil }, pairComplete: { _, _ in .failure(.noLiveCode) })
+
+    /// No event log: the head is 0, and only `ev_ack` 0 (or none) is inside the empty ring.
+    static let noEvents: @Sendable (UInt64?) async -> AgentEventLog.Replay = { ack in
+        AgentEventLog.Replay(next: 0, events: (ack ?? 0) == 0 ? [] : nil)
+    }
 }
 
 /// Liveness of a remote connection (AD-5): the host pings every `pingInterval` and closes a connection that has
@@ -94,6 +101,10 @@ actor ConnectionActor {
     private var frameInfo: [[FrameInfo]] = Lane.allCases.map { _ in [] }
     private var writerWaiter: CheckedContinuation<Void, Never>?
     private var helloDone = false
+    /// Broadcasts that arrived while `Hello` was being answered; delivered right after `Welcome` and the replay.
+    private var helloPending: [TSPMessage]?
+    /// The next `ev_seq` this connection may send; earlier events were replayed or predate `Welcome`.
+    private var evNext: UInt64?
     /// A pairing connection has had its one `PairComplete`.
     private var answeredPairing = false
     private var closing = false
@@ -164,9 +175,23 @@ actor ConnectionActor {
         }
     }
 
-    /// Queues a control frame (`SessionUpdate`, `SessionList`) once `Hello` is done.
+    /// Queues a control frame (`SessionUpdate`, `SessionList`, `Event`) once `Hello` is answered; frames sent while it
+    /// is being answered follow `Welcome`.
     func send(_ message: TSPMessage) {
         guard helloDone else { return }
+        if helloPending != nil {
+            helloPending?.append(message)
+            return
+        }
+        deliver(message)
+    }
+
+    /// Enqueues a broadcast; an `Event` only when it is the next one this connection has not sent yet.
+    private func deliver(_ message: TSPMessage) {
+        if case .event(let event) = message {
+            guard let next = evNext, event.evSeq >= next else { return }
+            evNext = event.evSeq &+ 1
+        }
         enqueue(message)
     }
 
@@ -321,9 +346,25 @@ actor ConnectionActor {
             }
         }
         helloDone = true
+        helloPending = []
+        let replay = await hooks.eventReplay(hello.evAck)
         let sessions = await registry.list()
         enqueue(.welcome(Welcome(proto: proto, hostID: hostID, hostVersion: configuration.hostVersion,
-                                 sessions: sessions, evSeq: 0)))
+                                 sessions: sessions, evSeq: replay.next)))
+        if let events = replay.events {
+            for event in events {
+                enqueue(.event(event))
+            }
+        } else {
+            // TSP §8: a client older than the ring gets a fresh SessionList instead of the missed events.
+            enqueue(.sessionList(SessionList(sessions: sessions)))
+        }
+        evNext = replay.next
+        let pending = helloPending ?? []
+        helloPending = nil
+        for message in pending {
+            deliver(message)
+        }
         for cursor in hello.resume {
             await startAttachment(cursor.sessionID, from: cursor.outAck, inNext: cursor.inNext, trigger: .hello)
         }

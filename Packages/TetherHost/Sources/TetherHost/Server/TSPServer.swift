@@ -114,6 +114,8 @@ public actor TSPServer {
     private var remoteAcceptTask: Task<Void, Never>?
     private var remoteConfiguration: RemoteListenerConfiguration?
     private var remotePort: UInt16?
+    private var eventLog: AgentEventLog?
+    private var eventsTask: Task<Void, Never>?
 
     public init(registry: SessionRegistry, configuration: TSPServerConfiguration = TSPServerConfiguration()) {
         self.registry = registry
@@ -199,6 +201,24 @@ public actor TSPServer {
         }
     }
 
+    /// Serves `log`'s events: every new `Event` is broadcast, `Welcome.ev_seq` is its head and `Hello.ev_ack` is
+    /// replayed from its ring (`docs/contracts/agent-events-v1.md` §5). Called once by `AgentBridge.start`.
+    public func serveEvents(from log: AgentEventLog) {
+        guard eventLog == nil else { return }
+        eventLog = log
+        let events = log.events
+        eventsTask = Task {
+            for await event in events {
+                await self.broadcast(.event(event))
+            }
+        }
+    }
+
+    private func eventReplay(_ evAck: UInt64?) async -> AgentEventLog.Replay {
+        guard let eventLog else { return await ConnectionHooks.noEvents(evAck) }
+        return await eventLog.replay(from: evAck)
+    }
+
     private func startBroadcasting() {
         guard updatesTask == nil else { return }
         let updates = registry.updates
@@ -218,6 +238,8 @@ public actor TSPServer {
         acceptTask = nil
         updatesTask?.cancel()
         updatesTask = nil
+        eventsTask?.cancel()
+        eventsTask = nil
         let open = Array(connections.values)
         connections.removeAll()
         for connection in open {
@@ -339,6 +361,9 @@ public actor TSPServer {
                 hostRequest: { [weak self] message in await self?.hostRequest(message) },
                 pairComplete: { [weak self] request, pin in
                     await self?.pairComplete(request, devicePin: pin) ?? .failure(.noLiveCode)
+                },
+                eventReplay: { [weak self] ack in
+                    await self?.eventReplay(ack) ?? AgentEventLog.Replay(next: 0, events: nil)
                 }))
         connections[id] = connection
         await connection.start()

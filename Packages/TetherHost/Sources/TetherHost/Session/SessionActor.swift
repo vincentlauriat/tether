@@ -13,6 +13,8 @@ import TetherCore
 ///   windows with `read(from:maxBytes:)` and parks in `waitForOutput(beyond:)`, so the ring is the only buffer.
 /// - Input: one `InputCursor` per device (`acceptInput`), kept across reconnects (TSP §8).
 /// - Every state, title and size change is reported through `onChange` as a `SessionUpdate` delta.
+/// - Agent state (E03 story 1): `applyAgentEvent(_:)` folds normalized events through an `AgentStateMachine`; the PTY
+///   exit folds to `done`. While `working`, one timer marks the session hook-silent after the `host.json` threshold.
 public actor SessionActor {
     public nonisolated let id: WireID
     /// Child pid (also its process group).
@@ -54,6 +56,12 @@ public actor SessionActor {
     private var killTask: Task<Void, Never>?
     /// The title the program set, else the name given at creation.
     private var name: String?
+    /// `nil` until the first agent event: the session is listed without `agent_state` ("Shell").
+    private var agent: AgentStateMachine?
+    private var agentKind: AgentKind?
+    private var hookSilent = false
+    private var silenceTask: Task<Void, Never>?
+    private let hookSilentInterval: Duration
 
     /// Writes the session's folder files and takes ownership of a spawned child. Call `start()` next.
     init(meta: SessionMeta, pty: PTYProcess, storage: HostStorage, settings: HostSettings, flushInterval: Duration,
@@ -69,6 +77,7 @@ public actor SessionActor {
         self.flushInterval = flushInterval
         self.clock = clock
         ring = OutputRing(capacity: settings.effectiveRingBytes)
+        hookSilentInterval = settings.hookSilentInterval
         screen = SwiftTermScreenModel(columns: Int(meta.cols), rows: Int(meta.rows))
         journal = try JournalWriter(url: storage.journalURL(meta.sessionID), cap: settings.effectiveJournalCapBytes)
         try storage.writeMeta(meta)
@@ -98,6 +107,9 @@ public actor SessionActor {
         info.state = phase.wireState
         info.outSeq = ring.headSeq
         info.name = name
+        info.agentKind = agentKind
+        info.agentState = agent?.state
+        info.hookSilent = hookSilent ? true : nil
         if case .exited(let reason, let code) = phase {
             info.exitReason = reason
             info.exitCode = code
@@ -107,6 +119,42 @@ public actor SessionActor {
 
     /// Output head: exclusive end of the bytes produced so far.
     public var outSeq: UInt64 { ring.headSeq }
+
+    /// The agent state, `nil` until the first agent event.
+    public var agentState: AgentStateName? { agent?.state }
+
+    /// Whether the session is marked hook-silent.
+    public var isHookSilent: Bool { hookSilent }
+
+    /// Folds one normalized agent event (`docs/contracts/agent-events-v1.md` §3) and reports what changed through
+    /// `onChange`. Returns false, changing nothing, once the PTY has exited: the session is no longer hosted.
+    @discardableResult
+    public func applyAgentEvent(_ event: AgentEvent) -> Bool {
+        guard !finalized, processStatus == nil else { return false }
+        var update = SessionUpdate(sessionID: id)
+        var changed = false
+        if agentKind != event.agentKind {
+            agentKind = event.agentKind
+            update.agentKind = event.agentKind
+            changed = true
+        }
+        var machine = agent ?? AgentStateMachine()
+        let isFirst = agent == nil
+        let next = machine.apply(event.kind)
+        agent = machine
+        if next != nil || isFirst {
+            update.agentState = machine.state
+            changed = true
+        }
+        if hookSilent {
+            hookSilent = false
+            update.hookSilent = false
+            changed = true
+        }
+        armSilenceTimer()
+        if changed { onChange(update) }
+        return true
+    }
 
     /// Sends bytes to the child's terminal.
     public func write(_ data: Data) throws(HostSessionError) {
@@ -410,9 +458,32 @@ public actor SessionActor {
         }
     }
 
+    /// One timer while `working`: re-armed by every event, cancelled in any other state.
+    private func armSilenceTimer() {
+        silenceTask?.cancel()
+        silenceTask = nil
+        guard agent?.state == .working else { return }
+        let interval = hookSilentInterval
+        silenceTask = Task { [weak self] in
+            try? await Task.sleep(for: interval)
+            guard !Task.isCancelled else { return }
+            await self?.silenceElapsed()
+        }
+    }
+
+    private func silenceElapsed() {
+        guard !Task.isCancelled, !finalized, processStatus == nil, agent?.state == .working, !hookSilent else { return }
+        hookSilent = true
+        silenceTask = nil
+        logger.notice("session \(self.id.string, privacy: .public): hook-silent")
+        onChange(SessionUpdate(sessionID: id, hookSilent: true))
+    }
+
     private func finalize() {
         guard !finalized, let status = processStatus else { return }
         finalized = true
+        silenceTask?.cancel()
+        silenceTask = nil
         graceTask?.cancel()
         graceTask = nil
         flushTask?.cancel()
@@ -444,7 +515,16 @@ public actor SessionActor {
             writeMeta()
         }
         if case .exited(let reason, let code) = phase {
-            onChange(SessionUpdate(sessionID: id, state: .exited, exitReason: reason, exitCode: code))
+            var update = SessionUpdate(sessionID: id, state: .exited, exitReason: reason, exitCode: code)
+            if var machine = agent {
+                if machine.ptyExited() != nil { update.agentState = .done }
+                agent = machine
+            }
+            if hookSilent {
+                hookSilent = false
+                update.hookSilent = false
+            }
+            onChange(update)
         }
         resumeOutputWaiters()
         for tap in taps.values {
