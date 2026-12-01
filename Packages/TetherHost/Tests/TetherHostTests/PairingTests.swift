@@ -109,7 +109,8 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
             _ = error // refused before `.ready`: also a drop
         }
         #expect(await server.openConnections().filter { $0.kind != .local }.isEmpty)
-        #expect((await server.remote?.rejectedCount ?? 0) > before)
+        // The listener counts the refusal just after it cancels the connection the client saw die.
+        try await waitUntil("the host counts the refused peer") { (await server.remote?.rejectedCount ?? 0) > before }
     }
 
     /// Every byte under `root`.

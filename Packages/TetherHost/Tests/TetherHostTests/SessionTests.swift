@@ -314,7 +314,7 @@ extension HostSessionTests {
                 let session = try await registry.create(
                     argv: ["/bin/sh", "-c", "trap '' HUP; echo ready; while :; do sleep 1; done"])
                 try await waitForOutput(session, containing: "ready")
-                let started = ContinuousClock.now
+                let started = ContinuousClock.now  // the host's grace timers run on the continuous clock: lower bounds use it too
                 await registry.shutdown()
                 let elapsed = ContinuousClock.now - started
                 #expect(!isAlive(session.pid))
@@ -505,7 +505,7 @@ extension HostSessionTests {
                     let session = try await registry.create(
                         argv: ["/bin/sh", "-c", "trap 'echo got-hup' HUP; echo ready; while :; do sleep 0.1; done"])
                     try await waitForOutput(session, containing: "ready")
-                    let started = ContinuousClock.now
+                    let started = ContinuousClock.now  // the host's grace timers run on the continuous clock: lower bounds use it too
                     #expect(await registry.kill(session.id))
                     try await waitForOutput(session, containing: "got-hup")
                     let phase = await session.waitForExit()
@@ -532,10 +532,10 @@ extension HostSessionTests {
                 #expect(SessionRegistry.defaultKillGrace == .seconds(5))
                 let session = try await registry.create(argv: ["/bin/sh", "-c", "echo ready; exec cat"])
                 try await waitForOutput(session, containing: "ready")
-                let started = ContinuousClock.now
+                let started = SuspendingClock.now
                 await registry.kill(session.id)
                 let phase = await session.waitForExit()
-                #expect(ContinuousClock.now - started < .seconds(4))
+                #expect(SuspendingClock.now - started < .seconds(4))
                 #expect(phase == .exited(reason: .killed, code: 128 + SIGHUP))
                 #expect(try readMetaFile(storage, session.id).exitReason == .killed)
             }

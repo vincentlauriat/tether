@@ -20,17 +20,17 @@ struct BurstTests {
             // `READY` may be produced before the tap is attached: take the bytes before `startSeq` from the ring.
             let prefix = try #require(await session.replay(from: 0)).prefix(Int(startSeq))
             #expect(prefix.count == Int(startSeq))
-            let started = ContinuousClock.now
+            let started = SuspendingClock.now
             try await session.write(Data("\n".utf8))
             let tapped = prefix + (await collect(stream, from: startSeq) { $0.tailContains("BURST-END\n", window: 4096) })
-            let produced = ContinuousClock.now - started
+            let produced = SuspendingClock.now - started
             #expect(tapped.count > 100 * 1024 * 1024)
 
             try await waitUntil("journal flush", timeout: .seconds(30)) {
                 let meta = try readMetaFile(storage, session.id)
                 return meta.journalStartSeq + storage.journalSize(session.id) == UInt64(tapped.count)
             }
-            let flushed = ContinuousClock.now - started
+            let flushed = SuspendingClock.now - started
             let meta = try readMetaFile(storage, session.id)
             let journal = try Data(contentsOf: storage.journalURL(session.id))
             #expect(journal.count <= HostSettings.defaultJournalCapBytes)

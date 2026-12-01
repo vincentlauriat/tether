@@ -291,10 +291,10 @@ let allowBody = #"{"hookSpecificOutput":{"decision":{"behavior":"allow"},"hookEv
     /// Posts and expects an immediate empty answer with nothing raised.
     func expectNoDecision(_ rig: ApprovalRig, _ session: WireID?, body: Data = RecordedPayloads.permissionRequest,
                           _ comment: Comment) async throws {
-        let started = ContinuousClock.now
+        let started = SuspendingClock.now
         let result = try await rig.host.post(body, session: session, path: HookListener.permissionPath)
         #expect(result.status == 200 && result.body.isEmpty && result.contentLength == "0", comment)
-        #expect(ContinuousClock.now - started < .seconds(2), comment)
+        #expect(SuspendingClock.now - started < .seconds(2), comment)
         #expect(try await rig.broker.pendingIDs.isEmpty, comment)
     }
 
@@ -372,14 +372,16 @@ let allowBody = #"{"hookSpecificOutput":{"decision":{"behavior":"allow"},"hookEv
             let session = try await rig.host.catSession()
             let phone = try await rig.connect(0)
             defer { phone.close() }
-            let started = ContinuousClock.now
+            let started = SuspendingClock.now
+            let startedOnWallClock = ContinuousClock.now  // the broker's expiry timer runs on this clock
             let post = rig.permission(session.id)
             let request = try await phone.approvalRequest()
             #expect(request.expiresAt - request.createdAt == 1000)
             let result = try await post.value
-            let elapsed = ContinuousClock.now - started
+            let elapsed = SuspendingClock.now - started
+            let wallElapsed = ContinuousClock.now - startedOnWallClock
             #expect(result.status == 200 && result.body.isEmpty, "INV-7: expiry never approves")
-            #expect(elapsed >= .milliseconds(900) && elapsed < .seconds(5))
+            #expect(wallElapsed >= .milliseconds(900) && elapsed < .seconds(5))
             let resolved = try await phone.approvalResolved()
             #expect(resolved.outcome == .expired && resolved.resolvedBy == nil)
             try await phone.answer(request, .approve)

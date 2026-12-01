@@ -126,7 +126,7 @@ actor ConnectionActor {
     private var nextResumeToken: UInt64 = 0
     private var tasks: [Task<Void, Never>] = []
     /// When the last frame arrived (remote liveness).
-    private var lastFrameAt = ContinuousClock.now
+    private var lastFrameAt = SuspendingClock.now
     private var nextPingID: UInt64 = 0
 
     // Test counters.
@@ -716,16 +716,18 @@ actor ConnectionActor {
 
     // MARK: - Liveness (remote)
 
-    /// Closes the connection once no frame has arrived for `timeout` (AD-5 dead peer).
+    /// Closes the connection once no frame has arrived for `timeout` (AD-5 dead peer). Measured in awake time: while the
+    /// Mac sleeps it cannot read, so on wake a healthy peer's queued frames must be read before the connection is
+    /// judged silent (a wall clock would drop every connection at the moment of wake).
     private func watchdogLoop(_ timeout: Duration) async {
         while !closed, !Task.isCancelled {
             let deadline = lastFrameAt + timeout
-            if ContinuousClock.now >= deadline {
+            if SuspendingClock.now >= deadline {
                 logger.notice("closing connection: no frame for \(timeout, privacy: .public)")
                 closeNow()
                 return
             }
-            try? await Task.sleep(until: deadline, clock: .continuous)
+            try? await Task.sleep(until: deadline, clock: .suspending)
         }
     }
 

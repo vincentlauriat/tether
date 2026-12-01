@@ -73,14 +73,14 @@ actor EventLog {
     @discardableResult
     func wait<T: Sendable>(_ what: String, after start: Int = 0, timeout: Duration = .seconds(15),
                            _ match: (ClientEvent) -> T?) async throws -> (index: Int, value: T) {
-        let deadline = ContinuousClock.now + timeout
+        let deadline = SuspendingClock.now + timeout
         var index = start
         while true {
             while index < events.count {
                 if let value = match(events[index]) { return (index, value) }
                 index += 1
             }
-            guard ContinuousClock.now < deadline else { throw TimedOut(description: "timed out waiting for \(what)") }
+            guard SuspendingClock.now < deadline else { throw TimedOut(description: "timed out waiting for \(what)") }
             try await Task.sleep(for: .milliseconds(5))
         }
     }

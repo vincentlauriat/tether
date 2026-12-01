@@ -91,7 +91,7 @@ extension HostSessionTests {
                         try await waitUntil("ready") { await log.text(info.sessionID).contains("ready") }
                         #expect(await log.text(info.sessionID).contains(realPath(cwd)))
 
-                        let started = ContinuousClock.now
+                        let started = ContinuousClock.now  // the host's grace timers run on the continuous clock: lower bounds use it too
                         try await client.kill(info.sessionID)
                         try await waitUntil("SIGHUP seen") { await log.text(info.sessionID).contains("got-hup") }
                         try await log.wait("killed delta") {

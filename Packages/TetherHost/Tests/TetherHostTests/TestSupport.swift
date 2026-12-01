@@ -50,9 +50,9 @@ func withRegistry<T>(settings: HostSettings? = nil, flushInterval: Duration = .m
 
 /// Polls `condition` every 20 ms until it holds or `timeout` passes.
 func waitUntil(_ what: String, timeout: Duration = .seconds(10), _ condition: () async throws -> Bool) async throws {
-    let deadline = ContinuousClock.now + timeout
+    let deadline = SuspendingClock.now + timeout
     while try await !condition() {
-        guard ContinuousClock.now < deadline else { throw TimedOut(description: "timed out waiting for \(what)") }
+        guard SuspendingClock.now < deadline else { throw TimedOut(description: "timed out waiting for \(what)") }
         try await Task.sleep(for: .milliseconds(20))
     }
 }
@@ -77,18 +77,18 @@ func waitForOutput(_ session: SessionActor, containing needle: String, timeout: 
 /// Waits until the output head has not moved for `quiet`.
 func waitForQuiet(_ session: SessionActor, minimum: UInt64 = 1, quiet: Duration = .milliseconds(300)) async throws {
     var last = await session.outSeq
-    var stableSince = ContinuousClock.now
-    let deadline = ContinuousClock.now + .seconds(10)
+    var stableSince = SuspendingClock.now
+    let deadline = SuspendingClock.now + .seconds(10)
     while true {
         try await Task.sleep(for: .milliseconds(20))
         let now = await session.outSeq
         if now != last {
             last = now
-            stableSince = ContinuousClock.now
-        } else if now >= minimum && ContinuousClock.now - stableSince >= quiet {
+            stableSince = SuspendingClock.now
+        } else if now >= minimum && SuspendingClock.now - stableSince >= quiet {
             return
         }
-        guard ContinuousClock.now < deadline else { throw TimedOut(description: "timed out waiting for quiet output") }
+        guard SuspendingClock.now < deadline else { throw TimedOut(description: "timed out waiting for quiet output") }
     }
 }
 

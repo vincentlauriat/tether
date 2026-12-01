@@ -20,27 +20,38 @@ final class TLSRawClient: @unchecked Sendable {
         try await connection.write(try message.encodedFrame())
     }
 
+    private enum ReadOutcome: Sendable {
+        case data(Data)
+        case endOfStream
+        case timedOut
+    }
+
     /// The next message; `nil` at EOF, or when nothing arrives within `timeout` (`TimedOut`).
     func receive(timeout: Duration = .seconds(10)) async throws -> TSPMessage? {
         while true {
             if let message = try decoder.next() { return message }
             let connection = connection
-            let data: Data?? = await withTaskGroup(of: Data??.self) { group in
-                group.addTask { .some(await connection.read()) }
+            let outcome = await withTaskGroup(of: ReadOutcome.self) { group in
                 group.addTask {
-                    try? await Task.sleep(for: timeout)
-                    return .none
+                    if let data = await connection.read() { return .data(data) }
+                    return .endOfStream
                 }
-                let first = await group.next() ?? .none
+                group.addTask {
+                    // Awake time: a system sleep must not count as a missing frame.
+                    try? await Task.sleep(for: timeout, clock: .suspending)
+                    return .timedOut
+                }
+                let first = await group.next() ?? .endOfStream
+                // `read()` ignores cancellation: closing the connection is what lets the group finish.
+                if case .timedOut = first { connection.close() }
                 group.cancelAll()
                 return first
             }
-            guard let data else {
-                connection.close()
-                throw TimedOut(description: "no frame within \(timeout)")
+            switch outcome {
+            case .data(let data): decoder.append(data)
+            case .endOfStream: return nil
+            case .timedOut: throw TimedOut(description: "no frame within \(timeout)")
             }
-            guard let data else { return nil }
-            decoder.append(data)
         }
     }
 
@@ -72,6 +83,14 @@ func withRemoteServer<T>(host: TLSIdentity, paired: PinnedPeers, liveness: Liven
                                         loopbackOnly: true, liveness: liveness))
         return try await body(server, registry, port)
     }
+}
+
+/// How many host Pings a client has answered, and whether its connection has ended.
+private actor PingAnswers {
+    private(set) var count = 0
+    private(set) var ended = false
+    func answered() { count += 1 }
+    func connectionEnded() { ended = true }
 }
 
 @Suite(.serialized) struct RemoteTSPTests {
@@ -217,28 +236,34 @@ func withRemoteServer<T>(host: TLSIdentity, paired: PinnedPeers, liveness: Liven
         let liveness = Liveness(timeout: .seconds(1), pingInterval: .milliseconds(300))
         try await withRemoteServer(host: host, paired: PinnedPeers([device.spkiHash]),
                                    liveness: liveness) { server, _, port in
+            // The live peer answers Pings from the moment it is connected, so the host's watchdog never sees it idle
+            // while the test sets up the silent one (a loaded machine can take longer than the 1 s timeout).
             let live = try await TLSRawClient(port: port, identity: device, hostPin: host.spkiHash)
             defer { live.close() }
+            try await live.hello()
+            let answers = PingAnswers()
+            let responder = Task {
+                do {
+                    while let message = try await live.receive(timeout: .seconds(5)) {
+                        guard case .ping(let ping) = message else { continue }
+                        try await live.send(.pong(Pong(echoing: ping)))
+                        await answers.answered()
+                    }
+                } catch {}
+                await answers.connectionEnded()
+            }
+            defer { responder.cancel() }
             let silent = try await TLSRawClient(port: port, identity: device, hostPin: host.spkiHash)
             defer { silent.close() }
-            try await live.hello()
             try await silent.hello()
             try await waitUntil("both peers connected") { await server.openConnections().count == 2 }
 
-            // The live peer answers every host Ping for 3 s (three timeouts); the silent one never reads.
-            let start = ContinuousClock.now
-            var pings = 0
-            while ContinuousClock.now - start < .seconds(3) {
-                let message = try await live.receive(timeout: .seconds(2))
-                if case .ping(let ping) = message {
-                    pings += 1
-                    try await live.send(.pong(Pong(echoing: ping)))
-                }
-                #expect(message != nil, "the live peer is never closed")
-            }
-            #expect(pings >= 5)
-            let open = await server.openConnections()
-            #expect(open.count == 1, "the silent peer was closed after the timeout")
+            // The silent peer never reads or answers: the host closes it after the 1 s timeout.
+            try await waitUntil("the silent peer is closed") { await server.openConnections().count == 1 }
+            // The live peer outlives several timeouts' worth of Pings (every 300 ms) because it answers each one.
+            try await waitUntil("five answered pings") { await answers.count >= 5 }
+            #expect(await server.openConnections().count == 1, "only the live peer is left")
+            #expect(!(await answers.ended), "the live peer is never closed")
         }
     }
 
@@ -265,6 +290,7 @@ func withRemoteServer<T>(host: TLSIdentity, paired: PinnedPeers, liveness: Liven
             _ = error // refused before `.ready`: also a drop
         }
         #expect(await server.openConnections().isEmpty, "the TSP server never saw the peer")
-        #expect((await server.remote?.rejectedCount ?? 0) > 0)
+        // The listener counts the refusal just after it cancels the connection the client saw die.
+        try await waitUntil("the host counts the refused peer") { (await server.remote?.rejectedCount ?? 0) > 0 }
     }
 }

@@ -11,6 +11,11 @@ import TetherTransport
 @Suite(.serialized, .timeLimit(.minutes(5)))
 struct AgentBridgeTests {}
 
+private actor HandledRequests {
+    private(set) var count = 0
+    func record() { count += 1 }
+}
+
 // MARK: - AC 2 and AC 8: loopback listener, bearer token, no decision
 
 extension AgentBridgeTests {
@@ -18,7 +23,9 @@ extension AgentBridgeTests {
         @Test func missingOrWrongTokenGets401() async throws {
             try await withAgentHost { host in
                 let session = try await host.catSession()
-                for token in [nil, "wrong", String(host.token.value.dropLast()) + "0", host.token.value + "0"] {
+                // The altered last character must differ from the real one: a fixed "0" is the real token 1 time in 16.
+                let last = host.token.value.last == "0" ? "1" : "0"
+                for token in [nil, "wrong", String(host.token.value.dropLast()) + last, host.token.value + "0"] {
                     let result = try await hookRequest(port: host.port, token: token, session: session.id.string,
                                                        body: RecordedPayloads.userPromptSubmit)
                     #expect(result.status == 401, "token \(token ?? "none")")
@@ -75,10 +82,10 @@ extension AgentBridgeTests {
         @Test func permissionRequestGetsNoDecisionAtOnce() async throws {
             try await withAgentHost { host in
                 let session = try await host.catSession()
-                let start = ContinuousClock.now
+                let start = SuspendingClock.now
                 let result = try await host.post(RecordedPayloads.permissionRequest, session: session.id,
                                                  path: HookListener.permissionPath)
-                let elapsed = ContinuousClock.now - start
+                let elapsed = SuspendingClock.now - start
                 #expect(result.status == 200 && result.body.isEmpty && result.contentLength == "0")
                 #expect(elapsed < .seconds(1), "answered at once, took \(elapsed)")
                 #expect(await session.agentState == .waitingForApproval)
@@ -127,15 +134,27 @@ extension AgentBridgeTests {
                     _ = try HookListener(host: host, port: 0, token: token) { _ in nil }
                 }
             }
-            let listener = try HookListener(port: 0, token: token) { _ in nil }
+            let handled = HandledRequests()
+            let listener = try HookListener(port: 0, token: token) { _ in
+                await handled.record()
+                return nil
+            }
             let port = try await listener.start()
             #expect(tcpConnects(host: "127.0.0.1", port: port))
             let lan = HostAddresses.current().filter { !$0.hasPrefix("127.") }
             for address in lan {
                 #expect(!tcpConnects(host: address, port: port), "port \(port) reachable on \(address)")
             }
+            _ = try await hookRequest(port: port, token: token.value, session: WireID.makeV7(now: Date()).string,
+                                      body: RecordedPayloads.userPromptSubmit)
+            #expect(await handled.count == 1, "serving while started")
             await listener.stop()
-            #expect(!tcpConnects(host: "127.0.0.1", port: port), "closed after stop")
+            #expect(listener.port == nil)
+            // The kernel may hand the freed port to any other socket of this busy process at once (even as the source
+            // port of a client), so "nothing accepts there" is not checkable; "this listener no longer serves" is.
+            _ = try? await hookRequest(port: port, token: token.value, session: WireID.makeV7(now: Date()).string,
+                                       body: RecordedPayloads.userPromptSubmit)
+            #expect(await handled.count == 1, "closed after stop")
         }
     }
 }
@@ -300,7 +319,7 @@ extension AgentBridgeTests {
                 let welcome = try await client.hello()
                 #expect(welcome.evSeq == 0)
 
-                let start = ContinuousClock.now
+                let start = SuspendingClock.now
                 try await host.post(RecordedPayloads.userPromptSubmit, session: session.id)
                 var update: SessionUpdate?
                 var event: EventMessage?
@@ -312,7 +331,7 @@ extension AgentBridgeTests {
                     default: break
                     }
                 }
-                let elapsed = ContinuousClock.now - start
+                let elapsed = SuspendingClock.now - start
                 #expect(elapsed < .seconds(1), "OKR-7 host side: took \(elapsed)")
                 #expect(update?.sessionID == session.id && update?.agentState == .working)
                 #expect(update?.agentKind == .claudeCode)
