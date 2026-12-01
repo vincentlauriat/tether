@@ -1,0 +1,278 @@
+import Darwin
+import Foundation
+import os
+import Synchronization
+import TetherCore
+import TetherTransport
+
+/// Why a pairing attempt was refused (`docs/protocol/pairing-v1.md` §5). On the wire every case is
+/// `Error(pair.failed)`; the message names the case and never the code.
+public enum PairingError: Error, Sendable, Equatable {
+    /// No code is live: none was issued, or it was cancelled.
+    case noLiveCode
+    /// The live code is older than its lifetime (5 minutes).
+    case expired
+    /// The code already served one attempt.
+    case alreadyUsed
+    /// The proof does not verify for this code, this host and the device's TLS certificate.
+    case invalidProof
+    /// `devices.json` could not be read or written.
+    case storage(errno: Int32)
+
+    /// The `Error.message` sent to the device.
+    public var message: String {
+        switch self {
+        case .noLiveCode: "no pairing code is live"
+        case .expired: "the pairing code expired"
+        case .alreadyUsed: "the pairing code was already used"
+        case .invalidProof: "the pairing proof did not verify"
+        case .storage: "the host could not record the device"
+        }
+    }
+}
+
+/// One paired device, as `devices.json` stores it (`host-storage.md` §4).
+public struct PairedDevice: Sendable, Equatable, Codable {
+    /// Base32 id of `spki` (AD-9).
+    public var deviceID: String
+    /// SHA-256 of the device certificate's SubjectPublicKeyInfo: the pin the TLS listener checks.
+    public var spki: Data
+    public var name: String
+    public var pairedAt: Date
+
+    public init(deviceID: String, spki: Data, name: String, pairedAt: Date) {
+        self.deviceID = deviceID
+        self.spki = spki
+        self.name = name
+        self.pairedAt = pairedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case deviceID = "device_id"
+        case spki, name
+        case pairedAt = "paired_at"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        deviceID = try container.decode(String.self, forKey: .deviceID)
+        spki = try container.decode(Base64URLBytes.self, forKey: .spki).data
+        name = try container.decode(String.self, forKey: .name)
+        pairedAt = try container.decode(Date.self, forKey: .pairedAt)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(deviceID, forKey: .deviceID)
+        try container.encode(Base64URLBytes(spki), forKey: .spki)
+        try container.encode(name, forKey: .name)
+        try container.encode(pairedAt, forKey: .pairedAt)
+    }
+
+    /// The wire record (`host.devices`).
+    public var info: PairedDeviceInfo {
+        PairedDeviceInfo(deviceID: deviceID, name: name, pairedAt: SessionMeta.unixMillis(pairedAt))
+    }
+}
+
+/// The single live pairing code, readable synchronously by the TLS verify block (which cannot await an actor).
+///
+/// At most one code exists; issuing a new one replaces it. A code serves exactly one `PairComplete` attempt,
+/// right or wrong (fail closed: no online guessing, no second device on the same QR).
+public final class PairingWindow: Sendable {
+    private enum State {
+        case idle
+        case live(otp: Data, expiresAt: Date)
+        case used
+    }
+
+    private let state = Mutex(State.idle)
+    private let now: @Sendable () -> Date
+
+    init(now: @escaping @Sendable () -> Date) {
+        self.now = now
+    }
+
+    /// True while a code is live and unexpired: the listener then admits unknown certificates.
+    public func isOpen() -> Bool {
+        let now = now()
+        return state.withLock { state in
+            if case .live(_, let expiresAt) = state { return now < expiresAt }
+            return false
+        }
+    }
+
+    func open(otp: Data, expiresAt: Date) {
+        state.withLock { $0 = .live(otp: otp, expiresAt: expiresAt) }
+    }
+
+    func close() {
+        state.withLock { $0 = .idle }
+    }
+
+    /// Consumes the live code for one attempt and returns it.
+    func take() throws(PairingError) -> Data {
+        let now = now()
+        let result: Result<Data, PairingError> = state.withLock { state in
+            switch state {
+            case .idle:
+                return .failure(.noLiveCode)
+            case .used:
+                return .failure(.alreadyUsed)
+            case .live(let otp, let expiresAt):
+                guard now < expiresAt else {
+                    state = .idle
+                    return .failure(.expired)
+                }
+                state = .used
+                return .success(otp)
+            }
+        }
+        return try result.get()
+    }
+}
+
+/// Owns pairing (AD-9, AD-14): the live code, `devices.json` and the pinned SPKIs the TLS listener reads.
+///
+/// Order of a successful pairing: consume the code, verify the proof against the TLS-verified device SPKI, write
+/// `devices.json` atomically, then pin. A failed write pins nothing. Revocation unpins first, then rewrites the file.
+public actor PairingStore {
+    /// Lifetime of a pairing code (AD-9).
+    public static let codeLifetime: Duration = .seconds(300)
+    /// Longest device name kept, in characters.
+    public static let maxNameLength = 64
+
+    /// Pins of the paired devices; hand it to the TLS listener.
+    public nonisolated let peers = PinnedPeers()
+    /// The pairing gate; hand `window.isOpen` to the TLS listener.
+    public nonisolated let window: PairingWindow
+    public nonisolated let hostID: String
+    public nonisolated let hostSPKI: Data
+
+    private let storage: HostStorage
+    private let now: @Sendable () -> Date
+    private let lifetime: Duration
+    private var paired: [PairedDevice] = []
+    private let logger = Logger(subsystem: TetherConstants.logSubsystem, category: "pairing")
+
+    /// - Parameters:
+    ///   - hostID: `TLSIdentity.id` of the host.
+    ///   - hostSPKI: `TLSIdentity.spkiHash` of the host.
+    ///   - now: the clock (tests move it past the code lifetime).
+    public init(storage: HostStorage, hostID: String, hostSPKI: Data, lifetime: Duration = PairingStore.codeLifetime,
+                now: @escaping @Sendable () -> Date = { Date() }) {
+        self.storage = storage
+        self.hostID = hostID
+        self.hostSPKI = hostSPKI
+        self.lifetime = lifetime
+        self.now = now
+        window = PairingWindow(now: now)
+    }
+
+    /// Reads `devices.json` (a missing file means no device) and pins every device in it.
+    public func load() throws(PairingError) {
+        let data: Data
+        do {
+            data = try Data(contentsOf: storage.devicesURL)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            paired = []
+            return
+        } catch {
+            throw .storage(errno: EIO)
+        }
+        do {
+            paired = try HostJSON.decoder().decode(DevicesFile.self, from: data).devices
+        } catch {
+            logger.error("devices.json is not valid")
+            throw .storage(errno: EINVAL)
+        }
+        for device in paired {
+            peers.insert(device.spki)
+        }
+    }
+
+    /// The paired devices, oldest first.
+    public func devices() -> [PairedDevice] {
+        paired
+    }
+
+    /// Issues a fresh code, replacing any live one, and returns the QR content.
+    public func issue(addresses: [String], port: UInt16) -> PairingInvitation {
+        let otp = PairingProof.randomBytes()
+        let expiry = now().addingTimeInterval(Self.seconds(lifetime))
+        window.open(otp: otp, expiresAt: expiry)
+        logger.info("pairing code issued")
+        return PairingInvitation(hostID: hostID, hostSPKI: hostSPKI, addresses: addresses, port: port, otp: otp,
+                                 expiresAt: Int64(expiry.timeIntervalSince1970.rounded(.down)))
+    }
+
+    /// Invalidates the live code at once (Esc or Cancel on the pairing panel).
+    public func cancel() {
+        window.close()
+        logger.info("pairing code cancelled")
+    }
+
+    /// Checks one `PairComplete` from a pairing-mode connection whose verified certificate has pin `devicePin`, and
+    /// records the device on success.
+    public func complete(_ request: PairComplete, devicePin: Data) throws(PairingError) -> PairedDevice {
+        let otp = try window.take()
+        guard PairingProof.isValid(request.proof.data, otp: otp, hostSPKI: hostSPKI, deviceSPKI: devicePin,
+                                   nonce: request.nonce.data) else {
+            logger.notice("pairing refused: proof did not verify")
+            throw .invalidProof
+        }
+        let device = PairedDevice(deviceID: PeerID.of(spkiHash: devicePin), spki: devicePin,
+                                  name: Self.cleanName(request.deviceName), pairedAt: now())
+        var updated = paired.filter { $0.spki != devicePin }
+        updated.append(device)
+        try write(updated)
+        paired = updated
+        peers.insert(devicePin)
+        logger.info("paired device \(device.deviceID, privacy: .public)")
+        return device
+    }
+
+    /// Deletes a device and unpins it, so its next handshake fails. Returns the removed record, if any. The caller
+    /// closes the device's live connections.
+    @discardableResult
+    public func revoke(_ deviceID: String) throws(PairingError) -> PairedDevice? {
+        guard let device = paired.first(where: { $0.deviceID == deviceID }) else { return nil }
+        peers.remove(device.spki)
+        let updated = paired.filter { $0.deviceID != deviceID }
+        paired = updated
+        try write(updated)
+        logger.info("revoked device \(deviceID, privacy: .public)")
+        return device
+    }
+
+    private func write(_ devices: [PairedDevice]) throws(PairingError) {
+        let data: Data
+        do {
+            data = try HostJSON.encoder().encode(DevicesFile(devices: devices))
+        } catch {
+            throw .storage(errno: EINVAL)
+        }
+        do {
+            try HostStorage.writeAtomically(data, to: storage.devicesURL)
+        } catch {
+            if case .storage(_, let code) = error { throw .storage(errno: code) }
+            throw .storage(errno: EIO)
+        }
+    }
+
+    static func cleanName(_ name: String) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines.union(.controlCharacters))
+        let cleaned = String(trimmed.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
+            .map(Character.init).prefix(maxNameLength))
+        return cleaned.isEmpty ? "Device" : cleaned
+    }
+
+    private static func seconds(_ duration: Duration) -> TimeInterval {
+        Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
+    }
+}
+
+/// `devices.json`.
+struct DevicesFile: Codable {
+    var devices: [PairedDevice]
+}

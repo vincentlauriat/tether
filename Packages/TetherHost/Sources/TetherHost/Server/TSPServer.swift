@@ -52,12 +52,38 @@ public struct RemoteListenerConfiguration: Sendable {
     public var loopbackOnly: Bool
     public var liveness: Liveness
     public var handshakeTimeout: Duration
+    /// Pairing (story 1.9): when set, its `peers` are the paired devices, its `window` admits unknown devices while a
+    /// code is live, and the local socket answers `host.pairing_*` and `host.device_*`.
+    public var pairing: PairingStore?
+    /// The addresses the pairing QR carries (LAN, then Tailscale).
+    public var addresses: @Sendable () -> [String]
 
     public init(identity: TLSIdentity, pairedDevices: PinnedPeers, port: UInt16 = TetherConstants.tspPort,
                 serviceName: String? = nil, advertise: Bool = true, loopbackOnly: Bool = false,
                 liveness: Liveness = .default, handshakeTimeout: Duration = .seconds(10)) {
+        self.init(identity: identity, pairedDevices: pairedDevices, pairing: nil, port: port,
+                  serviceName: serviceName, advertise: advertise, loopbackOnly: loopbackOnly, liveness: liveness,
+                  handshakeTimeout: handshakeTimeout, addresses: { HostAddresses.current() })
+    }
+
+    /// The endpoint with pairing: `pairing.peers` are the paired devices. tetherd builds the store with
+    /// `PairingStore(storage:hostID: identity.id, hostSPKI: identity.spkiHash)` and calls `load()` first.
+    public init(identity: TLSIdentity, pairing: PairingStore, port: UInt16 = TetherConstants.tspPort,
+                serviceName: String? = nil, advertise: Bool = true, loopbackOnly: Bool = false,
+                liveness: Liveness = .default, handshakeTimeout: Duration = .seconds(10),
+                addresses: @escaping @Sendable () -> [String] = { HostAddresses.current() }) {
+        self.init(identity: identity, pairedDevices: pairing.peers, pairing: pairing, port: port,
+                  serviceName: serviceName, advertise: advertise, loopbackOnly: loopbackOnly, liveness: liveness,
+                  handshakeTimeout: handshakeTimeout, addresses: addresses)
+    }
+
+    private init(identity: TLSIdentity, pairedDevices: PinnedPeers, pairing: PairingStore?, port: UInt16,
+                 serviceName: String?, advertise: Bool, loopbackOnly: Bool, liveness: Liveness,
+                 handshakeTimeout: Duration, addresses: @escaping @Sendable () -> [String]) {
         self.identity = identity
         self.pairedDevices = pairedDevices
+        self.pairing = pairing
+        self.addresses = addresses
         self.port = port
         self.serviceName = serviceName
         self.advertise = advertise
@@ -86,6 +112,8 @@ public actor TSPServer {
     private var updatesTask: Task<Void, Never>?
     private var remoteListener: TLSListener?
     private var remoteAcceptTask: Task<Void, Never>?
+    private var remoteConfiguration: RemoteListenerConfiguration?
+    private var remotePort: UInt16?
 
     public init(registry: SessionRegistry, configuration: TSPServerConfiguration = TSPServerConfiguration()) {
         self.registry = registry
@@ -126,8 +154,10 @@ public actor TSPServer {
     @discardableResult
     public func startRemote(_ remote: RemoteListenerConfiguration) async throws(TLSTransportError) -> UInt16 {
         if let port = remoteListener?.port { return port }
+        let window = remote.pairing?.window
         let listener = try TLSListener(
             identity: remote.identity, peers: remote.pairedDevices,
+            pairingOpen: { window?.isOpen() ?? false },
             configuration: .init(port: remote.port, loopbackOnly: remote.loopbackOnly,
                                  serviceName: remote.serviceName, advertise: remote.advertise,
                                  handshakeTimeout: remote.handshakeTimeout))
@@ -139,13 +169,12 @@ public actor TSPServer {
             remoteListener = nil
             throw error
         }
+        remoteConfiguration = remote
+        remotePort = port
         let connections = listener.connections
-        let hostID = remote.identity.id
-        let liveness = remote.liveness
         remoteAcceptTask = Task {
             for await connection in connections {
-                await self.accept(connection, kind: .remote(deviceID: connection.peerID, liveness: liveness),
-                                  hostID: hostID)
+                await self.acceptRemote(connection)
             }
         }
         startBroadcasting()
@@ -159,6 +188,8 @@ public actor TSPServer {
     public func stopRemote() async {
         remoteListener?.stop()
         remoteListener = nil
+        remoteConfiguration = nil
+        remotePort = nil
         remoteAcceptTask?.cancel()
         remoteAcceptTask = nil
         let remote = connections.filter { $0.value.kind != .local }
@@ -199,6 +230,98 @@ public actor TSPServer {
         connections.keys.sorted().compactMap { connections[$0] }
     }
 
+    private func acceptRemote(_ connection: TLSConnection) async {
+        guard let remote = remoteConfiguration else {
+            connection.close()
+            return
+        }
+        let kind: ConnectionKind
+        switch connection.admission {
+        case .pinned:
+            // Re-checked on this actor: a revocation that ran after the handshake has already closed the device's
+            // connections, so this one must not join the table.
+            guard remote.pairedDevices.contains(connection.peerPin) else {
+                connection.close()
+                return
+            }
+            kind = .remote(deviceID: connection.peerID, liveness: remote.liveness)
+        case .pairing:
+            guard remote.pairing != nil else {
+                connection.close()
+                return
+            }
+            kind = .pairing(devicePin: connection.peerPin, liveness: remote.liveness)
+        }
+        await accept(connection, kind: kind, hostID: remote.identity.id)
+    }
+
+    /// Revokes a paired device: deletes its record, unpins it (its next handshake fails) and closes its live
+    /// connections at once (AD-9). Returns false when no such device is paired.
+    @discardableResult
+    public func revokeDevice(_ deviceID: String) async throws(PairingError) -> Bool {
+        guard let pairing = remoteConfiguration?.pairing else { return false }
+        // The store unpins before it rewrites the file, so the live connections close even when the write fails.
+        let result: Result<PairedDevice?, PairingError>
+        do {
+            result = .success(try await pairing.revoke(deviceID))
+        } catch {
+            result = .failure(error)
+        }
+        let open = connections.filter { $0.value.kind.isRemoteDevice(deviceID) }
+        for (id, connection) in open {
+            connections[id] = nil
+            await connection.close()
+        }
+        return try result.get() != nil
+    }
+
+    /// The local socket's `host.*` requests that pairing answers; `nil` for the others (story 1.6).
+    private func hostRequest(_ message: TSPMessage) async -> TSPMessage? {
+        switch message {
+        case .hostPairingIssue(let request):
+            guard let remote = remoteConfiguration, let pairing = remote.pairing, let port = remotePort else {
+                return Self.pairingUnavailable(request.requestID)
+            }
+            let invitation = await pairing.issue(addresses: remote.addresses(), port: port)
+            return .hostPairingIssued(HostPairingIssued(requestID: request.requestID, uri: invitation.uri,
+                                                        expiresAt: invitation.expiresAt * 1000))
+        case .hostPairingCancel(let request):
+            guard let pairing = remoteConfiguration?.pairing else { return Self.pairingUnavailable(request.requestID) }
+            await pairing.cancel()
+            return .hostOK(request)
+        case .hostDeviceList(let request):
+            guard let pairing = remoteConfiguration?.pairing else { return Self.pairingUnavailable(request.requestID) }
+            return .hostDevices(HostDevices(requestID: request.requestID, devices: await pairing.devices().map(\.info)))
+        case .hostDeviceRevoke(let request):
+            guard remoteConfiguration?.pairing != nil else { return Self.pairingUnavailable(request.requestID) }
+            do {
+                try await revokeDevice(request.deviceID)
+            } catch {
+                return .error(ProtocolError(code: TetherError.internalError.wireCode, message: error.message,
+                                            fatal: true, ref: request.requestID.string))
+            }
+            return .hostOK(HostRequest(requestID: request.requestID))
+        default:
+            return nil
+        }
+    }
+
+    private static func pairingUnavailable(_ requestID: WireID) -> TSPMessage {
+        .error(ProtocolError(code: TetherError.internalError.wireCode, message: "pairing is not running",
+                             fatal: true, ref: requestID.string))
+    }
+
+    private func pairComplete(_ request: PairComplete, devicePin: Data) async -> Result<PairAccepted, PairingError> {
+        guard let pairing = remoteConfiguration?.pairing else { return .failure(.noLiveCode) }
+        do {
+            let device = try await pairing.complete(request, devicePin: devicePin)
+            return .success(PairAccepted(hostID: pairing.hostID, deviceID: device.deviceID,
+                                         pairedAt: SessionMeta.unixMillis(device.pairedAt)))
+        } catch {
+            return .failure(error)
+        }
+    }
+
     private func accept(_ socket: any TSPByteStream, kind: ConnectionKind, hostID: String?) async {
         let listening = kind == .local ? listener != nil : remoteListener != nil
         guard listening else {
@@ -211,7 +334,12 @@ public actor TSPServer {
             id: id, socket: socket, kind: kind, hostID: hostID, registry: registry, configuration: configuration,
             metrics: metrics,
             onClose: { [weak self] id in await self?.remove(id) },
-            onSessionsChanged: { [weak self] in await self?.sessionsChanged() })
+            onSessionsChanged: { [weak self] in await self?.sessionsChanged() },
+            hooks: ConnectionHooks(
+                hostRequest: { [weak self] message in await self?.hostRequest(message) },
+                pairComplete: { [weak self] request, pin in
+                    await self?.pairComplete(request, devicePin: pin) ?? .failure(.noLiveCode)
+                }))
         connections[id] = connection
         await connection.start()
     }

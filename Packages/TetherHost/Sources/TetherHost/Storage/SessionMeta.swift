@@ -64,34 +64,13 @@ public struct SessionMeta: Sendable, Equatable, Codable {
         Int64((date.timeIntervalSince1970 * 1000).rounded())
     }
 
-    // MARK: - File coding: snake_case keys, ISO 8601 times with milliseconds
-
-    private static let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
-    private static let whole = Date.ISO8601FormatStyle()
+    // MARK: - File coding (`HostJSON`)
 
     static func encoded(_ meta: SessionMeta) throws -> Data {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes]
-        encoder.dateEncodingStrategy = .custom { date, encoder in
-            var container = encoder.singleValueContainer()
-            try container.encode(date.formatted(fractional))
-        }
-        return try encoder.encode(meta)
+        try HostJSON.encoder().encode(meta)
     }
 
     static func decoded(_ data: Data) throws -> SessionMeta {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .custom { decoder in
-            let container = try decoder.singleValueContainer()
-            let text = try container.decode(String.self)
-            if let date = try? fractional.parse(text) {
-                return date
-            }
-            if let date = try? whole.parse(text) {
-                return date
-            }
-            throw DecodingError.dataCorruptedError(in: container, debugDescription: "not an ISO 8601 date")
-        }
-        return try decoder.decode(SessionMeta.self, from: data)
+        try HostJSON.decoder().decode(SessionMeta.self, from: data)
     }
 }

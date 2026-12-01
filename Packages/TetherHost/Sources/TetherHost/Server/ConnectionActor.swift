@@ -10,13 +10,40 @@ enum ConnectionKind: Sendable, Equatable {
     /// A mutual-TLS TCP peer (AD-5, AD-9) whose verified SPKI gives `deviceID`. `Hello.device_id` must match it,
     /// `host.*` is refused with `host.local_only`, and a silent peer is closed after the liveness timeout.
     case remote(deviceID: String, liveness: Liveness)
+    /// An unknown TLS peer admitted while a pairing code is live (story 1.9): its first and only frame must be
+    /// `PairComplete`; the host answers and closes. No Hello, no sessions, no `host.*`.
+    case pairing(devicePin: Data, liveness: Liveness)
 
     var deviceID: String {
         switch self {
         case .local: "local"
         case .remote(let deviceID, _): deviceID
+        case .pairing(let pin, _): PeerID.of(spkiHash: pin)
         }
     }
+
+    /// A paired remote connection of `deviceID`.
+    func isRemoteDevice(_ deviceID: String) -> Bool {
+        if case .remote(let id, _) = self { return id == deviceID }
+        return false
+    }
+
+    var liveness: Liveness? {
+        switch self {
+        case .local: nil
+        case .remote(_, let liveness), .pairing(_, let liveness): liveness
+        }
+    }
+}
+
+/// What a connection hands back to the server: local `host.*` requests and pairing attempts.
+struct ConnectionHooks: Sendable {
+    /// Answers a `host.*` request from the local socket; `nil` means "no handler" (ignored).
+    var hostRequest: @Sendable (TSPMessage) async -> TSPMessage?
+    /// Checks a `PairComplete` from a pairing-mode connection.
+    var pairComplete: @Sendable (PairComplete, Data) async -> Result<PairAccepted, PairingError>
+
+    static let none = ConnectionHooks(hostRequest: { _ in nil }, pairComplete: { _, _ in .failure(.noLiveCode) })
 }
 
 /// Liveness of a remote connection (AD-5): the host pings every `pingInterval` and closes a connection that has
@@ -59,6 +86,7 @@ actor ConnectionActor {
     private let metrics: ResumeMetrics
     private let onClose: @Sendable (UInt64) async -> Void
     private let onSessionsChanged: @Sendable () async -> Void
+    private let hooks: ConnectionHooks
     private let logger = Logger(subsystem: TetherConstants.logSubsystem, category: "server")
 
     private var queue = LaneQueue()
@@ -66,6 +94,8 @@ actor ConnectionActor {
     private var frameInfo: [[FrameInfo]] = Lane.allCases.map { _ in [] }
     private var writerWaiter: CheckedContinuation<Void, Never>?
     private var helloDone = false
+    /// A pairing connection has had its one `PairComplete`.
+    private var answeredPairing = false
     private var closing = false
     private var closed = false
 
@@ -97,6 +127,8 @@ actor ConnectionActor {
         var bulkBytes = 0
         /// A resume that ends when this frame has been written.
         var resumeToken: UInt64?
+        /// Close the connection once this frame has been written (the answer on a pairing connection).
+        var closeAfter = false
     }
 
     private struct Attachment {
@@ -107,7 +139,7 @@ actor ConnectionActor {
     init(id: UInt64, socket: any TSPByteStream, kind: ConnectionKind = .local, hostID: String? = nil,
          registry: SessionRegistry, configuration: TSPServerConfiguration,
          metrics: ResumeMetrics, onClose: @escaping @Sendable (UInt64) async -> Void,
-         onSessionsChanged: @escaping @Sendable () async -> Void) {
+         onSessionsChanged: @escaping @Sendable () async -> Void, hooks: ConnectionHooks = .none) {
         self.id = id
         self.socket = socket
         self.kind = kind
@@ -117,15 +149,18 @@ actor ConnectionActor {
         self.metrics = metrics
         self.onClose = onClose
         self.onSessionsChanged = onSessionsChanged
+        self.hooks = hooks
     }
 
     func start() {
         tasks.append(Task { await self.readerLoop() })
         tasks.append(Task { await self.writerLoop() })
-        if case .remote(_, let liveness) = kind {
+        if let liveness = kind.liveness {
             lastFrameAt = .now
             tasks.append(Task { await self.watchdogLoop(liveness.timeout) })
-            tasks.append(Task { await self.pingLoop(liveness.pingInterval) })
+            if case .remote = kind {
+                tasks.append(Task { await self.pingLoop(liveness.pingInterval) })
+            }
         }
     }
 
@@ -168,6 +203,10 @@ actor ConnectionActor {
     }
 
     private func handle(_ message: TSPMessage) async {
+        if case .pairing(let devicePin, _) = kind {
+            await handlePairing(message, devicePin: devicePin)
+            return
+        }
         guard helloDone else {
             guard case .hello(let hello) = message else {
                 fail(.unauthorized, "Hello must be the first frame")
@@ -183,6 +222,8 @@ actor ConnectionActor {
             enqueue(.pong(Pong(echoing: ping)))
         case .pong:
             break
+        case .pairComplete:
+            fail(.unauthorized, "PairComplete is allowed only on a pairing connection")
         case .error(let error):
             logger.notice("peer sent \(error.code, privacy: .public) (fatal: \(error.fatal, privacy: .public))")
             if error.fatal { closeNow() }
@@ -220,11 +261,42 @@ actor ConnectionActor {
                 enqueue(.error(ProtocolError(.hostOnly, message: "host.* is accepted only on the local socket",
                                              ref: Self.requestID(of: message)?.string)))
             } else if message.type.isHostOnly {
-                // host.* handlers arrive with story 1.6: accepted on this socket and ignored.
-                logger.debug("ignored \(message.type.name, privacy: .public) (no handler yet)")
+                // Pairing handlers (1.9) answer; the others arrive with story 1.6: accepted and ignored.
+                if let answer = await hooks.hostRequest(message) {
+                    if case .error(let error) = answer, error.fatal {
+                        fail(TetherError(wireCode: error.code) ?? .internalError, error.message, ref: error.ref)
+                    } else {
+                        enqueue(answer)
+                    }
+                } else {
+                    logger.debug("ignored \(message.type.name, privacy: .public) (no handler yet)")
+                }
             } else {
                 logger.debug("ignored \(message.type.name, privacy: .public) from the client")
             }
+        }
+    }
+
+    /// A pairing-mode connection: one `PairComplete`, one answer, close (`pairing-v1.md` §3).
+    private func handlePairing(_ message: TSPMessage, devicePin: Data) async {
+        guard case .pairComplete(let request) = message, !answeredPairing else {
+            fail(.unauthorized, "a pairing connection accepts only one PairComplete")
+            return
+        }
+        answeredPairing = true
+        switch await hooks.pairComplete(request, devicePin) {
+        case .success(let accepted):
+            guard !closing, !closed else { return }
+            var info = FrameInfo()
+            info.closeAfter = true
+            push(.pairAccepted(accepted), info)
+            closing = true
+            tasks.append(Task {
+                try? await Task.sleep(for: Self.fatalCloseGrace)
+                self.closeNow()
+            })
+        case .failure(let error):
+            fail(.pairingFailed, error.message)
         }
     }
 
@@ -241,7 +313,7 @@ actor ConnectionActor {
             if hello.deviceID != deviceID {
                 logger.debug("Hello device_id ignored: the Unix socket is the local device")
             }
-        case .remote:
+        case .remote, .pairing:
             // TSP §6: `device_id` must match the TLS SPKI the handshake verified.
             guard hello.deviceID == deviceID else {
                 fail(.unauthorized, "Hello device_id does not match the TLS identity")
@@ -544,6 +616,10 @@ actor ConnectionActor {
                 let path: ResumeMetrics.Path = if case .snapshotBegin = message { .snapshot } else { .replay }
                 metrics.end(interval, path: path)
             }
+            if info.closeAfter {
+                closeNow()
+                return
+            }
             if case .error(let error) = message, error.fatal {
                 closeNow()
                 return
@@ -562,7 +638,7 @@ actor ConnectionActor {
         switch message {
         case .hostKeyImport(let request): request.requestID
         case .hostPairingIssue(let request), .hostDeviceList(let request), .hostSettingsGet(let request),
-             .hostOK(let request): request.requestID
+             .hostOK(let request), .hostPairingCancel(let request): request.requestID
         case .hostPairingIssued(let issued): issued.requestID
         case .hostDevices(let devices): devices.requestID
         case .hostDeviceRevoke(let revoke): revoke.requestID

@@ -1,0 +1,106 @@
+import Foundation
+import Testing
+@testable import TetherUI
+
+/// A host stand-in that records every call.
+actor FakePairingControl: PairingControl {
+    private(set) var issued = 0
+    private(set) var cancelled = 0
+    private(set) var revoked: [String] = []
+    var rows: [PairedDeviceRow]
+    var failIssue = false
+    let base: Date
+
+    init(base: Date, rows: [PairedDeviceRow] = []) {
+        self.base = base
+        self.rows = rows
+    }
+
+    func setFailIssue(_ fail: Bool) { failIssue = fail }
+
+    func issuePairingCode() async throws -> PairingCode {
+        struct Refused: Error {}
+        if failIssue { throw Refused() }
+        issued += 1
+        return PairingCode(uri: "tether://pair?v=1&n=\(issued)", expiresAt: base.addingTimeInterval(Double(300 * issued)))
+    }
+
+    func cancelPairingCode() async throws { cancelled += 1 }
+
+    func pairedDevices() async throws -> [PairedDeviceRow] { rows }
+
+    func revokeDevice(_ id: String) async throws {
+        revoked.append(id)
+        rows.removeAll { $0.id == id }
+    }
+}
+
+@MainActor final class ManualClock {
+    var now: Date
+    init(_ now: Date) { self.now = now }
+}
+
+@Suite @MainActor struct PairingModelTests {
+    let base = Date(timeIntervalSince1970: 1_764_547_200)
+
+    @Test func showsTheCodeCountsDownAndReissuesOnExpiry() async {
+        let control = FakePairingControl(base: base)
+        let clock = ManualClock(base)
+        let panel = PairingPanelModel(control: control, tickInterval: .seconds(3600), now: { clock.now })
+        await panel.open()
+        #expect(panel.phase == .showing(PairingCode(uri: "tether://pair?v=1&n=1", expiresAt: base.addingTimeInterval(300))))
+        #expect(panel.countdown == "5:00")
+
+        clock.now = base.addingTimeInterval(61.2)
+        await panel.tick()
+        #expect(panel.countdown == "3:59")
+
+        clock.now = base.addingTimeInterval(300)
+        await panel.tick()
+        #expect(await control.issued == 2, "a new code replaces the expired one")
+        guard case .showing(let code) = panel.phase else {
+            Issue.record("no code after expiry")
+            return
+        }
+        #expect(code.uri.hasSuffix("n=2"))
+        #expect(panel.countdown == "5:00")
+        await panel.cancel()
+    }
+
+    @Test func cancelInvalidatesTheCodeAtOnce() async {
+        let control = FakePairingControl(base: base)
+        let panel = PairingPanelModel(control: control, tickInterval: .seconds(3600), now: { Date(timeIntervalSince1970: 1_764_547_200) })
+        await panel.open()
+        await panel.cancel()
+        #expect(panel.phase == .idle)
+        #expect(panel.secondsLeft == 0)
+        #expect(await control.cancelled == 1)
+        await panel.tick()
+        #expect(await control.issued == 1, "a closed panel issues nothing")
+    }
+
+    @Test func aRefusedIssueShowsAFailure() async {
+        let control = FakePairingControl(base: base)
+        await control.setFailIssue(true)
+        let panel = PairingPanelModel(control: control, tickInterval: .seconds(3600))
+        await panel.open()
+        guard case .failed = panel.phase else {
+            Issue.record("expected a failure, got \(panel.phase)")
+            return
+        }
+        await panel.cancel()
+    }
+
+    @Test func removeRevokesAndReloads() async {
+        let rows = [PairedDeviceRow(id: "aaa", name: "iPhone", pairedAt: base),
+                    PairedDeviceRow(id: "bbb", name: "iPad", pairedAt: base)]
+        let control = FakePairingControl(base: base, rows: rows)
+        let list = DevicesListModel(control: control)
+        await list.reload()
+        #expect(list.devices == rows)
+        await list.remove("aaa")
+        #expect(await control.revoked == ["aaa"])
+        #expect(list.devices.map(\.id) == ["bbb"])
+        #expect(list.errorMessage == nil)
+    }
+}

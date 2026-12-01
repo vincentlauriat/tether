@@ -70,13 +70,29 @@ Writing `host.json` (atomically, 0600) belongs to story 1.6 (`host.settings_set`
 
 ## 4. `devices.json`, `events.jsonl`, `metrics.jsonl`
 
-- `devices.json`: paired devices (`device_id`, SPKI, name, `paired_at`) and their push tokens (`token`,
-  `environment`, `bundle_id`). Written atomically. Fields belong to story 1.9 (pairing) and E03 (push).
+- `devices.json`: paired devices and, from E03, their push tokens (`token`, `environment`, `bundle_id`). Written
+  atomically. Fields below belong to story 1.9 (pairing, `docs/protocol/pairing-v1.md`); E03 adds push keys.
 - `events.jsonl`: the host event log, one JSON object per line, behind the `ev_seq` ring (AD-7), rotated at 16 MiB.
   Fields belong to E03 (`docs/contracts/agent-events-v1.md`).
 - `metrics.jsonl`: local metrics, one JSON object per line (`os_signpost` interval results for the OKRs). Nothing is
   uploaded (INV-2). Created 0600 with `O_APPEND`; one `write` per line. Every line has a `metric` key; the other keys
   depend on it. Further metrics belong to story 1.10 (soak) and E03.
+
+### `devices.json` (story 1.9)
+
+`{"devices": [ … ]}`, one object per paired device, oldest first. Owned by `PairingStore` (actor): read at host
+start (every `spki` is pinned for the TLS listener), rewritten atomically on each pairing and each revocation.
+A missing file means no device; an unreadable or invalid file is an error (`PairingError.storage`), not an empty list.
+
+| Key | Type | | Meaning |
+|---|---|---|---|
+| `device_id` | string | R | Base32 id of `spki` (AD-9) |
+| `spki` | b64u string | R | SHA-256 of the device certificate SPKI (32 bytes): the TLS pin |
+| `name` | string | R | Device name from `PairComplete`, cleaned (≤ 64 characters) |
+| `paired_at` | ISO 8601 | R | |
+
+Unknown keys are ignored on read and, until E03 models them, not carried over by the next rewrite. The pairing code
+is never written here or anywhere under the root.
 
 ### `resume` line (story 1.5, R10 / OKR-2 host side)
 

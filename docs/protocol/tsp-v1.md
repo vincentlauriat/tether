@@ -21,6 +21,10 @@ When this document and the code disagree, that is a bug in one of them; `Message
   `Hello.device_id` must equal the id of the verified SPKI, otherwise `Error(auth.unauthorized, fatal)`.
   The host sends `Ping` every 10 s and closes a connection that has received no frame for 25 s.
   None of this applies to the Unix socket.
+- Pairing-mode connections (story 1.9, `docs/protocol/pairing-v1.md`): while a pairing code is live, the host also
+  completes the handshake with an unknown device certificate. Such a connection skips `Hello`: its first and only
+  client frame is `PairComplete`, answered by `PairAccepted` or `Error(pair.failed)`, after which the host closes it.
+  Any other frame gets `Error(auth.unauthorized, fatal)`; so does `PairComplete` on any other connection.
 
 ## 2. Framing
 
@@ -129,6 +133,7 @@ Direction: C→H client to host, H→C host to client. Codes are grouped by area
 | 0x0062 | ApprovalResolved | H→C | control | JSON | Final state, broadcast to every client |
 | 0x0070 | PushRegister | C→H | control | JSON | APNs token |
 | 0x0071 | PairComplete | C→H | control | JSON | Pairing proof (pairing-mode connections only) |
+| 0x0072 | PairAccepted | H→C | control | JSON | Pairing succeeded (pairing-mode connections only) |
 | 0x0100 | host.key_import | C→H | control | JSON | Import the APNs `.p8` key |
 | 0x0101 | host.pairing_issue | C→H | control | JSON | Ask for a pairing QR URI |
 | 0x0102 | host.pairing_issued | H→C | control | JSON | The pairing URI |
@@ -139,10 +144,13 @@ Direction: C→H client to host, H→C host to client. Codes are grouped by area
 | 0x0107 | host.settings_set | C→H | control | JSON | Change host settings |
 | 0x0108 | host.settings | H→C | control | JSON | Host settings after get/set |
 | 0x0109 | host.ok | H→C | control | JSON | Generic success |
+| 0x010A | host.pairing_cancel | C→H | control | JSON | Invalidate the live pairing code |
 
 `0x0100–0x01FF` is the `host.*` range: accepted only on the local Unix socket. On a TCP connection the host
-answers `Error(host.local_only, ref: request_id)` and ignores the request. Until the handlers land (story 1.6) the
-host accepts `host.*` requests on the Unix socket and ignores them: no answer, no error.
+answers `Error(host.local_only, ref: request_id)` and ignores the request. The pairing handlers
+(`host.pairing_issue`, `host.pairing_cancel`, `host.device_list`, `host.device_revoke`) landed with story 1.9; until
+the other handlers land (story 1.6) the host accepts the remaining `host.*` requests on the Unix socket and ignores
+them: no answer, no error.
 
 ## 6. Field lists
 
@@ -281,6 +289,9 @@ is answered with `Error(internal, fatal, ref: request_id)` in v1: §7 has no non
 | PairComplete | device_name | string | R | |
 | | nonce | b64u | R | |
 | | proof | b64u | R | HMAC defined in `docs/protocol/pairing-v1.md` (story 1.9) |
+| PairAccepted | host_id | devid | R | |
+| | device_id | devid | R | The id of the newly paired SPKI |
+| | paired_at | ms | R | |
 
 ### host.* (local Unix socket only)
 
@@ -293,6 +304,7 @@ belong to story 1.6 (handlers) and 1.9 (pairing).
 | host.key_import | request_id R; key_id string R; team_id string R; private_key_pem string R (never logged) | host.ok |
 | host.pairing_issue | request_id R | host.pairing_issued |
 | host.pairing_issued | request_id R; uri string R (`tether://pair?...`); expires_at ms R | — |
+| host.pairing_cancel | request_id R | host.ok |
 | host.device_list | request_id R | host.devices |
 | host.devices | request_id R; devices [PairedDeviceInfo] R | — |
 | host.device_revoke | request_id R; device_id devid R | host.ok |
@@ -315,7 +327,7 @@ after the frame is sent.
 | `proto.incompatible` | yes | No common major version |
 | `seq.overflow` | yes | A sequence counter would pass `u64` max |
 | `auth.unauthorized` | yes | Device not paired or message not allowed on this connection |
-| `pair.failed` | yes | Pairing proof did not verify |
+| `pair.failed` | yes | Pairing refused: proof did not verify, code expired, already used or cancelled |
 | `internal` | yes | Unexpected failure on the sender |
 | `session.not_found` | no | Unknown `session_id` (`ref` = the id) |
 | `approval.not_pending` | no | Late or replayed approval answer (`ref` = `request_id`) |

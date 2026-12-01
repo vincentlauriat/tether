@@ -83,6 +83,7 @@ enum MessageSamples {
             .pushRegister(PushRegister(token: String(repeating: "ab", count: 32), environment: .sandbox,
                                        bundleID: "fr.lauriat.tether.ios"))
         case .pairComplete: .pairComplete(PairComplete(deviceName: "iPhone", nonce: nonce, proof: proof))
+        case .pairAccepted: .pairAccepted(PairAccepted(hostID: hostID, deviceID: deviceID, pairedAt: 1_764_547_200_000))
         case .hostKeyImport:
             .hostKeyImport(HostKeyImport(requestID: rid, keyID: "ABC123DEFG", teamID: "TEAM123456",
                                          privateKeyPEM: "-----BEGIN PRIVATE KEY-----\nMIGT\n-----END PRIVATE KEY-----\n"))
@@ -103,6 +104,7 @@ enum MessageSamples {
         case .hostSettings:
             .hostSettings(HostSettingsPayload(requestID: rid, settings: ["ring_mib": .int(16), "power_assertion": .bool(true)]))
         case .hostOK: .hostOK(HostRequest(requestID: rid))
+        case .hostPairingCancel: .hostPairingCancel(HostRequest(requestID: rid))
         }
     }
 
@@ -138,6 +140,7 @@ enum MessageSamples {
             .approvalResolved(ApprovalResolved(requestID: rid, sessionID: sid, outcome: .expired, at: 0))
         case .pushRegister: .pushRegister(PushRegister(token: "00", environment: .production, bundleID: "b"))
         case .pairComplete: .pairComplete(PairComplete(deviceName: "", nonce: nonce, proof: proof))
+        case .pairAccepted: .pairAccepted(PairAccepted(hostID: hostID, deviceID: deviceID, pairedAt: 0))
         case .hostKeyImport: .hostKeyImport(HostKeyImport(requestID: rid, keyID: "k", teamID: "t", privateKeyPEM: "p"))
         case .hostPairingIssue: .hostPairingIssue(HostRequest(requestID: rid))
         case .hostPairingIssued: .hostPairingIssued(HostPairingIssued(requestID: rid, uri: "tether://pair", expiresAt: 0))
@@ -148,6 +151,7 @@ enum MessageSamples {
         case .hostSettingsSet: .hostSettingsSet(HostSettingsPayload(requestID: rid, settings: [:]))
         case .hostSettings: .hostSettings(HostSettingsPayload(requestID: rid, settings: [:]))
         case .hostOK: .hostOK(HostRequest(requestID: rid))
+        case .hostPairingCancel: .hostPairingCancel(HostRequest(requestID: rid))
         }
     }
 
@@ -174,8 +178,9 @@ enum MessageSamples {
         case .approvalResolved: ["request_id", "session_id", "outcome", "at"]
         case .pushRegister: ["token", "environment", "bundle_id"]
         case .pairComplete: ["device_name", "nonce", "proof"]
+        case .pairAccepted: ["host_id", "device_id", "paired_at"]
         case .hostKeyImport: ["request_id", "key_id", "team_id", "private_key_pem"]
-        case .hostPairingIssue, .hostDeviceList, .hostSettingsGet, .hostOK: ["request_id"]
+        case .hostPairingIssue, .hostDeviceList, .hostSettingsGet, .hostOK, .hostPairingCancel: ["request_id"]
         case .hostPairingIssued: ["request_id", "uri", "expires_at"]
         case .hostDevices: ["request_id", "devices"]
         case .hostDeviceRevoke: ["request_id", "device_id"]

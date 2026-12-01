@@ -5,7 +5,7 @@ import Foundation
 // `Error{ref: request_id}`. Field sets are minimal and may grow with optional keys within v1.
 
 /// Payload of the `host.*` messages that carry only a request id:
-/// `host.pairing_issue`, `host.device_list`, `host.settings_get` and `host.ok`.
+/// `host.pairing_issue`, `host.pairing_cancel`, `host.device_list`, `host.settings_get` and `host.ok`.
 public struct HostRequest: Sendable, Equatable, Codable {
     public var requestID: WireID
 

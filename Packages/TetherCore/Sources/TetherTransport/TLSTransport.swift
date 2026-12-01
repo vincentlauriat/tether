@@ -98,21 +98,33 @@ public enum MutualTLS {
     }
 }
 
+/// How the host admitted a TLS peer.
+public enum TLSAdmission: Sendable, Equatable {
+    /// The peer's SPKI is pinned (a paired device; on the client side, the expected host).
+    case pinned
+    /// The peer's SPKI is unknown and was admitted only because a pairing code is live (story 1.9): the connection
+    /// may carry `PairComplete` and nothing else.
+    case pairing
+}
+
 /// One established mutual-TLS connection, as a TSP byte stream.
 ///
 /// `@unchecked Sendable`: the only state is the immutable `NWConnection` (itself thread-safe) and a `Mutex`.
 public final class TLSConnection: TSPByteStream, @unchecked Sendable {
     /// SPKI pin of the verified peer.
     public let peerPin: Data
+    /// Why the host let this peer in.
+    public let admission: TLSAdmission
     private let connection: NWConnection
     private let closed = Mutex(false)
 
     /// Bytes read per `read()` call at most.
     public static let readChunk = 256 * 1024
 
-    init(connection: NWConnection, peerPin: Data) {
+    init(connection: NWConnection, peerPin: Data, admission: TLSAdmission = .pinned) {
         self.connection = connection
         self.peerPin = peerPin
+        self.admission = admission
     }
 
     /// The peer's `device_id` or `host_id`.
@@ -238,7 +250,8 @@ public enum TLSClient {
 /// advertised over Bonjour (AD-5).
 ///
 /// A connection is yielded only once its handshake has completed host-side **and** the verified peer certificate,
-/// read back from the TLS metadata, is still in `peers`. Anything else is cancelled without a byte read (INV-3).
+/// read back from the TLS metadata, is still in `peers` (admission `.pinned`), or `pairingOpen()` still says a
+/// pairing code is live (admission `.pairing`, story 1.9). Anything else is cancelled without a byte read (INV-3).
 ///
 /// `@unchecked Sendable`: `listener` and the handlers' state are touched only on `queue`, a serial queue, or behind
 /// a `Mutex`; everything else is immutable.
@@ -278,6 +291,7 @@ public final class TLSListener: @unchecked Sendable {
     public let serviceEvents: AsyncStream<ServiceEvent>
 
     private let peers: PinnedPeers
+    private let pairingOpen: @Sendable () -> Bool
     private let parameters: NWParameters
     private let queue = DispatchQueue(label: "fr.lauriat.tether.tls-listener")
     private let connectionsContinuation: AsyncStream<TLSConnection>.Continuation
@@ -289,11 +303,14 @@ public final class TLSListener: @unchecked Sendable {
     private var listener: NWListener?
     private var stopped = false
 
-    public init(identity: TLSIdentity, peers: PinnedPeers,
+    /// - Parameter pairingOpen: read synchronously at every handshake (the verify block cannot await); while it returns
+    ///   true an unknown certificate completes the handshake too, tagged `.pairing`. A pinned peer is always `.pinned`.
+    public init(identity: TLSIdentity, peers: PinnedPeers, pairingOpen: @escaping @Sendable () -> Bool = { false },
                 configuration: Configuration = Configuration()) throws(TLSTransportError) {
         self.configuration = configuration
         self.peers = peers
-        parameters = try MutualTLS.parameters(identity: identity, queue: queue) { peers.contains($0) }
+        self.pairingOpen = pairingOpen
+        parameters = try MutualTLS.parameters(identity: identity, queue: queue) { peers.contains($0) || pairingOpen() }
         if configuration.loopbackOnly {
             parameters.requiredInterfaceType = .loopback
         }
@@ -419,12 +436,22 @@ public final class TLSListener: @unchecked Sendable {
     }
 
     private func established(_ connection: NWConnection) {
-        // Fail closed: the verify block accepted this pin, but revocation may have landed since.
-        guard !stopped, let pin = MutualTLS.peerPin(of: connection), peers.contains(pin) else {
+        // Fail closed: the verify block accepted this pin, but a revocation or the end of the pairing window may have
+        // landed since.
+        guard !stopped, let pin = MutualTLS.peerPin(of: connection) else {
             refuse(connection, reason: "peer not pinned after handshake")
             return
         }
-        connectionsContinuation.yield(TLSConnection(connection: connection, peerPin: pin))
+        let admission: TLSAdmission
+        if peers.contains(pin) {
+            admission = .pinned
+        } else if pairingOpen() {
+            admission = .pairing
+        } else {
+            refuse(connection, reason: "peer not pinned after handshake")
+            return
+        }
+        connectionsContinuation.yield(TLSConnection(connection: connection, peerPin: pin, admission: admission))
     }
 
     private func refuse(_ connection: NWConnection, reason: StaticString) {

@@ -29,6 +29,7 @@ public enum TSPMessage: Sendable, Equatable {
     case approvalResolved(ApprovalResolved)
     case pushRegister(PushRegister)
     case pairComplete(PairComplete)
+    case pairAccepted(PairAccepted)
     case hostKeyImport(HostKeyImport)
     case hostPairingIssue(HostRequest)
     case hostPairingIssued(HostPairingIssued)
@@ -39,6 +40,7 @@ public enum TSPMessage: Sendable, Equatable {
     case hostSettingsSet(HostSettingsPayload)
     case hostSettings(HostSettingsPayload)
     case hostOK(HostRequest)
+    case hostPairingCancel(HostRequest)
 
     public var type: MessageType {
         switch self {
@@ -69,6 +71,7 @@ public enum TSPMessage: Sendable, Equatable {
         case .approvalResolved: .approvalResolved
         case .pushRegister: .pushRegister
         case .pairComplete: .pairComplete
+        case .pairAccepted: .pairAccepted
         case .hostKeyImport: .hostKeyImport
         case .hostPairingIssue: .hostPairingIssue
         case .hostPairingIssued: .hostPairingIssued
@@ -79,6 +82,7 @@ public enum TSPMessage: Sendable, Equatable {
         case .hostSettingsSet: .hostSettingsSet
         case .hostSettings: .hostSettings
         case .hostOK: .hostOK
+        case .hostPairingCancel: .hostPairingCancel
         }
     }
 
@@ -131,8 +135,10 @@ public enum TSPMessage: Sendable, Equatable {
         case .approvalResolved(let m): return try JSONCoding.encode(m)
         case .pushRegister(let m): return try JSONCoding.encode(m)
         case .pairComplete(let m): return try JSONCoding.encode(m)
+        case .pairAccepted(let m): return try JSONCoding.encode(m)
         case .hostKeyImport(let m): return try JSONCoding.encode(m)
-        case .hostPairingIssue(let m), .hostDeviceList(let m), .hostSettingsGet(let m), .hostOK(let m):
+        case .hostPairingIssue(let m), .hostDeviceList(let m), .hostSettingsGet(let m), .hostOK(let m),
+             .hostPairingCancel(let m):
             return try JSONCoding.encode(m)
         case .hostPairingIssued(let m): return try JSONCoding.encode(m)
         case .hostDevices(let m): return try JSONCoding.encode(m)
@@ -180,6 +186,7 @@ public enum TSPMessage: Sendable, Equatable {
         case .approvalResolved: return .approvalResolved(try JSONCoding.decode(p))
         case .pushRegister: return .pushRegister(try JSONCoding.decode(p))
         case .pairComplete: return .pairComplete(try JSONCoding.decode(p))
+        case .pairAccepted: return .pairAccepted(try JSONCoding.decode(p))
         case .hostKeyImport: return .hostKeyImport(try JSONCoding.decode(p))
         case .hostPairingIssue: return .hostPairingIssue(try JSONCoding.decode(p))
         case .hostPairingIssued: return .hostPairingIssued(try JSONCoding.decode(p))
@@ -190,6 +197,7 @@ public enum TSPMessage: Sendable, Equatable {
         case .hostSettingsSet: return .hostSettingsSet(try JSONCoding.decode(p))
         case .hostSettings: return .hostSettings(try JSONCoding.decode(p))
         case .hostOK: return .hostOK(try JSONCoding.decode(p))
+        case .hostPairingCancel: return .hostPairingCancel(try JSONCoding.decode(p))
         }
     }
 }

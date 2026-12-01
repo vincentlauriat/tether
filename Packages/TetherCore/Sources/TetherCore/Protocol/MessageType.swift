@@ -36,9 +36,10 @@ public enum MessageType: UInt16, Sendable, Equatable, Hashable, CaseIterable {
     case approvalRequest = 0x0060
     case approvalAnswer = 0x0061
     case approvalResolved = 0x0062
-    // 0x0070–0x0071 devices
+    // 0x0070–0x0072 devices
     case pushRegister = 0x0070
     case pairComplete = 0x0071
+    case pairAccepted = 0x0072
     // 0x0100–0x01FF host.* (local Unix socket only)
     case hostKeyImport = 0x0100
     case hostPairingIssue = 0x0101
@@ -50,6 +51,7 @@ public enum MessageType: UInt16, Sendable, Equatable, Hashable, CaseIterable {
     case hostSettingsSet = 0x0107
     case hostSettings = 0x0108
     case hostOK = 0x0109
+    case hostPairingCancel = 0x010A
 
     /// The name used in the spec (`Hello`, `host.key_import`, …).
     public var name: String {
@@ -81,6 +83,7 @@ public enum MessageType: UInt16, Sendable, Equatable, Hashable, CaseIterable {
         case .approvalResolved: "ApprovalResolved"
         case .pushRegister: "PushRegister"
         case .pairComplete: "PairComplete"
+        case .pairAccepted: "PairAccepted"
         case .hostKeyImport: "host.key_import"
         case .hostPairingIssue: "host.pairing_issue"
         case .hostPairingIssued: "host.pairing_issued"
@@ -91,6 +94,7 @@ public enum MessageType: UInt16, Sendable, Equatable, Hashable, CaseIterable {
         case .hostSettingsSet: "host.settings_set"
         case .hostSettings: "host.settings"
         case .hostOK: "host.ok"
+        case .hostPairingCancel: "host.pairing_cancel"
         }
     }
 
@@ -101,11 +105,11 @@ public enum MessageType: UInt16, Sendable, Equatable, Hashable, CaseIterable {
         case .hello, .sessionCreate, .sessionKill, .attach, .detach, .ack, .input, .resize,
              .approvalAnswer, .pushRegister, .pairComplete,
              .hostKeyImport, .hostPairingIssue, .hostDeviceList, .hostDeviceRevoke,
-             .hostSettingsGet, .hostSettingsSet:
+             .hostSettingsGet, .hostSettingsSet, .hostPairingCancel:
             .clientToHost
         case .welcome, .sessionList, .sessionUpdate, .sessionCreated, .output, .replay,
              .snapshotBegin, .snapshotChunk, .snapshotEnd, .inputAck, .event,
-             .approvalRequest, .approvalResolved,
+             .approvalRequest, .approvalResolved, .pairAccepted,
              .hostPairingIssued, .hostDevices, .hostSettings, .hostOK:
             .hostToClient
         }

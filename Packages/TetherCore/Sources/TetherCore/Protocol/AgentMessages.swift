@@ -147,6 +147,27 @@ public struct PushRegister: Sendable, Equatable, Codable {
     }
 }
 
+/// `PairAccepted` (H→C, pairing-mode connections only): the proof verified and the device is paired. The host
+/// closes the connection after it; the device reconnects as a paired device (`pairing-v1.md`).
+public struct PairAccepted: Sendable, Equatable, Codable {
+    public var hostID: String
+    public var deviceID: String
+    /// Unix ms.
+    public var pairedAt: Int64
+
+    public init(hostID: String, deviceID: String, pairedAt: Int64) {
+        self.hostID = hostID
+        self.deviceID = deviceID
+        self.pairedAt = pairedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case hostID = "host_id"
+        case deviceID = "device_id"
+        case pairedAt = "paired_at"
+    }
+}
+
 /// `PairComplete` (C→H, pairing-mode connections only). The proof's construction is in `pairing-v1.md`.
 public struct PairComplete: Sendable, Equatable, Codable {
     public var deviceName: String
