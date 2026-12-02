@@ -35,6 +35,9 @@ enum DevSnapshots {
     }
 
     private static func render(_ window: NSWindow, to url: URL) {
+        // Pending SwiftUI updates are drawn first, so the picture is the state the app reports.
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
         guard let view = window.contentView?.superview ?? window.contentView,
               let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         view.cacheDisplay(in: view.bounds, to: rep)

@@ -15,7 +15,8 @@ import TetherUI
 /// - Settings (E03 stories 2 and 4): `settings devices|notifications|agents` opens that Settings tab;
 ///   `hooks refresh|install|uninstall|confirm|cancel` call what the Agents row's buttons and its diff sheet call
 ///   (`install`/`uninstall` only prepare the reviewed diff; `confirm` writes it); the row is dumped to `hooks.txt`;
-///   `snapshot NAME` writes `NAME.png` (and `NAME-sheet.png`) of the front window, drawn by the app.
+///   `snapshot NAME` writes `NAME.png` (and `NAME-sheet.png`) of the front window, drawn by the app;
+///   `push refresh|import TEAM KEY PATH` drive the iPhone push row, dumped to `push.txt`.
 @MainActor
 final class ApprovalScript {
     private weak var controller: AppController?
@@ -55,6 +56,18 @@ final class ApprovalScript {
         switch verb {
         case "settings":
             controller.openSettings(SettingsTab(rawValue: argument) ?? .devices)
+            return
+        case "push":
+            // `push refresh` / `push import TEAM KEY PATH`: what the iPhone push row's fields and Import do.
+            guard let model = controller.pushKey else { return }
+            if argument == "import", words.count == 5 {
+                model.teamID = words[2]
+                model.keyID = words[3]
+                model.keyFile = URL(fileURLWithPath: words[4])
+                await model.importKey()
+            } else {
+                await model.refresh()
+            }
             return
         case "snapshot":
             DevSnapshots.write(named: argument, to: folder.path(percentEncoded: false))
@@ -105,7 +118,20 @@ final class ApprovalScript {
 
     /// Settings → Agents as the row shows it: `headline`, `detail`, `busy`, `install`/`remove` (button shown),
     /// `failure`/`details`, `proposal` (action, sha, diff lines), `backup`, `settings`.
+    private var lastPushState = ""
+
+    /// Settings → Notifications, iPhone push: `headline`, `detail`, `error` (`push.txt`).
+    private func writePushState() {
+        guard let model = controller?.pushKey else { return }
+        let state = ["headline\t\(model.headline)", "detail\t\(model.detail)", "error\t\(model.errorMessage ?? "")",
+                     "busy\t\(model.busy)"].joined(separator: "\n") + "\n"
+        guard state != lastPushState else { return }
+        lastPushState = state
+        try? Data(state.utf8).write(to: folder.appending(path: "push.txt"), options: [.atomic])
+    }
+
     private func writeHooksState() {
+        writePushState()
         guard let hooks = controller?.hooks else { return }
         var lines = ["headline\t\(hooks.headline)", "detail\t\(hooks.detail ?? "")", "busy\t\(hooks.busy)",
                      "install\t\(hooks.canInstall)", "remove\t\(hooks.canRemove)",

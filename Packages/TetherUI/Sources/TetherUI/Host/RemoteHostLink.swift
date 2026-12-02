@@ -52,6 +52,15 @@ public final class RemoteHostLink {
 
     /// The connection ended (host closed it, network, background).
     @ObservationIgnored public var onDisconnected: (@MainActor (String) -> Void)?
+    /// A `Welcome` arrived: the link is live (the app then tidies delivered alerts).
+    @ObservationIgnored public var onLive: (@MainActor (String) -> Void)?
+    /// This device's APNs token, sent after every `Welcome` and at once when it changes while live (E03 story 4).
+    @ObservationIgnored public var pushRegistration: PushRegister? {
+        didSet {
+            guard pushRegistration != oldValue, isLive else { return }
+            sendPushRegistration()
+        }
+    }
 
     public init(hostID: String, name: String, metrics: ClientMetrics? = nil,
                 now: @escaping @MainActor () -> Date = { Date() }) {
@@ -233,6 +242,8 @@ public final class RemoteHostLink {
             inbox.receive(event)
             replace(welcome.sessions)
             resumeTerminals()
+            sendPushRegistration()
+            onLive?(hostID)
         case .sessionList(let list):
             replace(list)
             for (id, terminal) in terminals { terminal.refresh(session(id)) }
@@ -275,6 +286,13 @@ public final class RemoteHostLink {
         default:
             break
         }
+    }
+
+    /// `PushRegister` on this connection, if the device has a token. The host keeps it per device in `devices.json`.
+    private func sendPushRegistration() {
+        guard let registration = pushRegistration else { return }
+        enqueue { try? await $0.registerPush(token: registration.token, environment: registration.environment,
+                                              bundleID: registration.bundleID) }
     }
 
     private func replace(_ list: [SessionInfo]) {

@@ -409,3 +409,30 @@ import TetherUI
 struct NoAnswers: ApprovalAnswering {
     func sendApprovalAnswer(_ answer: ApprovalAnswer) async throws {}
 }
+
+// MARK: - E03 story 4: Settings → Notifications, iPhone push
+
+struct StubPushControl: PushKeyControl {
+    func importKey(keyID: String, teamID: String, privateKeyPEM: String) async throws {}
+    func status() async throws -> HostPushStatus {
+        HostPushStatus(requestID: .makeV7(), state: .ready, keyID: "KEY1234567", teamID: "TEAM123456")
+    }
+}
+
+@MainActor @Suite struct PushSettingsTests {
+    @Test func thePushRowRendersAndReadsReadyFromTheHost() async {
+        let model = PushKeyModel(control: StubPushControl())
+        await model.refresh()
+        #expect(model.headline == "Push ready")
+        let view = NSHostingView(rootView: NotificationsSettingsView(
+            notifier: ApprovalNotifier(center: InertNotificationCenter()), pushKey: model))
+        view.frame = NSRect(x: 0, y: 0, width: 540, height: 440)
+        view.layoutSubtreeIfNeeded()
+        #expect(view.fittingSize.width > 0)
+    }
+
+    /// Hosted by XCTest the controller never launches, so there is no link and no push row model.
+    @Test func noLinkNoPushModel() {
+        #expect(AppController().pushKey == nil)
+    }
+}

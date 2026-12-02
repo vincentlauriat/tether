@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import TetherCore
 import TetherUI
 
@@ -14,13 +15,13 @@ struct SettingsView: View {
                 DevicesSettingsView(controller: controller)
             }
             Tab("Notifications", systemImage: "bell.badge", value: SettingsTab.notifications) {
-                NotificationsSettingsView(notifier: controller.notifier)
+                NotificationsSettingsView(notifier: controller.notifier, pushKey: controller.pushKey)
             }
             Tab("Agents", systemImage: "cpu", value: SettingsTab.agents) {
                 AgentsSettingsView(hooks: controller.hooks)
             }
         }
-        .frame(width: 520, height: 360)
+        .frame(width: 540, height: 440)
     }
 }
 
@@ -118,36 +119,97 @@ struct OpenSessionView: View {
 /// arrives with the cockpit closed, and a warning when notifications are off.
 struct NotificationsSettingsView: View {
     let notifier: ApprovalNotifier
+    let pushKey: PushKeyModel?
 
     var body: some View {
         Form {
-            switch notifier.permission {
-            case .allowed:
-                Label("An approval that arrives while the cockpit is closed shows a notification.",
-                      systemImage: "bell")
-            case .notDetermined:
-                Label("Tether asks the first time an approval arrives while the cockpit is closed.",
-                      systemImage: "bell")
-            case .denied:
-                Label {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Notifications are off.")
-                        Text("You'll see approvals only in the menu bar, where the icon shows an orange dot while one "
-                             + "is pending, and in the cockpit.")
-                            .font(.callout).foregroundStyle(.secondary)
+            Section("On this Mac") {
+                switch notifier.permission {
+                case .allowed:
+                    Label("An approval that arrives while the cockpit is closed shows a notification.",
+                          systemImage: "bell")
+                case .notDetermined:
+                    Label("Tether asks the first time an approval arrives while the cockpit is closed.",
+                          systemImage: "bell")
+                case .denied:
+                    Label {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Notifications are off.")
+                            Text("You'll see approvals only in the menu bar, where the icon shows an orange dot while one "
+                                 + "is pending, and in the cockpit.")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(SessionStatus.Tone.approval.color)
                     }
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(SessionStatus.Tone.approval.color)
+                    Button("Open Notification Settings…") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
                 }
-                Button("Open Notification Settings…") {
-                    if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
-                        NSWorkspace.shared.open(url)
-                    }
+            }
+            Section("iPhone push") {
+                if let pushKey {
+                    PushKeySection(model: pushKey)
+                } else {
+                    Text("The Tether host isn't running.").foregroundStyle(.secondary)
                 }
             }
         }
         .formStyle(.grouped)
         .task { await notifier.refresh() }
+        .task { await pushKey?.refresh() }
+    }
+}
+
+/// Settings → Notifications, iPhone push (E03 story 4 AC1; EXPERIENCE.md#mac): the APNs key that lets this Mac
+/// send content-free alerts to the paired iPhone. The `.p8` goes to tetherd (`host.key_import`), which keeps it in
+/// the login Keychain only; this window never shows or keeps the key.
+struct PushKeySection: View {
+    @Bindable var model: PushKeyModel
+
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(model.headline)
+                if !model.detail.isEmpty {
+                    Text(model.detail).font(.callout).foregroundStyle(.secondary)
+                }
+            }
+        } icon: {
+            switch model.state {
+            case .ready: Image(systemName: "checkmark.circle.fill").foregroundStyle(SessionStatus.Tone.running.color)
+            case .rejected: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(SessionStatus.Tone.error.color)
+            default: Image(systemName: "iphone.radiowaves.left.and.right").foregroundStyle(.secondary)
+            }
+        }
+        TextField("Team ID", text: $model.teamID, prompt: Text("10 characters"))
+        TextField("Key ID", text: $model.keyID, prompt: Text("10 characters"))
+        HStack {
+            Text(model.keyFile?.lastPathComponent ?? "No key file chosen")
+                .foregroundStyle(model.keyFile == nil ? .secondary : .primary)
+                .lineLimit(1).truncationMode(.middle)
+            Spacer()
+            Button("Choose .p8 File…") { choose() }
+            Button(model.state == .notConfigured ? "Import" : "Import New Key") { Task { await model.importKey() } }
+                .disabled(!model.canImport)
+                .keyboardShortcut(.defaultAction)
+        }
+        if model.busy { ProgressView().controlSize(.small) }
+        if let error = model.errorMessage {
+            Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(SessionStatus.Tone.error.color)
+        }
+    }
+
+    private func choose() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose your APNs key"
+        panel.message = "The AuthKey_….p8 file from Apple Developer → Keys."
+        panel.allowedContentTypes = [UTType(filenameExtension: "p8") ?? .data]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        if panel.runModal() == .OK { model.keyFile = panel.url }
     }
 }

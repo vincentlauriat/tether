@@ -186,6 +186,14 @@ public final class PairedHostsModel {
     @ObservationIgnored public var announce: (@MainActor (String) -> Void)? {
         didSet { for link in links.values { link.announce = announce } }
     }
+    /// This device's APNs token (E03 story 4): every link sends it after each `Welcome` (`PushRegister`).
+    @ObservationIgnored public var pushRegistration: PushRegister? {
+        didSet { for link in links.values { link.pushRegistration = pushRegistration } }
+    }
+    /// A host's link went live (a `Welcome`), with its host id.
+    @ObservationIgnored public var onLinkLive: (@MainActor (String) -> Void)? {
+        didSet { for link in links.values { link.onLive = onLinkLive } }
+    }
 
     /// Failed attempts after which the host shows as asleep or offline.
     public static let offlineAfter = 2
@@ -236,6 +244,8 @@ public final class PairedHostsModel {
                     let link = RemoteHostLink(hostID: host.hostID, name: host.name, metrics: metrics)
                     link.onDisconnected = { [weak self] hostID in self?.connectionEnded(hostID) }
                     link.announce = announce
+                    link.pushRegistration = pushRegistration
+                    link.onLive = onLinkLive
                     links[host.hostID] = link
                 }
             }

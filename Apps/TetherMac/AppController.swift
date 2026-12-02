@@ -24,6 +24,8 @@ final class AppController {
     @ObservationIgnored private(set) lazy var terminals = TerminalWindows(controller: self)
     /// Settings → Devices and the pairing panel (story 1.9); `nil` until the link exists.
     private(set) var devices: DevicesListModel?
+    /// Settings → Notifications, iPhone push (E03 story 4); `nil` until the link exists.
+    private(set) var pushKey: PushKeyModel?
     @ObservationIgnored private(set) var pairingWindow: PairingWindowController?
     /// argv of the sessions this app started, for Restart (`SessionInfo` carries no argv).
     @ObservationIgnored private var startedArgv: [WireID: [String]] = [:]
@@ -118,6 +120,7 @@ final class AppController {
         }
         self.link = link
         devices = DevicesListModel(control: HostLinkPairingControl(link: link))
+        pushKey = PushKeyModel(control: HostLinkPushKeyControl(link: link))
         link.start()
         Task { await notifier.refresh() }
         // History older than 24 h leaves the Inbox even when no window redraws.
@@ -146,6 +149,7 @@ final class AppController {
 
     private func connected(_ model: HostMenuModel) {
         openOnLaunchIfAsked()
+        Task { await pushKey?.refresh() }
         let decision = model.updateDecision(appVersion: Self.appBuild)
         switch decision {
         case .upToDate:

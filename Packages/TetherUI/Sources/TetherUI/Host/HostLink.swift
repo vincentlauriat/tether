@@ -154,6 +154,20 @@ public final class HostLink {
         try await connection.revokeDevice(id)
     }
 
+    // MARK: - Push key (E03 story 4)
+
+    /// `host.key_import`: the owner's APNs key goes to tetherd, which keeps it only in its Keychain.
+    public func importAPNsKey(keyID: String, teamID: String, privateKeyPEM: String) async throws {
+        guard let connection else { throw HostConnectionError.notConnected }
+        try await connection.importAPNsKey(keyID: keyID, teamID: teamID, privateKeyPEM: privateKeyPEM)
+    }
+
+    /// `host.push_status_get`.
+    public func pushStatus() async throws -> HostPushStatus {
+        guard let connection else { throw HostConnectionError.notConnected }
+        return try await connection.pushStatus()
+    }
+
     // MARK: - Connection
 
     private func connectOnce() async {
@@ -320,4 +334,19 @@ public struct HostLinkPairingControl: PairingControl {
     public func cancelPairingCode() async throws { try await link.cancelPairingCode() }
     public func pairedDevices() async throws -> [PairedDeviceRow] { try await link.pairedDevices() }
     public func revokeDevice(_ id: String) async throws { try await link.revokeDevice(id) }
+}
+
+/// The Settings → Notifications push row over the local link.
+public struct HostLinkPushKeyControl: PushKeyControl {
+    private let link: HostLink
+
+    public init(link: HostLink) {
+        self.link = link
+    }
+
+    public func importKey(keyID: String, teamID: String, privateKeyPEM: String) async throws {
+        try await link.importAPNsKey(keyID: keyID, teamID: teamID, privateKeyPEM: privateKeyPEM)
+    }
+
+    public func status() async throws -> HostPushStatus { try await link.pushStatus() }
 }
