@@ -40,9 +40,25 @@ public enum HostConnectionError: Error, Sendable, Equatable {
     /// The host answered with this error.
     case rejected(ProtocolError)
     case transport(UnixSocketError)
+    /// Remote: no stored address completed a mutual-TLS handshake with the pinned host (offline, or another host).
+    case unreachable
+    /// Remote: the pinned host completed the handshake, then refused this device before `Welcome` (closed the
+    /// connection, or answered `auth.unauthorized`): the device was removed on the Mac (pairing-v1 §7).
+    case refusedByHost
+    /// Remote: `Welcome.host_id` is not the pinned host's id.
+    case wrongHost
 }
 
-/// The client's connection to a host (AD-3): today the local Unix socket, later TCP + TLS (story 1.8).
+/// A byte stream `HostConnection` can queue frames on without waiting (Unix socket or mutual TLS).
+protocol FrameChannel: TSPByteStream {
+    func send(_ data: Data)
+}
+
+extension UnixSocketConnection: FrameChannel {}
+extension TLSConnection: FrameChannel {}
+
+/// The client's connection to a host (AD-3): the local Unix socket (the Mac app) or mutual TLS 1.3 to a paired host
+/// (the iPhone, `connect(to:pin:identity:)`).
 ///
 /// - Output: per session it tracks `renderedOffset` (exclusive) and drops bytes below it, so a resend or a frame
 ///   still in flight from an earlier attachment is never rendered twice; a frame starting above it is a protocol
@@ -53,7 +69,7 @@ public enum HostConnectionError: Error, Sendable, Equatable {
 public actor HostConnection {
     /// Port the client dials on the host (TCP transport, story 1.8).
     public nonisolated let port: UInt16
-    /// `Hello.device_id`. The Unix socket is always the local device.
+    /// `Hello.device_id` on the Unix socket (always the local device). A remote connection sends its identity's id.
     public nonisolated let deviceID: String
     public nonisolated let appVersion: String
     /// Everything received, in order. Never finishes: one stream across reconnects.
@@ -65,8 +81,10 @@ public actor HostConnection {
     private nonisolated let eventsContinuation: AsyncStream<ClientEvent>.Continuation
     private let logger = Logger(subsystem: TetherConstants.logSubsystem, category: "client")
 
-    private var socket: UnixSocketConnection?
-    private var socketPath: String?
+    private var socket: (any FrameChannel)?
+    private var endpoint: Endpoint?
+    /// The `host_id` the next `Welcome` must carry (remote connections), else `nil`.
+    private var expectedHostID: String?
     private var generation: UInt64 = 0
     private var tasks: [Task<Void, Never>] = []
     private var handshake: Handshake = .idle
@@ -79,6 +97,11 @@ public actor HostConnection {
     public private(set) var welcome: Welcome?
     /// Frames that started past the rendered offset (protocol errors); tests expect 0.
     public private(set) var gapCount = 0
+
+    private enum Endpoint {
+        case unix(String)
+        case remote(PairedHost, pin: Data, identity: TLSIdentity)
+    }
 
     private enum Handshake {
         case idle
@@ -127,8 +150,43 @@ public actor HostConnection {
         } catch {
             throw .transport(error)
         }
+        endpoint = .unix(socketPath)
+        expectedHostID = nil
+        return try await start(socket, deviceID: deviceID, resume: resume)
+    }
+
+    /// Dials a paired host over mutual TLS 1.3 (AD-5, AD-9): races its stored addresses pinning `pin`, presents
+    /// `identity`, sends `Hello` with `identity.id` and accepts only a `Welcome` whose `host_id` is `host.hostID`.
+    ///
+    /// - Throws: `unreachable` when no address completes the handshake; `refusedByHost` when the host ends the
+    ///   connection (or answers `auth.unauthorized`) before `Welcome`, which is how a revoked device learns it;
+    ///   `wrongHost` on another `host_id`.
+    @discardableResult
+    public func connect(to host: PairedHost, pin: Data, identity: TLSIdentity, resume: [ResumeCursor] = [],
+                        stagger: Duration = AddressRace.stagger,
+                        timeout: Duration = .seconds(10)) async throws(HostConnectionError) -> Welcome {
+        guard socket == nil else { throw .alreadyConnected }
+        let connection: TLSConnection
+        do {
+            connection = try await AddressRace.connect(addresses: host.addresses, port: host.port, identity: identity,
+                                                       hostPin: pin, stagger: stagger, timeout: timeout)
+        } catch {
+            throw .unreachable
+        }
+        endpoint = .remote(host, pin: pin, identity: identity)
+        expectedHostID = host.hostID
+        do {
+            return try await start(connection, deviceID: identity.id, resume: resume)
+        } catch .connectionClosed {
+            throw .refusedByHost
+        } catch .rejected(let error) where error.code == TetherError.unauthorized.wireCode {
+            throw .refusedByHost
+        }
+    }
+
+    private func start(_ socket: any FrameChannel, deviceID: String,
+                       resume: [ResumeCursor]) async throws(HostConnectionError) -> Welcome {
         self.socket = socket
-        self.socketPath = socketPath
         generation += 1
         let generation = generation
         handshake = .waiting(nil)
@@ -154,11 +212,16 @@ public actor HostConnection {
     /// one's rendered offset and lowest unacked `in_seq`.
     @discardableResult
     public func reconnect() async throws(HostConnectionError) -> Welcome {
-        guard let socketPath else { throw .notConnected }
+        guard let endpoint else { throw .notConnected }
         let resume = streams.filter(\.value.attached).map { id, stream in
             ResumeCursor(sessionID: id, outAck: stream.outNext, inNext: stream.lowestUnacked)
         }.sorted { $0.sessionID.string < $1.sessionID.string }
-        return try await connect(socketPath: socketPath, resume: resume)
+        switch endpoint {
+        case .unix(let socketPath):
+            return try await connect(socketPath: socketPath, resume: resume)
+        case .remote(let host, let pin, let identity):
+            return try await connect(to: host, pin: pin, identity: identity, resume: resume)
+        }
     }
 
     /// Closes the connection. Session state (offsets, unacked input, attachments) is kept for `reconnect()`.
@@ -194,7 +257,7 @@ public actor HostConnection {
         }
     }
 
-    private func readLoop(_ socket: UnixSocketConnection, generation: UInt64) async {
+    private func readLoop(_ socket: any FrameChannel, generation: UInt64) async {
         var decoder = FrameDecoder()
         reading: while let data = await socket.read() {
             decoder.append(data)
@@ -382,6 +445,13 @@ public actor HostConnection {
     private func handle(_ message: TSPMessage) {
         switch message {
         case .welcome(let welcome):
+            if let expectedHostID, welcome.hostID != expectedHostID {
+                // Not the pinned host: nothing of it reaches the app.
+                logger.error("closing: Welcome from an unexpected host_id")
+                finishHandshake(.failure(.wrongHost))
+                connectionEnded(generation: generation)
+                return
+            }
             finishHandshake(.success(welcome))
             eventsContinuation.yield(.welcome(welcome))
         case .error(let error):

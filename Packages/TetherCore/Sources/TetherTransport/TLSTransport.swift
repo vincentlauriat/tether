@@ -159,6 +159,13 @@ public final class TLSConnection: TSPByteStream, @unchecked Sendable {
         }
     }
 
+    /// Queues `data` without waiting: `NWConnection` sends in call order, so frames never interleave or reorder.
+    /// Dropped once closed; a send error surfaces as the end of `read()`.
+    public func send(_ data: Data) {
+        guard !closed.withLock({ $0 }) else { return }
+        connection.send(content: data, completion: .contentProcessed { _ in })
+    }
+
     public func close() {
         let wasClosed = closed.withLock { closed in
             defer { closed = true }
