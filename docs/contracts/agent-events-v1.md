@@ -85,6 +85,13 @@ Notes:
   the hook-silent mark (§4) covers the `working` case.
 - An approval answered at the local prompt leaves `waiting_for_approval` on the tool's `PostToolUse` (allowed) or
   on the next prompt.
+- An Approval answered on a device (Tether's `ApprovalBroker`, approved or denied) leaves `waiting_for_approval`
+  for `working` at once, once no other Approval of that session is pending: the broker applies
+  `AgentStateMachine.approvalAnswered()` and the host sends `SessionUpdate{agent_state: working}` (the
+  `approval_resolved` event itself stays "unchanged" in the table above). Every cockpit row and the Mac's menu bar dot
+  then stop showing Needs approval (AD-12). An `expired` or `cancelled` Approval leaves the state: the hook returned no
+  decision and Claude Code's local prompt is showing, so the owner is still needed at the Mac (EXPERIENCE.md's diagram
+  also lists `expired`; the host keeps Needs approval for that reason).
 
 ## 4. Hook-silent mark
 

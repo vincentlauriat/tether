@@ -79,6 +79,23 @@ import Testing
         }
     }
 
+    @Test func anAnsweredApprovalLeavesOnlyWaitingForApproval() {
+        var machine = AgentStateMachine()
+        machine.apply(.permissionRequested)
+        #expect(machine.approvalAnswered() == .working && machine.state == .working)
+        #expect(machine.approvalAnswered() == nil, "already working")
+        for kind in [EventKind.inputNeeded, .turnFinished, .sessionEnded] {
+            var other = AgentStateMachine()
+            other.apply(kind)
+            let before = other.state
+            #expect(other.approvalAnswered() == nil && other.state == before, "\(kind.rawValue) is unchanged")
+        }
+        var exited = AgentStateMachine()
+        exited.apply(.permissionRequested)
+        exited.ptyExited()
+        #expect(exited.approvalAnswered() == nil && exited.state == .done)
+    }
+
     @Test func eventMessageCarriesTheEvent() throws {
         let sid = WireID.makeV7()
         let event = AgentEvent(eventID: WireID.makeV7(), sessionID: sid, agentKind: .claudeCode, kind: .toolFinished,

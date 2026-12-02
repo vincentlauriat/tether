@@ -33,6 +33,16 @@ public struct AgentStateMachine: Sendable, Equatable {
         return next
     }
 
+    /// An Approval of this session was approved or denied on a device and none is left pending: the agent goes on
+    /// (the tool runs, or Claude Code reads the denial), so `waiting_for_approval` becomes `working`. Any other state
+    /// is unchanged. Returns `.working` when the state changed (`docs/contracts/agent-events-v1.md` §3).
+    @discardableResult
+    public mutating func approvalAnswered() -> AgentStateName? {
+        guard !processExited, state == .waitingForApproval else { return nil }
+        state = .working
+        return .working
+    }
+
     /// The session's PTY child exited; returns `.done` when the state changed.
     @discardableResult
     public mutating func ptyExited() -> AgentStateName? {

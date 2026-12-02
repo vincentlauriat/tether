@@ -321,6 +321,12 @@ public actor ApprovalBroker {
         if let resolvedByName { attrs["resolved_by_name"] = .string(ClaudeAdapter.clip(resolvedByName)) }
         await log.append(event(.approvalResolved, request: request, attrs: attrs))
         await outlet?.deliver(.approvalResolved(resolved))
+        // Approved or denied on a device: Claude Code goes on, so the session leaves `waiting_for_approval` now
+        // rather than at its next hook event (every cockpit row and the Mac's menu bar dot follow the host's state,
+        // AD-12). Expired and cancelled leave it: the local prompt is showing, the owner is still needed at the Mac.
+        if case .decided = resolution, !pending.values.contains(where: { $0.request.sessionID == request.sessionID }) {
+            await registry.session(request.sessionID)?.approvalAnswered()
+        }
         logger.info("approval \(request.requestID.string, privacy: .public) \(resolution.outcome.rawValue, privacy: .public)")
     }
 

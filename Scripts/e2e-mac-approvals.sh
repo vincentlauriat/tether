@@ -213,9 +213,10 @@ check_body 3 allow
 wait_for 20 "the Mac's answered-elsewhere card" mac_line "^card	$RID3	Write	Already approved on Test iPhone at .*	buttons=false"
 mac "approve $RID3"; sleep 1
 mac_line "^card	$RID3	Write	Already approved on Test iPhone" || { echo "e2e: the Mac re-answered" >&2; exit 1; }
-# The badge counts pending approvals only. (The glyph's dot may stay: the session's host agent state is still
-# waiting_for_approval until Claude Code posts its next event, and Needs approval sessions light it, story 4.1.)
+# The badge counts pending approvals only, and the glyph's dot goes out: the host moved the session from
+# waiting_for_approval to working when the phone answered (story 4.3), without waiting for Claude Code's next event.
 mac_line "^badge	0" || { echo "e2e: the badge did not clear" >&2; cat "$SCRIPT/approvals.txt" >&2; exit 1; }
+wait_for 10 "the menu bar dot to go out" mac_line "^glyph	normal"
 echo "e2e: answered on the phone: the Mac reads \"$(grep "^card	$RID3" "$SCRIPT/approvals.txt" | cut -f4)\", badge 0"
 mac "select $RID3"; sleep 1.5
 capture "$WORK/mac-approval-3-answered-elsewhere.png"

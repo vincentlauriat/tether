@@ -166,6 +166,15 @@ public actor SessionActor {
         return true
     }
 
+    /// The `ApprovalBroker` resolved this session's last pending Approval as approved or denied: the agent leaves
+    /// `waiting_for_approval` for `working` (a `SessionUpdate`, and the hook-silent timer arms as for any `working`).
+    public func approvalAnswered() {
+        guard !finalized, processStatus == nil, var machine = agent, machine.approvalAnswered() != nil else { return }
+        agent = machine
+        armSilenceTimer()
+        onChange(SessionUpdate(sessionID: id, agentState: machine.state))
+    }
+
     /// Sends bytes to the child's terminal.
     public func write(_ data: Data) throws(HostSessionError) {
         guard !finalized, !shuttingDown else { throw .sessionExited }

@@ -140,7 +140,8 @@ tether-hooks uninstall [--settings-path P] [--port N] [--json] [--dry-run | --ye
 
 Implemented by `ApprovalBroker` (`Packages/TetherHost/Sources/TetherHost/Agent/ApprovalBroker.swift`, an actor,
 AD-14). A `PermissionRequest` for a live hosted session is first folded into agent state (`permission_requested`,
-so the session shows `waiting_for_approval` either way), then:
+so the session shows `waiting_for_approval` either way; an `approve` or `deny` answer moves it back to `working`
+when no other Approval of the session is pending, `agent-events-v1.md` §3), then:
 
 **No decision at once** (200, empty; the local prompt shows) when any of these holds (AD-10):
 - the session header is missing, empty, unknown or names an exited session (§4);

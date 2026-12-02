@@ -401,6 +401,75 @@ let allowBody = #"{"hookSpecificOutput":{"decision":{"behavior":"allow"},"hookEv
     }
 }
 
+/// The session leaves `waiting_for_approval` when a device answers (the Mac's menu bar dot and every cockpit row
+/// follow `agent_state`, epic-multi-agent-cockpit story 3), not at Claude Code's next hook event.
+@Suite(.serialized) struct ApprovalAgentStateTests {
+    func agentState(_ session: SessionActor, becomes state: AgentStateName) async throws -> AgentStateName? {
+        for _ in 0..<100 {
+            if await session.info.agentState == state { return state }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return await session.info.agentState
+    }
+
+    @Test func anAnsweredApprovalPutsTheSessionBackToWorking() async throws {
+        try await withApprovalRig { rig in
+            let session = try await rig.host.catSession()
+            let phone = try await rig.connect(0)
+            defer { phone.close() }
+            for decision in [ApprovalDecision.approve, .deny] {
+                let post = rig.permission(session.id)
+                let request = try await phone.approvalRequest()
+                #expect(await session.info.agentState == .waitingForApproval)
+                try await phone.answer(request, decision)
+                _ = try await post.value
+                #expect(try await agentState(session, becomes: .working) == .working, "after \(decision)")
+                let update = try await phone.next("SessionUpdate working") { message -> SessionUpdate? in
+                    if case .sessionUpdate(let u) = message, u.sessionID == session.id, u.agentState == .working {
+                        return u
+                    }
+                    return nil
+                }
+                #expect(update.agentState == .working)
+            }
+        }
+    }
+
+    @Test func aSecondPendingApprovalKeepsTheSessionWaiting() async throws {
+        try await withApprovalRig { rig in
+            let session = try await rig.host.catSession()
+            let phone = try await rig.connect(0)
+            defer { phone.close() }
+            let first = rig.permission(session.id)
+            let one = try await phone.approvalRequest()
+            let second = rig.permission(session.id)
+            let two = try await phone.approvalRequest()
+            try await phone.answer(one, .approve)
+            _ = try await first.value
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(await session.info.agentState == .waitingForApproval, "one Approval is still pending")
+            try await phone.answer(two, .approve)
+            _ = try await second.value
+            #expect(try await agentState(session, becomes: .working) == .working)
+        }
+    }
+
+    @Test func anExpiredApprovalLeavesTheLocalPromptWaiting() async throws {
+        try await withApprovalRig(hookTimeout: .seconds(31)) { rig in
+            let session = try await rig.host.catSession()
+            let phone = try await rig.connect(0)
+            defer { phone.close() }
+            let post = rig.permission(session.id)
+            _ = try await phone.approvalRequest()
+            _ = try await post.value
+            let resolved = try await phone.approvalResolved()
+            #expect(resolved.outcome == .expired)
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(await session.info.agentState == .waitingForApproval)
+        }
+    }
+}
+
 // MARK: - Expiry and cancellation
 
 @Suite(.serialized) struct ApprovalExpiryTests {
