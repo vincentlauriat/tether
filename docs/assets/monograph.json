@@ -1,0 +1,615 @@
+{
+  "name": "Tether",
+  "no": "41",
+  "repo": "vincentlauriat/tether",
+  "url": "https://vincentlauriat.github.io/tether/",
+  "accent": "#0b6f68",
+  "meta": {
+    "title": "Tether — Your coding agents on your Mac, within reach of your iPhone",
+    "description": "Tether keeps Claude Code and shell sessions alive on your Mac in its own persistent terminals, and lets you watch, resume and approve them from an iPhone, iPad or the Mac itself — over LAN or Tailscale, with mutual TLS and no server in between. Open source (MIT), in development.",
+    "favicon": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%230b6f68'/%3E%3Cpath d='M28 36l14 14-14 14' fill='none' stroke='white' stroke-width='8' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M50 66h22' stroke='white' stroke-width='8' stroke-linecap='round'/%3E%3C/svg%3E"
+  },
+  "role": {
+    "en": "Remote cockpit for coding agents · in development",
+    "fr": "Cockpit distant pour agents de code · en développement",
+    "zh": "程式代理的遠端駕駛艙 · 開發中"
+  },
+  "thesis": {
+    "en": "Your coding agents keep running on the Mac. You keep them within reach.",
+    "fr": "Vos agents de code tournent sur le Mac. Vous les gardez à portée de main.",
+    "zh": "你的程式代理在 Mac 上持續執行，而你隨時掌握它們。"
+  },
+  "lede": {
+    "en": "A Mac daemon keeps Claude Code and shell sessions alive in its own terminals — <b>no tmux</b>. The iPhone, iPad and Mac apps attach to them over your LAN or Tailscale, resume exactly where they left off, show which agent needs you, and let you answer its permission requests. <b>No Tether server, no account.</b>",
+    "fr": "Un démon sur le Mac garde les sessions Claude Code et shell vivantes dans ses propres terminaux — <b>sans tmux</b>. Les apps iPhone, iPad et Mac s'y rattachent par le réseau local ou Tailscale, reprennent exactement où elles en étaient, montrent quel agent vous attend et vous laissent répondre à ses demandes d'autorisation. <b>Aucun serveur Tether, aucun compte.</b>",
+    "zh": "Mac 上的常駐程式在自己的終端機中保持 Claude Code 與 shell 工作階段持續運作——<b>不需要 tmux</b>。iPhone、iPad 與 Mac app 透過區域網路或 Tailscale 連上這些工作階段，從中斷處原樣接續，顯示哪個代理在等你，並讓你回覆它的權限請求。<b>沒有 Tether 伺服器，也不需要帳號。</b>"
+  },
+  "actions": [
+    {
+      "primary": true,
+      "href": "#guide",
+      "label": {
+        "en": "Build from source",
+        "fr": "Compiler depuis les sources",
+        "zh": "從原始碼建置"
+      }
+    },
+    {
+      "href": "https://github.com/vincentlauriat/tether",
+      "label": {
+        "en": "View on GitHub",
+        "fr": "Voir sur GitHub",
+        "zh": "在 GitHub 上檢視"
+      }
+    }
+  ],
+  "facts": [
+    {
+      "k": {
+        "en": "Status",
+        "fr": "État",
+        "zh": "狀態"
+      },
+      "v": {
+        "en": "v1 in development · no release yet",
+        "fr": "v1 en développement · pas encore de version publiée",
+        "zh": "v1 開發中 · 尚未發行"
+      }
+    },
+    {
+      "k": {
+        "en": "Host",
+        "fr": "Hôte",
+        "zh": "主機"
+      },
+      "v": "macOS 27"
+    },
+    {
+      "k": {
+        "en": "Clients",
+        "fr": "Clients",
+        "zh": "用戶端"
+      },
+      "v": {
+        "en": "iPhone, iPad, iPhone Duo (iOS 27) and the Mac itself",
+        "fr": "iPhone, iPad, iPhone Duo (iOS 27) et le Mac lui-même",
+        "zh": "iPhone、iPad、iPhone Duo（iOS 27）以及 Mac 本身"
+      }
+    },
+    {
+      "k": {
+        "en": "Agents",
+        "fr": "Agents",
+        "zh": "代理"
+      },
+      "v": {
+        "en": "Claude Code (hooks and approvals); any command as a session",
+        "fr": "Claude Code (hooks et autorisations) ; n'importe quelle commande comme session",
+        "zh": "Claude Code（hooks 與核准）；任何指令皆可作為工作階段"
+      }
+    },
+    {
+      "k": {
+        "en": "Licence",
+        "fr": "Licence",
+        "zh": "授權"
+      },
+      "v": {
+        "en": "Open source (MIT)",
+        "fr": "Open source (MIT)",
+        "zh": "開放原始碼（MIT）"
+      }
+    }
+  ],
+  "opener": {
+    "h": {
+      "en": "Leave the desk, keep the agents",
+      "fr": "Quitter le bureau, garder les agents",
+      "zh": "離開座位，代理照常運作"
+    },
+    "p": {
+      "en": "Four things, done natively on Apple platforms, with nothing in between your devices but Apple's push service.",
+      "fr": "Quatre choses, faites nativement sur les plateformes Apple, sans rien entre vos appareils que le service de notifications d'Apple.",
+      "zh": "四件事，以原生方式在 Apple 平台上完成，你的裝置之間除了 Apple 推播服務之外別無他物。"
+    }
+  },
+  "features": [
+    {
+      "h": {
+        "en": "Sessions that do not die",
+        "fr": "Des sessions qui ne meurent pas",
+        "zh": "不會中斷的工作階段"
+      },
+      "p": {
+        "en": "<code>tetherd</code>, a LaunchAgent shipped inside the Mac app, owns the terminals. Sessions survive a closed app, a dropped connection, Mac sleep and a network change. No tmux, screen or Herdr.",
+        "fr": "<code>tetherd</code>, un LaunchAgent livré dans l'app Mac, possède les terminaux. Les sessions survivent à une app fermée, une connexion perdue, la mise en veille du Mac et un changement de réseau. Ni tmux, ni screen, ni Herdr.",
+        "zh": "<code>tetherd</code> 是隨 Mac app 提供的 LaunchAgent，由它持有終端機。即使 app 關閉、連線中斷、Mac 睡眠或網路切換，工作階段都會保留。不需要 tmux、screen 或 Herdr。"
+      }
+    },
+    {
+      "h": {
+        "en": "Resume where you were",
+        "fr": "Reprendre où l'on en était",
+        "zh": "從原處接續"
+      },
+      "p": {
+        "en": "Every output byte is numbered. Coming back, the app gets exactly the bytes it missed from an 8 MiB ring per session, or a repaint of the current screen when the gap is larger. Keystrokes are never typed twice.",
+        "fr": "Chaque octet de sortie est numéroté. Au retour, l'app reçoit exactement les octets manqués, depuis un anneau de 8 Mio par session, ou un redessin de l'écran courant quand l'écart est plus grand. Une frappe n'est jamais envoyée deux fois.",
+        "zh": "每個輸出位元組都有編號。回來時，app 會從每個工作階段 8 MiB 的環狀緩衝區取得剛好錯過的位元組；差距更大時則重繪目前畫面。按鍵絕不會重複送出。"
+      }
+    },
+    {
+      "h": {
+        "en": "One glance: which agent needs me",
+        "fr": "D'un coup d'œil : quel agent m'attend",
+        "zh": "一眼看出哪個代理需要我"
+      },
+      "p": {
+        "en": "A cockpit on the Mac, iPhone and iPad lists every session by attention: needs approval, waiting for input, error, running, idle, done. Claude Code hooks feed the state.",
+        "fr": "Un cockpit sur Mac, iPhone et iPad liste chaque session par ordre d'attention : autorisation demandée, attente de saisie, erreur, en cours, au repos, terminée. Les hooks de Claude Code alimentent l'état.",
+        "zh": "Mac、iPhone 與 iPad 上的駕駛艙依需要關注的程度列出每個工作階段：待核准、等待輸入、錯誤、執行中、閒置、已完成。狀態來自 Claude Code 的 hooks。"
+      }
+    },
+    {
+      "h": {
+        "en": "Approve from the phone",
+        "fr": "Autoriser depuis le téléphone",
+        "zh": "從手機核准"
+      },
+      "p": {
+        "en": "A Claude Code permission request is held by the Mac and shown in full on every paired device. The first valid answer wins. If nobody can answer, Claude Code shows its normal prompt: nothing is ever approved on its own.",
+        "fr": "Une demande d'autorisation de Claude Code est retenue par le Mac et affichée en entier sur chaque appareil appairé. La première réponse valide l'emporte. Si personne ne peut répondre, Claude Code affiche son invite habituelle : rien n'est jamais autorisé tout seul.",
+        "zh": "Claude Code 的權限請求由 Mac 暫存，並完整顯示在每台已配對裝置上。第一個有效回覆生效。若無人能回覆，Claude Code 會顯示它平常的提示：絕不會自動核准任何事。"
+      }
+    },
+    {
+      "h": {
+        "en": "Push without a server",
+        "fr": "Des notifications sans serveur",
+        "zh": "無需伺服器的推播"
+      },
+      "p": {
+        "en": "The Mac calls Apple's APNs itself with your own key. Alerts carry no content — only “A session needs your approval” — and the decision is made in the app.",
+        "fr": "Le Mac appelle lui-même l'APNs d'Apple avec votre propre clé. Les alertes ne contiennent rien — seulement « A session needs your approval » — et la décision se prend dans l'app.",
+        "zh": "Mac 以你自己的金鑰直接呼叫 Apple 的 APNs。通知不含任何內容——只有「A session needs your approval」——決定則在 app 中做出。"
+      }
+    },
+    {
+      "h": {
+        "en": "Paired, pinned, private",
+        "fr": "Appairé, épinglé, privé",
+        "zh": "已配對、已釘選、私密"
+      },
+      "p": {
+        "en": "Pairing by QR code with a one-time code valid five minutes. Every connection is mutual TLS 1.3 with both certificates pinned. Devices can be revoked from the Mac at any time.",
+        "fr": "Appairage par QR code avec un code à usage unique valable cinq minutes. Chaque connexion est en TLS 1.3 mutuel, les deux certificats épinglés. Les appareils se révoquent depuis le Mac à tout moment.",
+        "zh": "以 QR code 配對，一次性代碼五分鐘內有效。每條連線都是雙向 TLS 1.3，雙方憑證皆已釘選。可隨時從 Mac 撤銷裝置。"
+      }
+    }
+  ],
+  "chapters": [
+    {
+      "id": "screens",
+      "h": {
+        "en": "On every screen",
+        "fr": "Sur chaque écran",
+        "zh": "每個螢幕上"
+      },
+      "p": {
+        "en": "Captures from the simulator and test runs, with a test host named “Smoke Mac”.",
+        "fr": "Captures du simulateur et des tests, avec un hôte de test nommé « Smoke Mac ».",
+        "zh": "擷取自模擬器與測試執行，測試主機名為「Smoke Mac」。"
+      },
+      "blocks": [
+        {
+          "type": "plates",
+          "items": [
+            {
+              "src": "assets/mac-cockpit.webp",
+              "w": 1600,
+              "h": 800,
+              "dark": true,
+              "alt": {
+                "en": "The Mac cockpit: eight sessions on a test host, the one needing approval first, then waiting for input, errors, running, idle, shell and done. The selected session shows its status, agent, directory and last activity.",
+                "fr": "Le cockpit Mac : huit sessions sur un hôte de test, celle qui attend une autorisation en tête, puis attente de saisie, erreurs, en cours, au repos, shell et terminée. La session choisie montre son état, son agent, son dossier et sa dernière activité.",
+                "zh": "Mac 駕駛艙：測試主機上的八個工作階段，需要核准的排在最前，其後依序是等待輸入、錯誤、執行中、閒置、shell 與已完成。選取的工作階段顯示其狀態、代理、目錄與最近活動。"
+              },
+              "caption": {
+                "en": "The Mac cockpit, sessions ordered by who needs you first.",
+                "fr": "Le cockpit Mac, les sessions classées selon qui vous attend en premier.",
+                "zh": "Mac 駕駛艙：工作階段依誰最需要你排序。"
+              },
+              "wide": true
+            },
+            {
+              "src": "assets/mac-approval.webp",
+              "w": 1600,
+              "h": 800,
+              "dark": true,
+              "wide": true,
+              "alt": {
+                "en": "A Claude Code approval on the Mac: the Bash command and its JSON input in full, the directory, and Deny and Approve buttons.",
+                "fr": "Une autorisation Claude Code sur le Mac : la commande Bash et son entrée JSON en entier, le dossier, et les boutons Refuser et Autoriser.",
+                "zh": "Mac 上的 Claude Code 核准：完整顯示 Bash 指令與其 JSON 輸入、目錄，以及拒絕與核准按鈕。"
+              },
+              "caption": {
+                "en": "On the Mac: the inbox and the full request.",
+                "fr": "Sur le Mac : la boîte de réception et la demande complète.",
+                "zh": "在 Mac 上：收件匣與完整請求。"
+              }
+            },
+            {
+              "src": "assets/iphone-sessions.webp",
+              "w": 600,
+              "h": 1305,
+              "alt": {
+                "en": "The iPhone sessions list: the session needing approval first with a Review button, then waiting for input, running, idle and a shell.",
+                "fr": "La liste des sessions sur iPhone : celle qui attend une autorisation en tête avec un bouton Review, puis attente de saisie, en cours, au repos et un shell.",
+                "zh": "iPhone 工作階段清單：待核准的排在最前並附 Review 按鈕，其後為等待輸入、執行中、閒置與 shell。"
+              },
+              "caption": {
+                "en": "iPhone: who needs you, first.",
+                "fr": "iPhone : qui vous attend, d'abord.",
+                "zh": "iPhone：誰需要你，排第一。"
+              }
+            },
+            {
+              "src": "assets/iphone-approval.webp",
+              "w": 600,
+              "h": 1305,
+              "alt": {
+                "en": "An approval card on the iPhone with the command, its input, Deny and Approve.",
+                "fr": "Une carte d'autorisation sur iPhone avec la commande, son entrée, Refuser et Autoriser.",
+                "zh": "iPhone 上的核准卡片，含指令、輸入內容、拒絕與核准。"
+              },
+              "caption": {
+                "en": "iPhone: decide with the whole request in view.",
+                "fr": "iPhone : décider en voyant toute la demande.",
+                "zh": "iPhone：看著完整請求做決定。"
+              }
+            },
+            {
+              "src": "assets/iphone-resume.webp",
+              "w": 600,
+              "h": 1305,
+              "alt": {
+                "en": "A live terminal on the iPhone after a reconnect, with the banner “Resumed. Nothing was lost.”",
+                "fr": "Un terminal en direct sur iPhone après une reconnexion, avec le bandeau « Resumed. Nothing was lost. »",
+                "zh": "重新連線後 iPhone 上的即時終端機，顯示橫幅「Resumed. Nothing was lost.」"
+              },
+              "caption": {
+                "en": "Resume: the missed output is replayed, byte for byte.",
+                "fr": "Reprise : la sortie manquée est rejouée, octet par octet.",
+                "zh": "接續：錯過的輸出逐位元組重播。"
+              }
+            },
+            {
+              "src": "assets/ipad-approval.webp",
+              "w": 900,
+              "h": 1296,
+              "alt": {
+                "en": "The iPad split view: inbox and sessions on the left, the approval card on the right.",
+                "fr": "La vue partagée de l'iPad : boîte de réception et sessions à gauche, la carte d'autorisation à droite.",
+                "zh": "iPad 分割畫面：左側為收件匣與工作階段，右側為核准卡片。"
+              },
+              "caption": {
+                "en": "iPad: sidebar and detail side by side.",
+                "fr": "iPad : barre latérale et détail côte à côte.",
+                "zh": "iPad：側邊欄與詳細內容並排。"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "stack",
+      "h": {
+        "en": "Tech stack",
+        "fr": "Pile technique",
+        "zh": "技術堆疊"
+      },
+      "blocks": [
+        {
+          "type": "table",
+          "head": [
+            {
+              "en": "Layer",
+              "fr": "Couche",
+              "zh": "層"
+            },
+            {
+              "en": "Choice",
+              "fr": "Choix",
+              "zh": "選擇"
+            }
+          ],
+          "rows": [
+            [
+              {
+                "en": "Language and UI",
+                "fr": "Langage et interface",
+                "zh": "語言與介面"
+              },
+              {
+                "en": "Swift 6 with complete strict concurrency, SwiftUI, Xcode 27.1, XcodeGen",
+                "fr": "Swift 6 en concurrence stricte complète, SwiftUI, Xcode 27.1, XcodeGen",
+                "zh": "Swift 6（完整嚴格並行檢查）、SwiftUI、Xcode 27.1、XcodeGen"
+              }
+            ],
+            [
+              {
+                "en": "Terminal",
+                "fr": "Terminal",
+                "zh": "終端機"
+              },
+              {
+                "en": "SwiftTerm 1.99.4 (MIT), vendored and pinned, on both client and host (headless screen)",
+                "fr": "SwiftTerm 1.99.4 (MIT), embarqué et figé, côté client et côté hôte (écran sans affichage)",
+                "zh": "SwiftTerm 1.99.4（MIT），內嵌並鎖定版本，用於用戶端與主機端（無頭畫面）"
+              }
+            ],
+            [
+              {
+                "en": "Host",
+                "fr": "Hôte",
+                "zh": "主機"
+              },
+              {
+                "en": "<code>tetherd</code> LaunchAgent (SMAppService), <code>forkpty</code> + <code>execve</code>, one actor per session",
+                "fr": "LaunchAgent <code>tetherd</code> (SMAppService), <code>forkpty</code> + <code>execve</code>, un acteur par session",
+                "zh": "<code>tetherd</code> LaunchAgent（SMAppService）、<code>forkpty</code> + <code>execve</code>、每個工作階段一個 actor"
+              }
+            ],
+            [
+              {
+                "en": "Protocol",
+                "fr": "Protocole",
+                "zh": "協定"
+              },
+              {
+                "en": "TSP v1: length-prefixed frames, JSON control, binary data, three priority lanes, byte-offset resume",
+                "fr": "TSP v1 : trames préfixées par leur longueur, contrôle en JSON, données binaires, trois files prioritaires, reprise par offset d'octets",
+                "zh": "TSP v1：長度前綴訊框、JSON 控制、二進位資料、三條優先佇列、以位元組位移接續"
+              }
+            ],
+            [
+              {
+                "en": "Network and security",
+                "fr": "Réseau et sécurité",
+                "zh": "網路與安全"
+              },
+              {
+                "en": "Network.framework, TCP + mutual TLS 1.3, P-256 identities (swift-certificates), SPKI pinning, Bonjour, LAN and Tailscale addresses raced",
+                "fr": "Network.framework, TCP + TLS 1.3 mutuel, identités P-256 (swift-certificates), épinglage SPKI, Bonjour, adresses LAN et Tailscale essayées en parallèle",
+                "zh": "Network.framework、TCP + 雙向 TLS 1.3、P-256 身分（swift-certificates）、SPKI 釘選、Bonjour，並行嘗試區域網路與 Tailscale 位址"
+              }
+            ],
+            [
+              {
+                "en": "Hooks",
+                "fr": "Hooks",
+                "zh": "Hooks"
+              },
+              {
+                "en": "Claude Code http hooks to a loopback listener (swift-nio), bearer token",
+                "fr": "Hooks http de Claude Code vers un écouteur local (swift-nio), jeton bearer",
+                "zh": "Claude Code 的 http hooks 傳送至本機回環監聽器（swift-nio），使用 bearer token"
+              }
+            ],
+            [
+              {
+                "en": "Push",
+                "fr": "Notifications",
+                "zh": "推播"
+              },
+              {
+                "en": "APNs over HTTP/2 from the Mac, ES256 token from your <code>.p8</code> key kept in the Keychain",
+                "fr": "APNs en HTTP/2 depuis le Mac, jeton ES256 issu de votre clé <code>.p8</code> gardée dans le Trousseau",
+                "zh": "由 Mac 以 HTTP/2 呼叫 APNs，ES256 權杖由存放在鑰匙圈中的 <code>.p8</code> 金鑰產生"
+              }
+            ],
+            [
+              {
+                "en": "Storage",
+                "fr": "Stockage",
+                "zh": "儲存"
+              },
+              {
+                "en": "JSON files and logs in Application Support, secrets in the Keychain, no database",
+                "fr": "Fichiers JSON et journaux dans Application Support, secrets dans le Trousseau, pas de base de données",
+                "zh": "Application Support 中的 JSON 檔與日誌，機密存於鑰匙圈，不使用資料庫"
+              }
+            ],
+            [
+              {
+                "en": "Packages",
+                "fr": "Paquets",
+                "zh": "套件"
+              },
+              {
+                "en": "TetherCore (+ TetherTransport), TetherHost, TetherClient, TetherUI; dependencies point one way",
+                "fr": "TetherCore (+ TetherTransport), TetherHost, TetherClient, TetherUI ; dépendances à sens unique",
+                "zh": "TetherCore（含 TetherTransport）、TetherHost、TetherClient、TetherUI；依賴關係單向"
+              }
+            ],
+            [
+              {
+                "en": "Gates",
+                "fr": "Contrôles",
+                "zh": "把關"
+              },
+              {
+                "en": "Package tests, simulator end-to-end scripts, licence gate (MIT / Apache / BSD only), telemetry gate (no URL but APNs and loopback), module boundaries",
+                "fr": "Tests des paquets, scripts de bout en bout sur simulateur, contrôle des licences (MIT / Apache / BSD seulement), contrôle de télémétrie (aucune URL sauf APNs et la boucle locale), frontières des modules",
+                "zh": "套件測試、模擬器端對端腳本、授權檢查（僅 MIT／Apache／BSD）、遙測檢查（除 APNs 與本機回環外不得有任何 URL）、模組邊界檢查"
+              }
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "guide",
+      "h": {
+        "en": "User guide",
+        "fr": "Guide d'utilisation",
+        "zh": "使用指南"
+      },
+      "p": {
+        "en": "Tether is not released yet: you build it yourself. Push needs your own Apple Developer team and APNs key.",
+        "fr": "Tether n'est pas encore publié : on le compile soi-même. Les notifications demandent votre propre équipe Apple Developer et votre clé APNs.",
+        "zh": "Tether 尚未發行：需要自行建置。推播需要你自己的 Apple Developer 團隊與 APNs 金鑰。"
+      },
+      "blocks": [
+        {
+          "type": "pre",
+          "code": "brew install xcodegen\nxcodegen generate\nxcodebuild -project Tether.xcodeproj -scheme TetherMac build\nxcodebuild -project Tether.xcodeproj -scheme TetheriOS \\\n  -destination 'generic/platform=iOS Simulator' build"
+        },
+        {
+          "type": "steps",
+          "items": [
+            {
+              "en": "Launch the Mac app. It registers <code>tetherd</code> as a login item; allow it in System Settings → General → Login Items if asked.",
+              "fr": "Lancez l'app Mac. Elle enregistre <code>tetherd</code> comme élément de connexion ; autorisez-le dans Réglages Système → Général → Ouverture si macOS le demande.",
+              "zh": "啟動 Mac app。它會把 <code>tetherd</code> 註冊為登入項目；若 macOS 詢問，請在「系統設定」→「一般」→「登入項目」中允許。"
+            },
+            {
+              "en": "Press <code>⌘N</code> to start a session: Claude Code or any command, in a folder.",
+              "fr": "Faites <code>⌘N</code> pour lancer une session : Claude Code ou n'importe quelle commande, dans un dossier.",
+              "zh": "按 <code>⌘N</code> 開始工作階段：在某個資料夾中執行 Claude Code 或任何指令。"
+            },
+            {
+              "en": "Settings → Agents: review the diff, then install the Claude Code hooks. They merge into your settings, back the file up first and can be removed the same way.",
+              "fr": "Réglages → Agents : relisez le diff, puis installez les hooks Claude Code. Ils s'ajoutent à vos réglages, sauvegardent le fichier avant et se retirent de la même façon.",
+              "zh": "設定 →「Agents」：先檢視差異，再安裝 Claude Code hooks。它們會合併進你的設定檔，事先備份，並可用同樣方式移除。"
+            },
+            {
+              "en": "Menu bar → <b>Pair Device…</b> (or Settings → Devices): a QR code appears; scan it with the iPhone app within five minutes.",
+              "fr": "Barre de menus → <b>Pair Device…</b> (ou Réglages → Devices) : un QR code s'affiche ; scannez-le avec l'app iPhone dans les cinq minutes.",
+              "zh": "選單列 →「<b>Pair Device…</b>」（或 設定 →「Devices」）：畫面會顯示 QR code，請在五分鐘內用 iPhone app 掃描。"
+            },
+            {
+              "en": "Optional: Settings → Notifications → import your APNs key (Team ID, Key ID, <code>.p8</code>) to get alerts when the app is closed.",
+              "fr": "Facultatif : Réglages → Notifications → importez votre clé APNs (Team ID, Key ID, <code>.p8</code>) pour recevoir des alertes quand l'app est fermée.",
+              "zh": "選用：設定 →「Notifications」→ 匯入你的 APNs 金鑰（Team ID、Key ID、<code>.p8</code>），app 關閉時也能收到通知。"
+            },
+            {
+              "en": "On the phone, open a session to type in it, or tap Review on a request to approve or deny it. Leave whenever you like: the session keeps running on the Mac.",
+              "fr": "Sur le téléphone, ouvrez une session pour y taper, ou touchez Review sur une demande pour l'autoriser ou la refuser. Partez quand vous voulez : la session continue sur le Mac.",
+              "zh": "在手機上，開啟工作階段即可輸入，或在請求上點 Review 以核准或拒絕。隨時離開都行：工作階段會在 Mac 上繼續執行。"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "t": {
+            "en": "Remote access works over the same Wi-Fi or over Tailscale: the phone remembers every address of the Mac and uses the first one that answers.",
+            "fr": "L'accès à distance passe par le même Wi-Fi ou par Tailscale : le téléphone retient toutes les adresses du Mac et utilise la première qui répond.",
+            "zh": "遠端存取可透過同一個 Wi-Fi 或 Tailscale：手機會記住 Mac 的所有位址，並使用最先回應的那一個。"
+          }
+        }
+      ]
+    },
+    {
+      "id": "limits",
+      "h": {
+        "en": "Limits of v1",
+        "fr": "Limites de la v1",
+        "zh": "v1 的限制"
+      },
+      "blocks": [
+        {
+          "type": "specs",
+          "items": [
+            {
+              "h": {
+                "en": "Daemon restart",
+                "fr": "Redémarrage du démon",
+                "zh": "常駐程式重新啟動"
+              },
+              "p": {
+                "en": "If <code>tetherd</code> itself restarts, running sessions end; their scrollback stays on disk.",
+                "fr": "Si <code>tetherd</code> lui-même redémarre, les sessions en cours se terminent ; leur historique reste sur le disque.",
+                "zh": "若 <code>tetherd</code> 本身重新啟動，執行中的工作階段會結束；捲動記錄仍保留在磁碟上。"
+              }
+            },
+            {
+              "h": {
+                "en": "Sleeping Mac",
+                "fr": "Mac en veille",
+                "zh": "睡眠中的 Mac"
+              },
+              "p": {
+                "en": "A sleeping Mac cannot be reached; alerts go out when it wakes.",
+                "fr": "Un Mac en veille est injoignable ; les alertes partent à son réveil.",
+                "zh": "睡眠中的 Mac 無法連線；通知會在它喚醒後送出。"
+              }
+            },
+            {
+              "h": {
+                "en": "Agents",
+                "fr": "Agents",
+                "zh": "代理"
+              },
+              "p": {
+                "en": "Only Claude Code has hooks, agent state and approvals. Other agents run as plain sessions.",
+                "fr": "Seul Claude Code a des hooks, un état d'agent et des autorisations. Les autres agents tournent comme de simples sessions.",
+                "zh": "只有 Claude Code 具備 hooks、代理狀態與核准功能。其他代理以一般工作階段執行。"
+              }
+            },
+            {
+              "h": {
+                "en": "Notifications",
+                "fr": "Notifications",
+                "zh": "通知"
+              },
+              "p": {
+                "en": "No Approve or Deny buttons in the alert yet: tapping it opens the request in the app.",
+                "fr": "Pas encore de boutons Autoriser ou Refuser dans l'alerte : la toucher ouvre la demande dans l'app.",
+                "zh": "通知中尚無核准或拒絕按鈕：點選後會在 app 中開啟該請求。"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "close": {
+    "h": {
+      "en": "Follow the build",
+      "fr": "Suivre le développement",
+      "zh": "關注開發進度"
+    },
+    "p": {
+      "en": "Tether v1 is being built in the open: architecture, protocol and contracts are in the repository.",
+      "fr": "Tether v1 se construit en public : architecture, protocole et contrats sont dans le dépôt.",
+      "zh": "Tether v1 公開開發中：架構、協定與規格都在儲存庫裡。"
+    },
+    "actions": [
+      {
+        "primary": true,
+        "href": "https://github.com/vincentlauriat/tether",
+        "label": {
+          "en": "View on GitHub",
+          "fr": "Voir sur GitHub",
+          "zh": "在 GitHub 上檢視"
+        }
+      }
+    ]
+  },
+  "colophon": {
+    "notes": [
+      {
+        "en": "In development · no release, no App Store build yet.",
+        "fr": "En développement · aucune version publiée, pas de version App Store.",
+        "zh": "開發中 · 尚未發行，也沒有 App Store 版本。"
+      },
+      {
+        "en": "Independent project, not affiliated with Anthropic or Apple.",
+        "fr": "Projet indépendant, sans lien avec Anthropic ni Apple.",
+        "zh": "獨立專案，與 Anthropic 或 Apple 無關。"
+      }
+    ]
+  }
+}
