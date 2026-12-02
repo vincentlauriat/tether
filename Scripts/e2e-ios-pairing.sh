@@ -2,8 +2,8 @@
 # End-to-end pairing of the iOS app in a simulator with a smoke tetherd (E02 story 2.1). Never touches the owner's
 # setup: tetherd runs with --data-dir in a temp dir, --keystore memory, --no-bonjour, --loopback-only, and the run uses
 # a simulator it creates, then shuts down and deletes. Steps:
-#   1. issue a pairing code over the local socket, keep only 127.0.0.1 in its addrs (the loopback-only listener
-#      serves no other address), inject it as the scanned text (DEBUG path: tmp/tether-debug-pairing-uri in the app container);
+#   1. issue a pairing code over the local socket (its addrs must be 127.0.0.1 only: tetherd --loopback-only
+#      advertises nothing else), inject it as the scanned text (DEBUG path: tmp/tether-debug-pairing-uri in the app container);
 #   2. the device must appear in host.device_list; screenshot "Paired with …";
 #   3. relaunch without the code: the app reconnects over mutual TLS (screenshot "Connected");
 #   4. revoke the device on the host, relaunch: the revoked screen (screenshot);
@@ -103,16 +103,14 @@ xcrun simctl install "$UDID" "$APP"
 echo "e2e: simulator $UDID booted, app installed"
 START="$(date '+%Y-%m-%d %H:%M:%S')"
 
-# 1. Pairing code, loopback address only.
+# 1. Pairing code: a loopback-only tetherd advertises 127.0.0.1 alone (checked, never rewritten).
 host_action issue
-URI="$(python3 -I - "$WORK/out" <<'PY'
+URI="$(cat "$WORK/out")"
+python3 -I - "$WORK/out" <<'PY' || { echo "e2e: the loopback-only host advertised a non-loopback address" >&2; exit 1; }
 import sys, urllib.parse
-uri = open(sys.argv[1]).read().strip()
-parts = urllib.parse.urlsplit(uri)
-query = [(k, "127.0.0.1" if k == "addrs" else v) for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)]
-print(urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query, safe=","))))
+addrs = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(open(sys.argv[1]).read().strip()).query))["addrs"]
+sys.exit(0 if addrs == "127.0.0.1" else 1)
 PY
-)"
 # DEBUG path: a one-shot file the app reads and deletes at launch (the launch environment would be logged).
 DATA="$(xcrun simctl get_app_container "$UDID" "$BUNDLE" data)"
 mkdir -p "$DATA/tmp"

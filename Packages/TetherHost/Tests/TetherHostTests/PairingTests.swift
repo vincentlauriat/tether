@@ -19,6 +19,7 @@ final class TestClock: Sendable {
 
 /// A server with pairing on a loopback ephemeral port, plus a local Unix-socket client past `Hello` (the Mac UI).
 func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
+                          addresses: @escaping @Sendable () -> [String] = { ["127.0.0.1"] },
                           _ body: (TSPServer, PairingStore, HostStorage, UInt16, RawClient) async throws -> T)
     async throws -> T {
     try await withServer { server, _, storage in
@@ -26,7 +27,7 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
         try await pairing.load()
         let port = try await server.startRemote(
             RemoteListenerConfiguration(identity: host, pairing: pairing, port: 0, advertise: false,
-                                        loopbackOnly: true, addresses: { ["127.0.0.1"] }))
+                                        loopbackOnly: true, addresses: addresses))
         let local = try RawClient(server.socketPath)
         defer { local.close() }
         _ = try await local.hello()
@@ -370,6 +371,19 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
             await #expect(throws: PairingError.storage(errno: EINVAL)) { try await broken.load() }
             #expect(broken.peers.all.isEmpty)
         }
+    }
+
+    @Test func aLoopbackOnlyHostAdvertisesOnlyLoopbackInItsQR() async throws {
+        // The machine has LAN and Tailscale addresses, but the listener only serves 127.0.0.1.
+        try await withPairingServer(host: host, addresses: { ["192.168.1.20", "100.64.0.1"] }) { _, _, _, _, local in
+            let (invitation, _) = try await issue(local)
+            #expect(invitation.addresses == ["127.0.0.1"])
+        }
+        let identity = host
+        let wide = RemoteListenerConfiguration(identity: identity, pairing: PairingStore(
+            storage: HostStorage(root: FileManager.default.temporaryDirectory), hostID: identity.id,
+            hostSPKI: identity.spkiHash), loopbackOnly: false, addresses: { ["192.168.1.20", "100.64.0.1"] })
+        #expect(wide.advertisedAddresses() == ["192.168.1.20", "100.64.0.1"])
     }
 
     @Test func deviceNamesAreCleaned() {

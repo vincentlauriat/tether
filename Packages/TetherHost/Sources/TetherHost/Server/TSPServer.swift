@@ -55,8 +55,17 @@ public struct RemoteListenerConfiguration: Sendable {
     /// Pairing (story 1.9): when set, its `peers` are the paired devices, its `window` admits unknown devices while a
     /// code is live, and the local socket answers `host.pairing_*` and `host.device_*`.
     public var pairing: PairingStore?
-    /// The addresses the pairing QR carries (LAN, then Tailscale).
+    /// The machine's addresses for the pairing QR (LAN, then Tailscale). Ignored in loopback-only mode.
     public var addresses: @Sendable () -> [String]
+
+    /// The address the loopback-only listener binds, and the only one its pairing QR may carry.
+    public static let loopbackAddress = "127.0.0.1"
+
+    /// What the pairing QR advertises: the addresses the listener actually serves. A loopback-only listener
+    /// answers on 127.0.0.1 alone, so advertising LAN or Tailscale addresses would only leak them.
+    public func advertisedAddresses() -> [String] {
+        loopbackOnly ? [Self.loopbackAddress] : addresses()
+    }
 
     public init(identity: TLSIdentity, pairedDevices: PinnedPeers, port: UInt16 = TetherConstants.tspPort,
                 serviceName: String? = nil, advertise: Bool = true, loopbackOnly: Bool = false,
@@ -372,7 +381,7 @@ public actor TSPServer {
             guard let remote = remoteConfiguration, let pairing = remote.pairing, let port = remotePort else {
                 return Self.pairingUnavailable(request.requestID)
             }
-            let invitation = await pairing.issue(addresses: remote.addresses(), port: port)
+            let invitation = await pairing.issue(addresses: remote.advertisedAddresses(), port: port)
             return .hostPairingIssued(HostPairingIssued(requestID: request.requestID, uri: invitation.uri,
                                                         expiresAt: invitation.expiresAt * 1000))
         case .hostPairingCancel(let request):
