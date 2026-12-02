@@ -103,6 +103,9 @@ Clients map the mark to the Error status (epic-multi-agent-cockpit story 1).
   `Welcome.ev_seq`, then live ones; when `ev_ack` is older than the ring or newer than the head, it sends a fresh
   `SessionList` instead. With no `ev_ack` it sends live events only.
 - A client never sees an `ev_seq` twice on one connection, and never a gap between the replay and live events.
+- Approval history: clients rebuild the Inbox's last 24 h from `approval_raised` / `approval_resolved` (the Mac app
+  replays from `ev_ack` 0 at launch, `docs/protocol/tsp-v1.md` §8). `resolved_by_name` for the Mac's own socket
+  (`local`) is the host's display name (`--host-name`, else the computer name), the same name `Welcome` carries.
 - `events.jsonl` (`docs/contracts/host-storage.md` §4): one `Event` JSON object per line (TSP keys, `ev_seq`
   included). Before a line would take the file past 16 MiB, the file is renamed `events.1.jsonl` (replacing the
   previous one) and a new file starts.

@@ -146,7 +146,9 @@ so the session shows `waiting_for_approval` either way), then:
 - the session header is missing, empty, unknown or names an exited session (§4);
 - the session is in local-only mode (`ApprovalBroker.setMode(.localOnly, for:)`; every session Tether launched is
   opted in by default; the Mac surface that sets it is not built yet);
-- the session's Mac window is focused (`host.session_focus`, `docs/protocol/tsp-v1.md` §6);
+- the session's Mac window is focused (`host.session_focus`, `docs/protocol/tsp-v1.md` §6). The Mac app sends it when
+  a terminal window becomes or stops being key, and again after each `Welcome`; the host forgets every focus when the
+  Mac's last socket connection closes, so a quit or crash never leaves a session local-only;
 - no remote device has a live TSP connection and no paired device is reachable by push
   (`PushService.reachableDeviceIDs()`: key ready, token valid). The Mac's own Unix-socket client does not count;
 - the tool is `AskUserQuestion` or `ExitPlanMode`: Claude Code needs `updatedInput` with `allow` for them ("allow

@@ -150,7 +150,7 @@ Direction: C→H client to host, H→C host to client. Codes are grouped by area
 | 0x0108 | host.settings | H→C | control | JSON | Host settings after get/set |
 | 0x0109 | host.ok | H→C | control | JSON | Generic success |
 | 0x010A | host.pairing_cancel | C→H | control | JSON | Invalidate the live pairing code |
-| 0x010B | host.session_focus | C→H | control | JSON | A session's Mac window gained or lost focus (approvals stay local while focused) |
+| 0x010B | host.session_focus | C→H | control | JSON | A session's Mac window gained or lost focus (approvals stay local while focused; cleared when the Mac's last local connection closes) |
 
 `0x0100–0x01FF` is the `host.*` range: accepted only on the local Unix socket. On a TCP connection the host
 answers `Error(host.local_only, ref: request_id)` and ignores the request. The pairing handlers
@@ -404,6 +404,10 @@ Receivers accept unknown codes and use `fatal` to decide whether to expect a clo
   to `Welcome.ev_seq`) or the fresh `SessionList` follow `Welcome` directly; live frames come after them. A
   connection never carries the same `ev_seq` twice and has no gap between replay and live events
   (`docs/contracts/agent-events-v1.md` §5).
+- The Mac app sends `ev_ack` 0 on its first connection and its last seen `ev_seq` + 1 after that, and rebuilds the
+  Inbox's 24 h approval history from the replayed `approval_raised` / `approval_resolved` events
+  (epic-multi-agent-cockpit story 2). The ring is in memory: after a host restart, or past 10 000 events, the answer
+  is a fresh `SessionList` and the history holds only what the client sees live.
 
 ## 9. Connection sequence
 
