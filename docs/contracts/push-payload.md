@@ -112,3 +112,26 @@ Body (keys sorted; golden of the approval kind):
 - **Destinations**: `URLSessionAPNsClient` sends only to `https://api.push.apple.com` and
   `https://api.sandbox.push.apple.com`, over one reused ephemeral `URLSession` (HTTP/2, no cookies, no cache).
   `Scripts/check-telemetry.sh` fails when shipped Swift names any other http(s)/ws(s) host.
+
+## 7. The apps (E03 story 4, second pass)
+
+- **Mac, Settings → Notifications → iPhone push**: Team ID, Key ID and a `.p8` chosen with the open panel; Import
+  sends `host.key_import` and never keeps or shows the key. The row reads "Push ready" with the key and team ids,
+  "Push is not set up.", "Apple refused the push key." or "The Tether host isn't running.", from
+  `host.push_status_get` / `host.push_status` (`tsp-v1.md` §5, §6), so it is right again after a relaunch.
+- **iPhone**: after pairing, "Paired with {host}" carries the one-line pre-prompt "Get approval requests even when
+  Tether is closed" and a Turn On Notifications button; the system prompt appears only on that tap (options alert
+  and sound; no categories, no actions). Once allowed, the app registers at every launch and sends `PushRegister`
+  (lowercase hex token, `sandbox` for debug builds, `production` otherwise, the bundle id) to each paired Mac after
+  every `Welcome`. In the foreground no banner is shown (the cockpit already shows the request).
+- **Tap**: `aps.thread-id` names the host and `tether.request_id` the approval; the app opens that approval's card
+  (its result when answered meanwhile; "Connecting to {host}…" until the link is live). An input or error alert
+  opens its session. Three seconds after each `Welcome`, delivered alerts whose request is no longer pending, or
+  whose session no longer waits, are removed.
+- **Denied**: the Inbox's first row reads "Notifications are off. You'll only see approvals while Tether is open."
+  with Open Settings, and can be dismissed. Settings → Notifications lists approvals, waiting for input and errors
+  as on and turn finished and done as off; v1 has no per-kind switch because the host takes no per-device choice.
+- **Smoke runs**: `tetherd --push-record FILE` swaps the APNs transport for `RecordingPushTransport`, which appends
+  each alert (`device_id`, `token`, `environment`, `bundle_id`, `collapse_id`, `payload`) to `FILE` and sends
+  nothing. `Scripts/e2e-mac-push.sh` and `Scripts/e2e-ios-push.sh` use it with a throwaway P-256 key; the iOS
+  DEBUG build reads a stand-in token from `tmp/tether-debug-push-token` and a tap from `tmp/tether-debug-push-open`.

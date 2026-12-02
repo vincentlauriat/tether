@@ -97,7 +97,8 @@ struct HostSection: View {
                 { navigation.review(ApprovalRoute(hostID: hostID, requestID: card.id)) }
             },
             open: { navigation.select(route) },
-            copyLastOutput: link.holdsTerminal(session.sessionID) ? { copyLastOutput(session) } : nil)
+            copyLastOutput: link.holdsTerminal(session.sessionID) ? { copyLastOutput(session) } : nil,
+            sidebar: selectable)
         Group {
             if selectable {
                 cockpitRow.tag(SidebarItem.session(route))
@@ -208,6 +209,7 @@ struct SettingsView: View {
                 } footer: {
                     Text("With a hardware keyboard, Option sends Esc-prefixed keys instead of special characters.")
                 }
+                NotificationSettingsSection(push: PushCoordinator.shared)
                 Section {
                     Toggle(AppLockModel.settingTitle, isOn: Binding(get: { app.lock.requireFaceID },
                                                                      set: { app.lock.requireFaceID = $0 }))
@@ -232,6 +234,42 @@ struct SettingsView: View {
             } message: {
                 Text("This \(app.deviceKind) forgets the Mac. Remove the device on the Mac too.")
             }
+        }
+    }
+}
+
+/// Settings → Notifications (E03 story 4 AC7): what the Mac pushes to this iPhone in v1. The host sends approvals,
+/// waiting for input and errors, and never turn finished or done; nothing here is a switch, because the host does
+/// not take per-device choices yet (no control without an effect).
+struct NotificationSettingsSection: View {
+    let push: PushCoordinator
+
+    static let kinds: [(title: String, on: Bool)] = [
+        ("Approvals", true), ("Waiting for input", true), ("Errors", true), ("Turn finished", false), ("Done", false),
+    ]
+
+    var body: some View {
+        Section {
+            switch push.permission {
+            case .denied:
+                Button("Turn On in Settings") {
+                    if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                }
+            case .notDetermined:
+                Button("Turn On Notifications") { Task { await push.requestPermission() } }
+            default:
+                EmptyView()
+            }
+            ForEach(Self.kinds, id: \.title) { kind in
+                LabeledContent(kind.title, value: kind.on ? "On" : "Off")
+            }
+        } header: {
+            Text("Notifications")
+        } footer: {
+            Text(push.permission == .denied ? PushCoordinator.deniedText
+                 : "Alerts never show the request itself; you review it in Tether.")
         }
     }
 }

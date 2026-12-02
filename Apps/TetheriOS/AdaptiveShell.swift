@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import TetherClient
 import TetherUI
 
@@ -100,9 +101,13 @@ struct SplitShell: View {
         NavigationSplitView(columnVisibility: $columns) {
             List(selection: selection) {
                 Section {
-                    Label("Inbox", systemImage: "tray")
-                        .badge(hosts.inbox(now: Date()).badge)
-                        .tag(SidebarItem.inbox)
+                    // DESIGN.md `inbox-badge`: the orange count, not the list's grey `.badge`.
+                    HStack {
+                        Label("Inbox", systemImage: "tray")
+                        Spacer()
+                        InboxCountBadge(count: hosts.inbox(now: Date()).badge)
+                    }
+                    .tag(SidebarItem.inbox)
                 }
                 ForEach(hosts.rows) { row in
                     if let link = hosts.link(row.id) {
@@ -161,4 +166,26 @@ struct SplitShell: View {
                 }
             })
     }
+}
+
+/// The Inbox count (DESIGN.md `inbox-badge`): approval orange with its `on-status-approval` text, pending approvals
+/// only; nothing when zero.
+struct InboxCountBadge: View {
+    let count: Int
+
+    var body: some View {
+        if count > 0 {
+            Text("\(count)")
+                .font(.caption.weight(.semibold)).monospacedDigit()
+                .foregroundStyle(Color(uiColor: .onStatusApproval))
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(SessionStatus.Tone.approval.color, in: Capsule())
+                .accessibilityLabel("\(count) pending")
+        }
+    }
+}
+
+extension UIColor {
+    /// DESIGN.md `on-status-approval` / `-dark`: text on the orange badge.
+    static let onStatusApproval = UIColor { $0.userInterfaceStyle == .dark ? .black : .white }
 }

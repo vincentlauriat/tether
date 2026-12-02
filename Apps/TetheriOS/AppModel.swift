@@ -32,6 +32,10 @@ final class AppModel {
     /// A session to open in the first window that sees it (relaunch restore, the DEBUG terminal script); each window
     /// then keeps its own selection (story 2.6).
     var openRequest: SessionRoute?
+    /// An approval to show in the first window that sees it (a tapped alert, E03 story 4).
+    var approvalRequest: ApprovalRoute?
+    /// Notifications: permission, APNs token, taps (E03 story 4).
+    let push = PushCoordinator.shared
     /// Settings → Terminal → Option as Meta (on by default), applied to every open terminal.
     var optionAsMeta: Bool = TerminalOptionAsMetaPreference().isOn {
         didSet { TerminalOptionAsMetaPreference().isOn = optionAsMeta }
@@ -69,6 +73,8 @@ final class AppModel {
                 hosts.link(hostID)?.seed(sessions: entry.sessions, seenAt: entry.seenDate)
             }
             restoreTerminal(hosts: hosts)
+            // Before the first scene: a tap that launched the app reaches the delegate set here.
+            push.start(app: self)
         case .failure:
             startupError = "Tether couldn't create its identity in the Keychain on this device."
             deviceID = ""
@@ -101,6 +107,7 @@ final class AppModel {
             }
         }
         await lock.didBecomeActive()
+        await push.refreshPermission()
     }
 
     /// Leaving the foreground starts with `inactive`; `background` can follow seconds later (the simulator showed
@@ -188,6 +195,32 @@ final class AppModel {
         }
         cachedScreen = cache
         openRequest = SessionRoute(hostID: cache.hostID, session: cache.session)
+    }
+
+    /// A tapped alert (E03 story 4 AC6): an approval opens its card, which shows the result if it was answered
+    /// meanwhile; an input or error alert opens its session once the host lists it.
+    func openFromNotification(_ route: PushRoute) {
+        guard let hosts, hosts.rows.contains(where: { $0.id == route.hostID }) else { return }
+        if let request = route.requestID {
+            // A cold launch: the sheet goes up once the window has settled and the host is dialled (up to 10 s), so it
+            // is not dropped by the launch's own presentation and the card fills in at once.
+            Task {
+                for _ in 0..<40 where hosts.link(route.hostID)?.isLive != true {
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+                approvalRequest = ApprovalRoute(hostID: route.hostID, requestID: request)
+            }
+            return
+        }
+        Task {
+            for _ in 0..<120 {
+                if let session = hosts.link(route.hostID)?.session(route.sessionID) {
+                    openRequest = SessionRoute(hostID: route.hostID, session: session)
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
     }
 
     /// The cached screen for `route`, once (the terminal takes it when it opens).

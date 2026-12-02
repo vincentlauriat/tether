@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import TetheriOS
+import TetherCore
 import TetherUI
 import UIKit
 
@@ -69,5 +70,30 @@ import UIKit
     @Test func openInNewWindowIsADeclaredActivity() {
         let types = Bundle.main.object(forInfoDictionaryKey: "NSUserActivityTypes") as? [String]
         #expect(types?.contains(SessionWindowActivity.type) == true)
+    }
+}
+
+/// E03 story 4: delivered alerts that no longer point at something waiting are tidied after a live Welcome; the
+/// pre-prompt and the denied row read as EXPERIENCE.md writes them.
+@MainActor @Suite struct PushTests {
+    @Test func staleAlertsAreThoseNoLongerWaiting() {
+        let link = RemoteHostLink(hostID: "h1", name: "Mac")
+        let waiting = SessionInfo(sessionID: .makeV7(), state: .running, cols: 80, rows: 24, outSeq: 0, createdAt: 1,
+                                  name: "docs", agentState: .waitingForInput)
+        let working = SessionInfo(sessionID: .makeV7(), state: .running, cols: 80, rows: 24, outSeq: 0, createdAt: 2,
+                                  name: "web", agentState: .working)
+        link.seed(sessions: [waiting, working], seenAt: Date())
+        #expect(!PushCoordinator.isStale(PushRoute(hostID: "h1", kind: .input, sessionID: waiting.sessionID), link: link))
+        #expect(PushCoordinator.isStale(PushRoute(hostID: "h1", kind: .input, sessionID: working.sessionID), link: link))
+        #expect(PushCoordinator.isStale(PushRoute(hostID: "h1", kind: .input, sessionID: .makeV7()), link: link),
+                "a session the host no longer lists")
+        #expect(PushCoordinator.isStale(PushRoute(hostID: "h1", kind: .approval, sessionID: waiting.sessionID,
+                                                  requestID: .makeV7()), link: link), "no open card for the request")
+    }
+
+    @Test func theCopyIsEXPERIENCEs() {
+        #expect(PushCoordinator.prePrompt == "Get approval requests even when Tether is closed")
+        #expect(PushCoordinator.deniedText == "Notifications are off. You'll only see approvals while Tether is open.")
+        #expect(NotificationSettingsSection.kinds.map(\.on) == [true, true, true, false, false])
     }
 }

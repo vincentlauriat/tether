@@ -27,6 +27,13 @@ struct RootView: View {
             app.openRequest = nil
             navigation.select(request)
         }
+        // A tapped alert (E03 story 4): the Inbox, open on that approval's card (navigation, not a sheet: a sheet
+        // raised while the app launches can be dropped by SwiftUI).
+        .onChange(of: app.approvalRequest, initial: true) { _, request in
+            guard let request else { return }
+            app.approvalRequest = nil
+            navigation.openApproval(request)
+        }
         // "Open in New Window" (iPad context menu): this window was opened for one session.
         .onContinueUserActivity(SessionWindowActivity.type) { activity in
             guard let target = SessionWindowActivity.target(activity) else { return }
@@ -246,6 +253,7 @@ enum DebugWindow {
                     await perform(String(line), app: app, navigation: navigation)
                 }
             }
+            DebugPush.tapIfRequested(app.push)
             let screen = navigation.screen
             let surface = screen?.surface
             var state: [String: Any] = [
@@ -259,6 +267,10 @@ enum DebugWindow {
                 "chars": surface.map { $0.text().filter { !$0.isWhitespace }.count } ?? 0,
             ]
             if let terminal = screen?.terminal { state["terminal"] = "\(ObjectIdentifier(terminal).hashValue)" }
+            state["push_token"] = app.push.token ?? NSNull()
+            state["push_permission"] = "\(app.push.permission)"
+            state["push_tap"] = app.push.lastTap.map { "\($0.hostID)/\($0.requestID?.string ?? "-")" } ?? NSNull()
+            state["host_ids"] = app.hosts?.rows.map(\.id) ?? []
             if let hosts = app.hosts { state.merge(cockpitState(hosts, navigation: navigation)) { _, new in new } }
             if let data = try? JSONSerialization.data(withJSONObject: state) {
                 try? data.write(to: stateFile, options: [.atomic])

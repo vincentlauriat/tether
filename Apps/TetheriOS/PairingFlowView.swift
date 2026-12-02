@@ -36,6 +36,7 @@ struct PairingFlowView: View {
                     ProgressView("Pairing with your Mac…")
                 case .paired(let host):
                     message(symbol: "checkmark.circle.fill", text: DevicePairingModel.pairedText(host)) {
+                        NotificationPrePrompt(push: PushCoordinator.shared)
                         Button("Continue", action: onDone).buttonStyle(.borderedProminent)
                     }
                 case .failed(let sentence):
@@ -91,5 +92,25 @@ struct PairingFlowView: View {
             action()
         }
         .padding(32)
+    }
+}
+
+/// UJ-4 step 4 (EXPERIENCE.md#permission-states, Notifications (iOS)): right after pairing, one line saying why, and
+/// the system's question only when the owner taps Turn On Notifications. Hidden once he answered.
+struct NotificationPrePrompt: View {
+    let push: PushCoordinator
+
+    var body: some View {
+        // `unknown`: the system has not answered yet; asking is still the owner's tap.
+        if push.permission == .notDetermined || push.permission == .unknown, !push.prePromptAnswered {
+            VStack(spacing: 10) {
+                Label(PushCoordinator.prePrompt, systemImage: "bell.badge")
+                    .font(.callout)
+                    .multilineTextAlignment(.center)
+                Button("Turn On Notifications") { Task { await push.requestPermission() } }
+                    .buttonStyle(.bordered)
+            }
+            .padding(.vertical, 4)
+        }
     }
 }

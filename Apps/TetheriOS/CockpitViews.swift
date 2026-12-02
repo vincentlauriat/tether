@@ -38,12 +38,32 @@ struct CockpitSessionRow: View {
     let open: () -> Void
     /// Copy last output (nil when this device holds no terminal for the session).
     let copyLastOutput: (() -> Void)?
+    /// The split view's sidebar (iPad, iPhone Duo inner display): too narrow for one line, so the title and the status
+    /// get the full width and wrap, and the time and Review go underneath; the host is the section header already.
+    var sidebar = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let status = SessionStatus.of(session)
         Group {
-            if typeSize.isAccessibilitySize {
+            if sidebar, !typeSize.isAccessibilitySize {
+                HStack(alignment: .top, spacing: 8) {
+                    rule(status)
+                    StatusBadge(status: status, showsLabel: false)
+                        .padding(.top, 2)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(session.rowTitle).font(.headline).lineLimit(2)
+                        Text([status.label, session.cwdBasename].compactMap { $0 }.joined(separator: " · "))
+                            .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                        HStack(spacing: 8) {
+                            Text(elapsed).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                            Spacer(minLength: 0)
+                            reviewButton
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            } else if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 6) {
                     StatusBadge(status: status)
                     titles(status)
@@ -129,6 +149,7 @@ struct InboxList: View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             let inbox = hosts.inbox(now: context.date)
             List {
+                NotificationsOffRow(push: PushCoordinator.shared)
                 if inbox.pending.isEmpty {
                     Section {
                         ContentUnavailableView("Nothing needs you.", systemImage: "tray")
@@ -234,6 +255,13 @@ struct ApprovalDetail: View {
             .navigationBarTitleDisplayMode(.inline)
             .sensoryFeedback(.success, trigger: Self.answeredHere(model.card.phase)) { was, now in !was && now }
             .sensoryFeedback(.warning, trigger: model.card.buttons.retry) { _, retry in retry }
+        } else if let link = hosts.link(route.hostID), !link.isLive {
+            // A tapped alert on a cold launch: the card arrives with the host's pending requests.
+            ProgressView(link.connectingText)
+        } else if let record = hosts.link(route.hostID)?.inbox.history(now: Date())
+            .first(where: { $0.requestID == route.requestID }) {
+            // Answered (or expired) while the alert waited: its result (story 4 AC6).
+            ContentUnavailableView(record.statusText(time: InboxHistoryRow.time), systemImage: "checkmark.circle")
         } else {
             ContentUnavailableView("This request is no longer listed.", systemImage: "tray")
         }
@@ -311,5 +339,36 @@ enum Copier {
         }
         #endif
         UIPasteboard.general.string = text
+    }
+}
+
+/// The Inbox's first row while notifications are denied (EXPERIENCE.md#permission-states): persistent but
+/// dismissible, with a link to the system settings.
+struct NotificationsOffRow: View {
+    let push: PushCoordinator
+
+    var body: some View {
+        if push.permission == .denied, !push.deniedRowDismissed {
+            Section {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "bell.slash").foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(PushCoordinator.deniedText).font(.subheadline)
+                        Button("Open Settings") {
+                            if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        }
+                        .font(.subheadline)
+                        .buttonStyle(.borderless)
+                    }
+                    Spacer(minLength: 0)
+                    Button("Dismiss", systemImage: "xmark") { push.deniedRowDismissed = true }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
     }
 }
