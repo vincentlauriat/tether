@@ -83,10 +83,10 @@ import TetherTransport
         defer { device.cleanUp() }
         try await withPairingServer(host: host, clock: clock) { _, _, _, port, local in
             let uri = try await issue(local)
-            let paired = try await device.pairing(now: { clock.now }).pair(uri: uri, hostName: "Studio")
+            let paired = try await device.pairing(now: { clock.now }).pair(uri: uri)
 
             #expect(paired.hostID == host.id)
-            #expect(paired.name == "Studio")
+            #expect(paired.name == "Test Mac", "named by the QR, not \"Mac\" for every host")
             #expect(paired.addresses == ["127.0.0.1"])
             #expect(paired.port == port)
             #expect(try device.store.hosts() == [paired])

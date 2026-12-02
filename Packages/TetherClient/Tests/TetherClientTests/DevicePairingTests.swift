@@ -41,9 +41,11 @@ import TetherTransport
             }
         }
 
-        var uri: String {
+        var uri: String { uri(name: nil) }
+
+        func uri(name: String?) -> String {
             PairingInvitation(hostID: identity.id, hostSPKI: identity.spkiHash, addresses: ["127.0.0.1"], port: port,
-                              otp: otp, expiresAt: Int64(Date().timeIntervalSince1970) + 300).uri
+                              otp: otp, expiresAt: Int64(Date().timeIntervalSince1970) + 300, hostName: name).uri
         }
 
         func proofIsValid(_ request: PairComplete, devicePin: Data) -> Bool {
@@ -81,6 +83,23 @@ import TetherTransport
                                      port: host.port, pairedAt: 1_000))
         #expect(host.received.withLock { $0.map(\.deviceName) } == ["Test iPhone"])
         #expect(try pairing.store.pin(for: host.identity.id) == host.identity.spkiHash)
+    }
+
+    @Test func theHostIsStoredUnderTheNameItsQRCarries() async throws {
+        let host = try await FakeHost { _, devicePin, host in
+            .pairAccepted(PairAccepted(hostID: host.identity.id, deviceID: PeerID.of(spkiHash: devicePin),
+                                       pairedAt: 1_000))
+        }
+        defer { host.stop() }
+        let (pairing, _, directory) = try makePairing()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let paired = try await pairing.pair(uri: host.uri(name: "Studio Mac"))
+        #expect(paired.name == "Studio Mac")
+        #expect(try pairing.store.hosts().map(\.name) == ["Studio Mac"])
+        // A later Welcome renames it (the owner renamed his Mac).
+        #expect(try pairing.store.rename(host.identity.id, to: "Office Mac"))
+        #expect(try !pairing.store.rename(host.identity.id, to: "Office Mac"))
+        #expect(try pairing.store.hosts().map(\.name) == ["Office Mac"])
     }
 
     @Test(arguments: [

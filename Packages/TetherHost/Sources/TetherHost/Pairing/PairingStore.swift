@@ -204,14 +204,14 @@ public actor PairingStore {
         paired
     }
 
-    /// Issues a fresh code, replacing any live one, and returns the QR content.
-    public func issue(addresses: [String], port: UInt16) -> PairingInvitation {
+    /// Issues a fresh code, replacing any live one, and returns the QR content (with the host's display name).
+    public func issue(addresses: [String], port: UInt16, hostName: String? = nil) -> PairingInvitation {
         let otp = PairingProof.randomBytes()
         let expiry = now().addingTimeInterval(Self.seconds(lifetime))
         window.open(otp: otp, expiresAt: expiry)
         logger.info("pairing code issued")
         return PairingInvitation(hostID: hostID, hostSPKI: hostSPKI, addresses: addresses, port: port, otp: otp,
-                                 expiresAt: Int64(expiry.timeIntervalSince1970.rounded(.down)))
+                                 expiresAt: Int64(expiry.timeIntervalSince1970.rounded(.down)), hostName: hostName)
     }
 
     /// Invalidates the live code at once (Esc or Cancel on the pairing panel).

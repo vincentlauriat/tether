@@ -27,7 +27,7 @@ screens, the Mac "Allow {device}?" prompt and manual code entry. Adding them lat
 ## 2. The URI
 
 ```text
-tether://pair?v=1&host=<host_id>&spki=<b64u>&addrs=<a,b,…>&port=<p>&otp=<b64u>&exp=<unix s>
+tether://pair?v=1&host=<host_id>&spki=<b64u>&addrs=<a,b,…>&port=<p>&otp=<b64u>&exp=<unix s>[&name=<text>]
 ```
 
 | Field | Type | Rule |
@@ -35,10 +35,11 @@ tether://pair?v=1&host=<host_id>&spki=<b64u>&addrs=<a,b,…>&port=<p>&otp=<b64u>
 | `v` | int | `1`. Any other value: refuse the code (`unsupportedVersion`) |
 | `host` | devid | `host_id`: lowercase base32 (RFC 4648, unpadded) of the first 16 bytes of `spki`, 26 characters. The device checks it matches `spki` |
 | `spki` | b64u | SHA-256 of the host certificate's DER SubjectPublicKeyInfo, 32 bytes: the pin |
-| `addrs` | list | Comma-separated host addresses, LAN IPv4 first, then Tailscale (100.64.0.0/10); each element percent-encoded, no brackets. At least one |
+| `addrs` | list | Comma-separated host addresses, LAN IPv4 first, then Tailscale (100.64.0.0/10); each element percent-encoded, no brackets. At least one. A loopback-only host (`tetherd --loopback-only`, tests and smoke runs) advertises `127.0.0.1` alone, the only address its listener serves |
 | `port` | u16 | TCP port of the mutual-TLS listener (`host.json` `tsp_port`, 7341 by default), not 0 |
 | `otp` | b64u | The one-time code: 16 random bytes (system CSPRNG) |
 | `exp` | int | Expiry, Unix **seconds**: issue time + 300. (`host.pairing_issued.expires_at` carries the same instant in ms) |
+| `name` | text | **Optional**, written last. The host's display name (the Mac's computer name), shown in "Paired with {name}" and in the device's host list. The reader drops control characters, trims, keeps at most 64 characters and treats an empty value as absent; without it the device names the host "Mac". It is display-only: it is not part of the proof and never refuses a code. A device that predates it ignores it (unknown parameter); `Welcome.host_name` (`tsp-v1.md` §6) keeps it current after a rename |
 
 - The host writes the parameters in this order; a reader accepts any order, ignores unknown parameters and keeps the
   first value of a repeated one.

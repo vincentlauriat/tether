@@ -29,7 +29,8 @@ func withServer<T>(root: URL, settings: HostSettings? = nil, killGrace: Duration
                    _ body: (TSPServer, SessionRegistry, HostStorage) async throws -> T) async throws -> T {
     try await withRegistry(root: root, settings: settings, killGrace: killGrace) { registry, storage in
         let configuration = TSPServerConfiguration(socketPath: shortSocketPath(), hostID: "testhost",
-                                                   hostVersion: "1.5.0-test", allowedUID: allowedUID,
+                                                   hostVersion: "1.5.0-test", hostName: "Test Mac",
+                                                   allowedUID: allowedUID,
                                                    launch: { $0 }, bulkWindow: bulkWindow)
         let server = TSPServer(registry: registry, configuration: configuration)
         try await server.start()

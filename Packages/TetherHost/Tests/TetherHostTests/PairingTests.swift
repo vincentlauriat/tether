@@ -138,6 +138,7 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
             #expect(invitation.otp.count == 16)
             #expect(invitation.expiresAt == Int64(clock.now.timeIntervalSince1970) + 300)
             #expect(issued.expiresAt == invitation.expiresAt * 1000)
+            #expect(invitation.hostName == "Test Mac", "the QR names the host (optional `name`)")
 
             let device = try TLSIdentity.generate(commonName: "tether-device")
             let answer = try await pair(port: port, device: device, try pairComplete(invitation, device: device))
@@ -170,6 +171,7 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
                 return
             }
             #expect(welcome.hostID == host.id)
+            #expect(welcome.hostName == "Test Mac")
             local.send(.hostPairingCancel(HostRequest(requestID: WireID.makeV7())))
             _ = try await local.receive { if case .hostOK = $0 { true } else { false } }
 

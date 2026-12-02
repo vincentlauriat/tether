@@ -38,7 +38,7 @@ enum MessageSamples {
                          resume: [ResumeCursor(sessionID: sid, outAck: .max, inNext: 17)], evAck: 9_000))
         case .welcome:
             .welcome(Welcome(proto: 1, hostID: hostID, hostVersion: "1.0.0", sessions: [fullSession, minimalSession],
-                             evSeq: .max))
+                             evSeq: .max, hostName: "Studio Mac"))
         case .error:
             .error(ProtocolError(.approvalNotPending, message: "already answered", ref: rid.string))
         case .ping: .ping(Ping(id: .max, sentAt: 1_764_547_200_123))

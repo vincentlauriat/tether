@@ -105,6 +105,13 @@ private final class FakeDirectory: PairedHostDirectory {
             for index in hosts.indices where hosts[index].hostID == hostID { hosts[index].revoked = revoked }
         }
     }
+
+    /// What `RemoteHostConnector` does with a `Welcome.host_name` (through `PairedHostStore.rename`).
+    func rename(_ hostID: String, to name: String) {
+        stored.withLock { hosts in
+            for index in hosts.indices where hosts[index].hostID == hostID { hosts[index].name = name }
+        }
+    }
 }
 
 private actor FakeConnector: HostConnector {
@@ -122,6 +129,19 @@ private actor FakeConnector: HostConnector {
     func disconnect(_ hostID: String) async { disconnected.append(hostID) }
 }
 
+/// Connects and stores the host's new name, as `RemoteHostConnector` does with `Welcome.host_name`.
+private struct RenamingConnector: HostConnector {
+    let directory: FakeDirectory
+    let name: String
+
+    func connect(_ host: PairedHost) async -> HostStatus {
+        directory.rename(host.hostID, to: name)
+        return .connected(sessions: 0)
+    }
+
+    func disconnect(_ hostID: String) async {}
+}
+
 @MainActor @Suite struct PairedHostsModelTests {
     let laptop = PairedHost(hostID: "h2", name: "Laptop", addresses: ["127.0.0.1"], port: 7341, pairedAt: 2)
 
@@ -137,6 +157,17 @@ private actor FakeConnector: HostConnector {
 
         await model.connectAll()
         #expect(await connector.dialled == ["h1", "h2", "h1"], "the revoked host is not retried")
+    }
+
+    @Test func aNameTheHostsWelcomeChangedShowsAfterConnecting() async throws {
+        let directory = FakeDirectory([studio])
+        let connector = RenamingConnector(directory: directory, name: "Office Mac")
+        let model = PairedHostsModel(directory: directory, connector: connector)
+        model.reload()
+        #expect(model.rows.map(\.host.name) == [studio.name])
+        await model.connectAll()
+        #expect(model.rows.map(\.host.name) == ["Office Mac"])
+        #expect(model.rows.map(\.status) == [.connected(sessions: 0)])
     }
 
     @Test func removingOneHostKeepsTheOther() async throws {

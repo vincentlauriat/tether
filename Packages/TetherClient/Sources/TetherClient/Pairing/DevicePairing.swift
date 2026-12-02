@@ -66,8 +66,11 @@ public struct DevicePairing: Sendable {
         return invitation
     }
 
-    /// Pairs with the host of `uri` and stores it under `hostName`. Returns the stored host.
-    public func pair(uri: String, hostName: String = "Mac") async throws(PairingFailure) -> PairedHost {
+    /// The name a host gets when neither its QR nor its `Welcome` names it (an older host).
+    public static let defaultHostName = "Mac"
+
+    /// Pairs with the host of `uri` and stores it under the QR's `name` (else "Mac"). Returns the stored host.
+    public func pair(uri: String) async throws(PairingFailure) -> PairedHost {
         let invitation = try Self.invitation(from: uri)
         guard Int64(now().timeIntervalSince1970) < invitation.expiresAt else { throw .expired }
 
@@ -100,7 +103,8 @@ public struct DevicePairing: Sendable {
 
         let accepted = try await answer(on: connection)
         guard accepted.hostID == invitation.hostID, accepted.deviceID == identity.id else { throw .unexpectedAnswer }
-        let host = PairedHost(hostID: invitation.hostID, name: hostName, addresses: invitation.addresses,
+        let host = PairedHost(hostID: invitation.hostID, name: invitation.hostName ?? Self.defaultHostName,
+                              addresses: invitation.addresses,
                               port: invitation.port, pairedAt: accepted.pairedAt)
         do {
             try store.save(host, pin: invitation.hostSPKI)

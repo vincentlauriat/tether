@@ -204,6 +204,7 @@ An absent `agent_state` means no agent event has been seen for the session (`unk
 | | host_version | string | R | |
 | | sessions | [SessionInfo] | R | Full list |
 | | ev_seq | u64 | R | Next event number the host will assign |
+| | host_name | string | O | The host's display name (the Mac's computer name, ≤ 64 characters); clients show it in their host list and keep the latest one. Older hosts omit it: clients fall back to the name stored at pairing |
 | Error | code | string | R | Dotted code (§7); unknown codes accepted |
 | | message | string | R | Human text, never secrets |
 | | fatal | bool | R | Sender closes after this frame |
@@ -399,7 +400,7 @@ Receivers accept unknown codes and use `fatal` to decide whether to expect a clo
 
 ```text
 C → H  Hello{proto_min, proto_max, device_id, app_version, resume[], ev_ack?}
-H → C  Welcome{proto, host_id, host_version, sessions[], ev_seq}     (or Error(proto.incompatible) + close)
+H → C  Welcome{proto, host_id, host_version, sessions[], ev_seq, host_name?}     (or Error(proto.incompatible) + close)
 H → C  missed Events (or a fresh SessionList), then every pending ApprovalRequest
 H → C  per resume cursor: InputAck, then Replay… or Snapshot*… + Replay…
 C ↔ H  Ping/Pong every 10 s; Attach/Detach/Ack/Input/Resize; Output/SessionUpdate/Event/Approval*

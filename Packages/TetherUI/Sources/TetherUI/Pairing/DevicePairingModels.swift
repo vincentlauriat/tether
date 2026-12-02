@@ -213,6 +213,8 @@ public final class PairedHostsModel {
                 set(hostID, status)
             }
         }
+        // Picks up names the hosts' `Welcome` changed; statuses are kept.
+        reload()
     }
 
     /// The app went to the background: AD-5, a backgrounded client holds no connection and does not retry.
@@ -263,6 +265,8 @@ public actor RemoteHostConnector: HostConnector {
         do {
             let welcome = try await connection.connect(to: host, pin: pin, identity: identity)
             connections[host.hostID] = connection
+            // The host's current display name wins over the one stored at pairing (a renamed Mac).
+            if let name = welcome.hostName { _ = try? pins.rename(host.hostID, to: name) }
             return .connected(sessions: welcome.sessions.count)
         } catch .refusedByHost {
             return .revoked

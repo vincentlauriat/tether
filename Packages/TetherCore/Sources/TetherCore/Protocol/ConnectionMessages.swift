@@ -64,13 +64,17 @@ public struct Welcome: Sendable, Equatable, Codable {
     public var sessions: [SessionInfo]
     /// The host's next event sequence number.
     public var evSeq: UInt64
+    /// The host's display name (the Mac's computer name), optional: clients show "Mac" without it.
+    public var hostName: String?
 
-    public init(proto: UInt16, hostID: String, hostVersion: String, sessions: [SessionInfo], evSeq: UInt64) {
+    public init(proto: UInt16, hostID: String, hostVersion: String, sessions: [SessionInfo], evSeq: UInt64,
+                hostName: String? = nil) {
         self.proto = proto
         self.hostID = hostID
         self.hostVersion = hostVersion
         self.sessions = sessions
         self.evSeq = evSeq
+        self.hostName = hostName
     }
 
     enum CodingKeys: String, CodingKey {
@@ -79,6 +83,7 @@ public struct Welcome: Sendable, Equatable, Codable {
         case hostVersion = "host_version"
         case sessions
         case evSeq = "ev_seq"
+        case hostName = "host_name"
     }
 }
 

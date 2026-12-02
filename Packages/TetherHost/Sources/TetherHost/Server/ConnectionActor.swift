@@ -372,7 +372,7 @@ actor ConnectionActor {
         let replay = await hooks.eventReplay(hello.evAck)
         let sessions = await registry.list()
         enqueue(.welcome(Welcome(proto: proto, hostID: hostID, hostVersion: configuration.hostVersion,
-                                 sessions: sessions, evSeq: replay.next)))
+                                 sessions: sessions, evSeq: replay.next, hostName: configuration.hostName)))
         if let events = replay.events {
             for event in events {
                 enqueue(.event(event))

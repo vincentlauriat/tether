@@ -12,6 +12,8 @@ public struct TSPServerConfiguration: Sendable {
     public var hostID: String
     /// `Welcome.host_version`.
     public var hostVersion: String
+    /// `Welcome.host_name` and the pairing QR's `name`: the display name devices show (the computer name in tetherd).
+    public var hostName: String?
     /// The only uid allowed to connect (AD-3).
     public var allowedUID: uid_t
     /// Turns `SessionCreate.argv` into the command the PTY runs (default: through the user's login shell).
@@ -23,12 +25,13 @@ public struct TSPServerConfiguration: Sendable {
     public static let defaultBulkWindow = 256 * 1024
 
     public init(socketPath: String? = nil, hostID: String = "local", hostVersion: String = "0.1.0",
-                allowedUID: uid_t = getuid(),
+                hostName: String? = nil, allowedUID: uid_t = getuid(),
                 launch: @escaping @Sendable ([String]) -> [String] = { TSPServer.loginShellCommand($0) },
                 bulkWindow: Int = TSPServerConfiguration.defaultBulkWindow) {
         self.socketPath = socketPath
         self.hostID = hostID
         self.hostVersion = hostVersion
+        self.hostName = hostName.flatMap(PairingInvitation.cleanName)
         self.allowedUID = allowedUID
         self.launch = launch
         self.bulkWindow = max(bulkWindow, 1)
@@ -381,7 +384,8 @@ public actor TSPServer {
             guard let remote = remoteConfiguration, let pairing = remote.pairing, let port = remotePort else {
                 return Self.pairingUnavailable(request.requestID)
             }
-            let invitation = await pairing.issue(addresses: remote.advertisedAddresses(), port: port)
+            let invitation = await pairing.issue(addresses: remote.advertisedAddresses(), port: port,
+                                                   hostName: configuration.hostName)
             return .hostPairingIssued(HostPairingIssued(requestID: request.requestID, uri: invitation.uri,
                                                         expiresAt: invitation.expiresAt * 1000))
         case .hostPairingCancel(let request):

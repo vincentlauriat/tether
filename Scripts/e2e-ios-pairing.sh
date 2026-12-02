@@ -64,7 +64,7 @@ cleanup() {
 trap cleanup EXIT
 
 "$BINARY" --data-dir "$WORK/data" --socket "$SOCKET" --tsp-port "$TSP_PORT" --hook-port "$HOOK_PORT" \
-    --keystore memory --no-bonjour --loopback-only > "$WORK/tetherd.out" 2>&1 &
+    --keystore memory --no-bonjour --loopback-only --host-name "Smoke Mac" > "$WORK/tetherd.out" 2>&1 &
 PID=$!
 for _ in $(seq 1 50); do
     [ -S "$SOCKET" ] && break
@@ -135,6 +135,8 @@ xcrun simctl terminate "$UDID" "$BUNDLE"
 xcrun simctl launch "$UDID" "$BUNDLE" >/dev/null
 sleep 4
 xcrun simctl io "$UDID" screenshot "$SHOTS/2-connected.png" >/dev/null
+GROUP="$(xcrun simctl get_app_container "$UDID" "$BUNDLE" group.fr.lauriat.tether)"
+python3 -I -c 'import json,sys; names=[h["name"] for h in json.load(open(sys.argv[1]))["hosts"]]; sys.exit(0 if names==["Smoke Mac"] else "e2e: host stored as %r, not by its QR name" % names)' "$GROUP/Tether/hosts.json"
 host_action devices
 python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if [x["device_id"] for x in d]==[sys.argv[2]] else "e2e: device list changed")' "$WORK/out" "$DEVICE"
 

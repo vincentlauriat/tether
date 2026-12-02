@@ -119,6 +119,19 @@ public final class PairedHostStore: Sendable {
         }
     }
 
+    /// Renames `hostID` (the host's `Welcome.host_name` changed). Returns true when the stored name changed.
+    @discardableResult
+    public func rename(_ hostID: String, to name: String) throws(PairedHostStoreError) -> Bool {
+        try lock.withLock { _ throws(PairedHostStoreError) in
+            var file = try readCache()
+            guard let index = file.hosts.firstIndex(where: { $0.hostID == hostID }),
+                  file.hosts[index].name != name else { return false }
+            file.hosts[index].name = name
+            try writeCache(file)
+            return true
+        }
+    }
+
     /// Marks `hostID` revoked (or clears the mark).
     public func setRevoked(_ hostID: String, _ revoked: Bool) throws(PairedHostStoreError) {
         try lock.withLock { _ throws(PairedHostStoreError) in

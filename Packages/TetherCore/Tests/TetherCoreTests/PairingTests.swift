@@ -44,6 +44,20 @@ import Testing
         #expect(refused(good.replacingOccurrences(of: "abcdefghijklmnopqrstuvwx23", with: "ABC")) == .invalid("host"))
     }
 
+    @Test func carriesTheOptionalHostNameLastAndCleansIt() throws {
+        var invitation = Self.invitation
+        invitation.hostName = "Vincent’s Mac & co"
+        let uri = invitation.uri
+        #expect(uri.hasSuffix("&exp=1764547500&name=Vincent%E2%80%99s%20Mac%20%26%20co"))
+        #expect(try PairingInvitation(uri: uri).hostName == "Vincent’s Mac & co")
+        // Without `name` (an older host) the code still pairs; a blank or control-only name reads as none.
+        #expect(try PairingInvitation(uri: Self.invitation.uri).hostName == nil)
+        #expect(try PairingInvitation(uri: Self.invitation.uri + "&name=%20%0A").hostName == nil)
+        let long = String(repeating: "M", count: 80)
+        #expect(try PairingInvitation(uri: Self.invitation.uri + "&name=\(long)").hostName?.count == 64)
+        #expect(PairingInvitation.cleanName("  Studio\u{7}Mac \n") == "StudioMac")
+    }
+
     @Test func descriptionNeverPrintsTheCode() {
         let otp = Base64URL.encode(Self.invitation.otp)
         #expect(!"\(Self.invitation)".contains(otp))

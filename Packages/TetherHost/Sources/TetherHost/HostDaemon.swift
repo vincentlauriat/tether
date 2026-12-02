@@ -3,6 +3,7 @@ import Dispatch
 import Foundation
 import NIOHTTP1
 import os
+import SystemConfiguration
 import TetherCore
 import TetherTransport
 
@@ -48,10 +49,12 @@ public enum HostDaemon {
         public var loopbackOnly: Bool
         /// `Welcome.host_version`: the app's `CFBundleVersion`, which the Mac app compares for update gating (AD-4).
         public var hostVersion: String
+        /// The display name devices show (`Welcome.host_name`, the QR's `name`); the computer name when `nil`.
+        public var hostName: String?
 
         public init(dataDirectory: URL = HostStorage.defaultRoot, socketPath: String? = nil, tspPort: UInt16? = nil,
                     hookPort: UInt16? = nil, keyStore: KeyStoreChoice = .keychain, advertise: Bool = true,
-                    loopbackOnly: Bool = false, hostVersion: String = "0") {
+                    loopbackOnly: Bool = false, hostVersion: String = "0", hostName: String? = nil) {
             self.dataDirectory = dataDirectory
             self.socketPath = socketPath
             self.tspPort = tspPort
@@ -60,11 +63,13 @@ public enum HostDaemon {
             self.advertise = advertise
             self.loopbackOnly = loopbackOnly
             self.hostVersion = hostVersion
+            self.hostName = hostName
         }
 
         public static let usage = """
             usage: tetherd [--data-dir DIR] [--socket PATH] [--tsp-port N] [--hook-port N]
                            [--keystore keychain|memory] [--no-bonjour] [--loopback-only] [--host-version V]
+                           [--host-name NAME]
             """
 
         /// Parses `tetherd`'s arguments (without `argv[0]`). `TETHER_DATA_DIR` sets the default data directory.
@@ -98,6 +103,7 @@ public enum HostDaemon {
                 case "--no-bonjour": options.advertise = false
                 case "--loopback-only": options.loopbackOnly = true
                 case "--host-version": options.hostVersion = try value(flag)
+                case "--host-name": options.hostName = try value(flag)
                 default: throw .unknownArgument(flag)
                 }
             }
@@ -237,7 +243,8 @@ public enum HostDaemon {
             throw .storage(error)
         }
         let server = TSPServer(registry: registry, configuration: TSPServerConfiguration(
-            socketPath: options.socketPath, hostID: identity.id, hostVersion: options.hostVersion))
+            socketPath: options.socketPath, hostID: identity.id, hostVersion: options.hostVersion,
+            hostName: options.hostName ?? computerName()))
 
         func unwind(_ bridge: AgentBridge? = nil) async {
             await bridge?.stop()
@@ -285,6 +292,12 @@ public enum HostDaemon {
         return RunningHost(storage: storage, settings: settings, identity: identity, registry: registry,
                            server: server, pairing: pairing, bridge: bridge, push: push, idleSleep: policy,
                            tspPort: tspPort, hookPort: hookPort)
+    }
+
+    /// The Mac's computer name (System Settings → General → Sharing), read from the dynamic store: no DNS lookup,
+    /// unlike `Host.current()`. `nil` when it is unset.
+    public static func computerName() -> String? {
+        SCDynamicStoreCopyComputerName(nil, nil) as String?
     }
 
     /// `tetherd`'s main: boots, serves until SIGTERM or SIGINT (launchd sends SIGTERM on unregister), stops, and

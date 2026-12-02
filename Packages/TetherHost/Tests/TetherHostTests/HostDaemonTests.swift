@@ -35,7 +35,8 @@ import TetherTransport
     @Test func everyFlagParses() throws {
         let options = try HostDaemon.Options.parse(
             ["--data-dir", "/tmp/x", "--socket", "/tmp/x.sock", "--tsp-port", "17341", "--hook-port", "0",
-             "--keystore", "memory", "--no-bonjour", "--loopback-only", "--host-version", "42"],
+             "--keystore", "memory", "--no-bonjour", "--loopback-only", "--host-version", "42",
+             "--host-name", "Smoke Mac"],
             environment: [:])
         #expect(options.dataDirectory.path(percentEncoded: false).hasPrefix("/tmp/x"))
         #expect(options.socketPath == "/tmp/x.sock")
@@ -45,6 +46,7 @@ import TetherTransport
         #expect(!options.advertise)
         #expect(options.loopbackOnly)
         #expect(options.hostVersion == "42")
+        #expect(options.hostName == "Smoke Mac")
     }
 
     @Test func environmentSetsTheDataDirectory() throws {
@@ -67,7 +69,7 @@ import TetherTransport
 
     private func options(root: URL) -> HostDaemon.Options {
         HostDaemon.Options(dataDirectory: root, socketPath: shortSocketPath(), tspPort: 0, hookPort: 0,
-                           keyStore: .memory, advertise: false, loopbackOnly: true, hostVersion: "9")
+                           keyStore: .memory, advertise: false, loopbackOnly: true, hostVersion: "9", hostName: "Smoke Mac")
     }
 
     @Test func bootServesEveryListenerAndStopsClean() async throws {
@@ -85,6 +87,7 @@ import TetherTransport
             let welcome = try await client.connect(socketPath: host.socketPath)
             #expect(welcome.hostID == host.identity.id)
             #expect(welcome.hostVersion == "9")
+            #expect(welcome.hostName == "Smoke Mac")
             let session = try await client.createSession(argv: ["/bin/echo", "daemon-boot-ok"])
             try await client.attach(session.sessionID)
             try await waitUntil("echo output") { await log.text(session.sessionID).contains("daemon-boot-ok") }
@@ -99,6 +102,12 @@ import TetherTransport
             }
             #expect(!assertion.held)
         }
+    }
+
+    @Test func theComputerNameIsTheDefaultHostName() async throws {
+        #expect(try HostDaemon.Options.parse([], environment: [:]).hostName == nil)
+        // The real Mac has a computer name; it is what devices show when no --host-name is given.
+        #expect(HostDaemon.computerName()?.isEmpty == false)
     }
 
     @Test func identityAndHookTokenComeFromTheChosenStore() async throws {

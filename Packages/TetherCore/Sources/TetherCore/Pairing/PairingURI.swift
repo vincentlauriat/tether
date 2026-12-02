@@ -34,14 +34,32 @@ public struct PairingInvitation: Sendable, Equatable {
     public var otp: Data
     /// Expiry, Unix seconds.
     public var expiresAt: Int64
+    /// The host's display name (`name`, optional): shown as "Paired with {name}" and in the device's host list.
+    public var hostName: String?
 
-    public init(hostID: String, hostSPKI: Data, addresses: [String], port: UInt16, otp: Data, expiresAt: Int64) {
+    /// Longest display name kept, in characters (as for `PairComplete.device_name`).
+    public static let maxNameLength = 64
+
+    public init(hostID: String, hostSPKI: Data, addresses: [String], port: UInt16, otp: Data, expiresAt: Int64,
+                hostName: String? = nil) {
         self.hostID = hostID
         self.hostSPKI = hostSPKI
         self.addresses = addresses
         self.port = port
         self.otp = otp
         self.expiresAt = expiresAt
+        self.hostName = hostName.flatMap(Self.cleanName)
+    }
+
+    /// A display name as both sides keep it: control characters dropped, trimmed, at most `maxNameLength`
+    /// characters; `nil` when nothing is left.
+    public static func cleanName(_ name: String) -> String? {
+        let visible = String(String.UnicodeScalarView(name.unicodeScalars.filter {
+            !CharacterSet.controlCharacters.contains($0)
+        }))
+        let trimmed = String(visible.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxNameLength))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     /// The URI, parameters in the contract's order.
@@ -54,7 +72,7 @@ public struct PairingInvitation: Sendable, Equatable {
             ("port", String(port)),
             ("otp", Base64URL.encode(otp)),
             ("exp", String(expiresAt)),
-        ]
+        ] + (hostName.map { [("name", $0)] } ?? [])
         return "tether://pair?" + fields.map { "\($0.0)=\($0.0 == "addrs" ? $0.1 : Self.escape($0.1))" }
             .joined(separator: "&")
     }
@@ -86,7 +104,9 @@ public struct PairingInvitation: Sendable, Equatable {
         guard let port = UInt16(try field("port")), port != 0 else { throw .invalid("port") }
         guard let otp = Base64URL.decode(try field("otp")), otp.count == Self.otpLength else { throw .invalid("otp") }
         guard let expiresAt = Int64(try field("exp")), expiresAt > 0 else { throw .invalid("exp") }
-        self.init(hostID: hostID, hostSPKI: spki, addresses: addresses, port: port, otp: otp, expiresAt: expiresAt)
+        // `name` is optional and only displayed: a missing or unusable one never refuses the code.
+        self.init(hostID: hostID, hostSPKI: spki, addresses: addresses, port: port, otp: otp, expiresAt: expiresAt,
+                  hostName: query["name"])
     }
 
     /// Percent-encodes everything but RFC 3986 unreserved characters (so `,`, `:`, `%`, `&` and `=` are escaped).
@@ -101,7 +121,7 @@ public struct PairingInvitation: Sendable, Equatable {
 extension PairingInvitation: CustomStringConvertible, CustomDebugStringConvertible {
     /// Everything but the one-time code.
     public var description: String {
-        "PairingInvitation(host: \(hostID), addrs: \(addresses), port: \(port), exp: \(expiresAt), otp: <redacted>)"
+        "PairingInvitation(host: \(hostID), name: \(hostName ?? "-"), addrs: \(addresses), port: \(port), exp: \(expiresAt), otp: <redacted>)"
     }
 
     public var debugDescription: String { description }
