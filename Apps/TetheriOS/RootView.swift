@@ -8,7 +8,8 @@ import TetherUI
 /// hosts. A Face ID cover sits on top when the owner requires it.
 struct RootView: View {
     let app: AppModel
-    @Environment(\.scenePhase) private var scenePhase
+    /// This window's selection and open terminal (story 2.6: one session per window).
+    @State private var navigation = WindowNavigation()
 
     var body: some View {
         ZStack {
@@ -17,22 +18,21 @@ struct RootView: View {
                 LockCover { Task { await app.lock.didBecomeActive() } }
             }
         }
-        .onChange(of: scenePhase, initial: true) { _, phase in
-            switch phase {
-            case .active: Task { await app.becameActive() }
-            case .inactive: app.resignedActive()
-            case .background:
-                // Started now, not inside the task: iOS may suspend the app before the task first runs.
-                let token = UIApplication.shared.beginBackgroundTask(withName: "Close Tether links")
-                Task {
-                    await app.enteredBackground()
-                    if token != .invalid { UIApplication.shared.endBackgroundTask(token) }
-                }
-            default: break
-            }
+        .focusedSceneValue(\.tetherWindow, navigation)
+        .onAppear { let app = app; navigation.onTerminalClosed = { app.terminalClosed() } }
+        // Relaunch restore and the DEBUG terminal script: the first window that sees the request opens it.
+        .onChange(of: app.openRequest, initial: true) { _, request in
+            guard let request else { return }
+            app.openRequest = nil
+            navigation.select(request)
         }
         #if DEBUG
         .task { await DebugPairing.injectIfRequested(app) }
+        .task {
+            DebugTerminal.loadIfRequested(app)
+            await DebugTerminal.openIfRequested(app)
+        }
+        .task { await DebugWindow.run(app, navigation: navigation) }
         #endif
     }
 
@@ -46,7 +46,7 @@ struct RootView: View {
             } else if hosts.isEmpty {
                 PairingFlowView(model: pairing) { Task { await app.finishPairing() } }
             } else {
-                MainTabs(app: app, hosts: hosts)
+                AdaptiveShell(app: app, hosts: hosts, navigation: navigation)
                     .sheet(isPresented: Binding(get: { app.isAddingHost }, set: { app.isAddingHost = $0 })) {
                         PairingFlowView(model: pairing, onCancel: { app.isAddingHost = false }) {
                             Task { await app.finishPairing() }
@@ -57,28 +57,23 @@ struct RootView: View {
     }
 }
 
-/// The tab shell (EXPERIENCE.md, iPhone): Sessions and Settings. The Inbox tab arrives with approvals (E03).
+/// The tab shell (EXPERIENCE.md, iPhone, and any window at compact width): Sessions and Settings. The Inbox tab
+/// arrives with approvals (E03).
 struct MainTabs: View {
     let app: AppModel
     let hosts: PairedHostsModel
+    let navigation: WindowNavigation
 
     var body: some View {
         TabView {
             Tab("Sessions", systemImage: "terminal") {
-                SessionsView(app: app, hosts: hosts, path: Binding(get: { app.sessionsPath },
-                                                                    set: { app.sessionsPath = $0 }))
+                SessionsView(app: app, hosts: hosts, navigation: navigation)
             }
             Tab("Settings", systemImage: "gearshape") {
                 SettingsView(app: app, hosts: hosts)
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
-        #if DEBUG
-        .task {
-            DebugTerminal.loadIfRequested(app)
-            await DebugTerminal.openIfRequested(app)
-        }
-        #endif
     }
 }
 
@@ -170,7 +165,7 @@ enum DebugTerminal {
             for row in hosts.rows {
                 if let link = hosts.link(row.id), link.isLive,
                    let session = link.sessions.first(where: { $0.name == script.session }) {
-                    app.sessionsPath = [SessionRoute(hostID: row.id, session: session)]
+                    app.openRequest = SessionRoute(hostID: row.id, session: session)
                     return
                 }
             }
@@ -195,6 +190,69 @@ enum DebugTerminal {
             guard let delay = script.confirmAfterMs else { return }
             try? await Task.sleep(for: .milliseconds(delay))
             terminal.confirmPaste()
+        }
+    }
+}
+
+/// Simulator-only path (DEBUG builds), for the window e2es (story 2.6): when the app container holds
+/// `tmp/tether-window.on`, window n (1, 2, … in creation order) writes `tmp/tether-window-<n>.json` every 250 ms
+/// (`{"layout", "session", "live", "font", "terminal", "sessions", "order", "chars"}`: shell, selected session name,
+/// link live, font size, the terminal object's identity, the sidebar order, non-blank characters on the local view) and runs each line of a one-shot file
+/// `tmp/tether-window-<n>-command`: a shortcut's action (`session 2`, `next`, `previous`, `font+`, `font-`,
+/// `font0`, `clear`, `escape`, the functions ⌘1… run), `width compact|regular|auto` (overrides the size class the
+/// shell sees) or `new-window`. Real key presses cannot be scripted on a headless simulator. Not in Release builds.
+enum DebugWindow {
+    @MainActor private static var windows = 0
+
+    @MainActor static func run(_ app: AppModel, navigation: WindowNavigation) async {
+        let directory = FileManager.default.temporaryDirectory
+        guard FileManager.default.fileExists(atPath: directory.appending(path: "tether-window.on").path()) else {
+            return
+        }
+        windows += 1
+        let index = windows
+        let commands = directory.appending(path: "tether-window-\(index)-command")
+        let stateFile = directory.appending(path: "tether-window-\(index).json")
+        while !Task.isCancelled {
+            if let text = try? String(contentsOf: commands, encoding: .utf8) {
+                try? FileManager.default.removeItem(at: commands)
+                for line in text.split(whereSeparator: \.isNewline) { perform(String(line), app: app, navigation: navigation) }
+            }
+            let screen = navigation.screen
+            let surface = screen?.surface
+            var state: [String: Any] = [
+                "layout": navigation.shownLayout == .split ? "split" : "stack",
+                "session": navigation.selected?.session.name ?? NSNull(),
+                "live": screen?.terminal?.link == .live,
+                "font": surface?.fontSize ?? 0,
+                "sessions": app.hosts.map { WindowNavigation.order($0).count } ?? 0,
+                "order": (app.hosts.map(WindowNavigation.order) ?? []).map { $0.session.name ?? "" },
+                "chars": surface.map { $0.text().filter { !$0.isWhitespace }.count } ?? 0,
+            ]
+            if let terminal = screen?.terminal { state["terminal"] = "\(ObjectIdentifier(terminal).hashValue)" }
+            if let data = try? JSONSerialization.data(withJSONObject: state) {
+                try? data.write(to: stateFile, options: [.atomic])
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+    }
+
+    @MainActor private static func perform(_ line: String, app: AppModel, navigation: WindowNavigation) {
+        let words = line.split(separator: " ").map(String.init)
+        switch words.first {
+        case "width":
+            navigation.forcedWidth = switch words.dropFirst().first {
+            case "compact": .compact
+            case "regular": .regular
+            default: nil
+            }
+        case "new-window":
+            UIApplication.shared.activateSceneSession(for: UISceneSessionActivationRequest(role: .windowApplication),
+                                                      errorHandler: nil)
+        default:
+            if let command = WindowCommand(debugName: line), let hosts = app.hosts {
+                navigation.perform(command, hosts: hosts)
+            }
         }
     }
 }

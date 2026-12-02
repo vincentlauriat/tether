@@ -121,3 +121,21 @@ public struct TerminalFontPreference: Sendable {
         defaults.set(TerminalFontSize.clamped(size), forKey: Self.key)
     }
 }
+
+/// Settings → Terminal → Option as Meta (EXPERIENCE.md, hardware keyboard): on by default, kept on this device.
+public struct TerminalOptionAsMetaPreference: Sendable {
+    public static let key = "terminal.optionAsMeta"
+    private let suite: String?
+
+    /// `suite` names a separate defaults domain (tests); `nil` is the app's standard defaults.
+    public init(suite: String? = nil) {
+        self.suite = suite
+    }
+
+    private var defaults: UserDefaults { suite.flatMap(UserDefaults.init(suiteName:)) ?? .standard }
+
+    public var isOn: Bool {
+        get { defaults.object(forKey: Self.key) as? Bool ?? true }
+        nonmutating set { defaults.set(newValue, forKey: Self.key) }
+    }
+}

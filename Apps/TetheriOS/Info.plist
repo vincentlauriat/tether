@@ -30,6 +30,11 @@
 	<string>Tether can ask for Face ID before showing your sessions.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Tether connects to the Macs you have paired on your local network.</string>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<true/>
+	</dict>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

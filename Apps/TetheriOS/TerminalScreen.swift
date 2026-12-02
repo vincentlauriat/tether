@@ -13,9 +13,10 @@ struct TerminalScreen: View {
     let app: AppModel
     let link: RemoteHostLink
     let route: SessionRoute
-    @State private var screen = TerminalScreenState()
+    /// Owned by the window (story 2.6), so a layout swap keeps the terminal attached.
+    let screen: TerminalScreenState
+    let navigation: WindowNavigation
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         Group {
@@ -32,11 +33,10 @@ struct TerminalScreen: View {
             screen.open(link: link, session: route.session, dark: colorScheme == .dark,
                         cached: app.takeCachedScreen(for: route))
         }
-        .onDisappear {
-            screen.close()
-            app.terminalClosed()
-        }
+        // Back, another session or Settings closes it through the window's navigation, not on disappear: the split
+        // view and the stack swap views without closing the terminal.
         .onChange(of: colorScheme) { _, scheme in screen.surface?.theme = .forAppearance(dark: scheme == .dark) }
+        .onChange(of: app.optionAsMeta, initial: true) { _, on in screen.surface?.optionAsMeta = on }
         #if DEBUG
         .onChange(of: screen.terminal?.link, initial: true) { _, link in
             if link == .live { DebugTerminal.runIfRequested(app, surface: screen.surface, terminal: screen.terminal) }
@@ -63,7 +63,7 @@ struct TerminalScreen: View {
             .safeAreaInset(edge: .bottom) {
                 if let footer = terminal.footerText {
                     ExitedFooter(text: footer, copy: { UIPasteboard.general.string = terminal.outputText() },
-                                 close: { dismiss() })
+                                 close: { navigation.path = [] })
                 }
             }
             .sheet(isPresented: Binding(get: { terminal.pendingPaste != nil },
@@ -112,13 +112,17 @@ final class TerminalScreenState {
 
     func open(link: RemoteHostLink, session: SessionInfo, dark: Bool, cached: TerminalScreenCache? = nil) {
         if let terminal {
+            // The same terminal shown again (a layout swap re-parents its view): still attached; the moved view lost
+            // first responder, so take the keys back.
             terminal.open()
+            if terminal.exit == nil { surface?.setKeyboardVisible(true) }
             return
         }
         // The font size the owner pinched to on this device (DESIGN.md: independent of Dynamic Type).
         let fontPreference = TerminalFontPreference()
         let surface = SwiftTermSurface(fontSize: fontPreference.size)
         surface.theme = .forAppearance(dark: dark)
+        surface.optionAsMeta = TerminalOptionAsMetaPreference().isOn
         surface.onFontSizeCommitted = { fontPreference.save($0) }
         // OSC 52 from the host lands on this device's clipboard; the text is never logged.
         surface.onClipboardCopy = { text in
@@ -149,6 +153,14 @@ final class TerminalScreenState {
     func close() {
         terminal?.close()
         surface?.setKeyboardVisible(false)
+    }
+
+    /// ⌘+ ⌘− ⌘0: the new size applies at once (the grid reflows) and is kept for this device, like a pinch.
+    func changeFont(_ change: (Double) -> Double) {
+        guard let surface else { return }
+        let size = TerminalFontSize.clamped(change(surface.fontSize))
+        surface.fontSize = size
+        TerminalFontPreference().save(size)
     }
 
     /// The bar is hidden while a hardware keyboard is attached (EXPERIENCE.md, accessory bar).
@@ -185,8 +197,10 @@ struct TerminalCanvas: UIViewRepresentable {
         return container
     }
 
+    /// Only an orphaned view is attached on update: during a layout swap the outgoing canvas may update after the
+    /// incoming one took the view, and must not take it back.
     func updateUIView(_ container: UIView, context: Context) {
-        attach(view, to: container)
+        if view?.superview == nil { attach(view, to: container) }
     }
 
     private func attach(_ view: UIView?, to container: UIView) {

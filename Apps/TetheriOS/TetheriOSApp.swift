@@ -1,15 +1,34 @@
 import SwiftUI
 import TetherClient
+import UIKit
 import TetherUI
 
 @main
 struct TetheriOSApp: App {
     @State private var app = AppModel.live()
+    /// The app's phase across all its windows (story 2.6): one window going to the background must not close the
+    /// links while another is still on screen.
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             RootView(app: app)
                 .tint(.tetherTeal)
+        }
+        .commands { TetherCommands(app: app) }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            switch phase {
+            case .active: Task { await app.becameActive() }
+            case .inactive: app.resignedActive()
+            case .background:
+                // Started now, not inside the task: iOS may suspend the app before the task first runs.
+                let token = UIApplication.shared.beginBackgroundTask(withName: "Close Tether links")
+                Task {
+                    await app.enteredBackground()
+                    if token != .invalid { UIApplication.shared.endBackgroundTask(token) }
+                }
+            default: break
+            }
         }
     }
 }

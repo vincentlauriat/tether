@@ -27,8 +27,13 @@ final class AppModel {
     private let logger = Logger(subsystem: "fr.lauriat.tether", category: "app")
     /// The pairing flow is on screen as a sheet (Settings → Add Mac, or Pair again).
     var isAddingHost = false
-    /// The Sessions stack (the open terminal).
-    var sessionsPath: [SessionRoute] = []
+    /// A session to open in the first window that sees it (relaunch restore, the DEBUG terminal script); each window
+    /// then keeps its own selection (story 2.6).
+    var openRequest: SessionRoute?
+    /// Settings → Terminal → Option as Meta (on by default), applied to every open terminal.
+    var optionAsMeta: Bool = TerminalOptionAsMetaPreference().isOn {
+        didSet { TerminalOptionAsMetaPreference().isOn = optionAsMeta }
+    }
     #if DEBUG
     /// The terminal e2e's script (DEBUG builds only; see `DebugTerminal`).
     var debugScript: DebugTerminal.Script?
@@ -148,7 +153,7 @@ final class AppModel {
             return
         }
         cachedScreen = cache
-        sessionsPath = [SessionRoute(hostID: cache.hostID, session: cache.session)]
+        openRequest = SessionRoute(hostID: cache.hostID, session: cache.session)
     }
 
     /// The cached screen for `route`, once (the terminal takes it when it opens).

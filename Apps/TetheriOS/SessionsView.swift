@@ -8,10 +8,10 @@ import TetherUI
 struct SessionsView: View {
     let app: AppModel
     let hosts: PairedHostsModel
-    @Binding var path: [SessionRoute]
+    @Bindable var navigation: WindowNavigation
 
     var body: some View {
-        NavigationStack(path: $path) {
+        NavigationStack(path: $navigation.path) {
             List {
                 ForEach(hosts.rows) { row in
                     if let link = hosts.link(row.id) {
@@ -22,8 +22,8 @@ struct SessionsView: View {
             .navigationTitle("Sessions")
             .refreshable { await hosts.connectAll() }
             .navigationDestination(for: SessionRoute.self) { route in
-                if let link = hosts.link(route.hostID) {
-                    TerminalScreen(app: app, link: link, route: route)
+                if let link = hosts.link(route.hostID), let screen = navigation.screen {
+                    TerminalScreen(app: app, link: link, route: route, screen: screen, navigation: navigation)
                 }
             }
         }
@@ -49,6 +49,8 @@ struct SessionRoute: Hashable {
 struct HostSection: View {
     let row: PairedHostsModel.Row
     let link: RemoteHostLink
+    /// Split view sidebar: rows are tagged for the list's selection instead of pushing (story 2.6).
+    var selectable = false
 
     var body: some View {
         Section {
@@ -60,8 +62,13 @@ struct HostSection: View {
                 }
             } else {
                 ForEach(link.sessions, id: \.sessionID) { session in
-                    NavigationLink(value: SessionRoute(hostID: row.id, session: session)) {
-                        SessionRow(session: session)
+                    let route = SessionRoute(hostID: row.id, session: session)
+                    if selectable {
+                        SessionRow(session: session).tag(SidebarItem.session(route))
+                    } else {
+                        NavigationLink(value: route) {
+                            SessionRow(session: session)
+                        }
                     }
                 }
             }
@@ -182,6 +189,13 @@ struct SettingsView: View {
                     if let error = hosts.errorMessage {
                         Text(error).foregroundStyle(.red).font(.footnote)
                     }
+                }
+                Section {
+                    Toggle("Option as Meta", isOn: Binding(get: { app.optionAsMeta }, set: { app.optionAsMeta = $0 }))
+                } header: {
+                    Text("Terminal")
+                } footer: {
+                    Text("With a hardware keyboard, Option sends Esc-prefixed keys instead of special characters.")
                 }
                 Section {
                     Toggle(AppLockModel.settingTitle, isOn: Binding(get: { app.lock.requireFaceID },
