@@ -259,7 +259,8 @@ final class AppController {
                     elapsed = time
                     let suffix = index == 0 ? "" : "-\(index + 1)"
                     DevSnapshots.write(to: directory, suffix: suffix)
-                    DevSnapshots.writeCockpitOrder(model.lists(at: Date()), to: directory, suffix: suffix)
+                    DevSnapshots.writeCockpitOrder(model.lists(at: Date()), menu: model.menuSessions, to: directory,
+                                                   suffix: suffix)
                 }
             }
         }

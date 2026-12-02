@@ -1,4 +1,5 @@
 import AppKit
+import TetherCore
 import TetherUI
 
 /// `-TetherSnapshotDir DIR` (with `-TetherOpenOnLaunch`): writes a PNG of each open window, drawn by the app
@@ -20,14 +21,17 @@ enum DevSnapshots {
         }
     }
 
-    /// The cockpit's rows as text ("Section<TAB>name<TAB>status"), next to the PNGs: the e2e checks the order the app
-    /// actually shows.
-    static func writeCockpitOrder(_ lists: TetherUI.CockpitLists, to directory: String, suffix: String = "") {
+    /// The cockpit's rows as text ("Section<TAB>name<TAB>status") and the menu bar panel's session names, next to the
+    /// PNGs: the e2e checks the order the app actually shows.
+    static func writeCockpitOrder(_ lists: TetherUI.CockpitLists, menu: [SessionInfo], to directory: String,
+                                  suffix: String = "") {
         let rows = lists.active.map { "Sessions\t\($0.name ?? "")\t\(SessionStatus.of($0).label)" }
             + lists.finished.map { "Finished\t\($0.name ?? "")\t\(SessionStatus.of($0).label)" }
         let folder = URL(fileURLWithPath: directory, isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try? Data((rows.joined(separator: "\n") + "\n").utf8)
             .write(to: folder.appending(path: "cockpit-order\(suffix).txt"))
+        try? Data((menu.map { $0.name ?? "" }.joined(separator: "\n") + "\n").utf8)
+            .write(to: folder.appending(path: "menu-order\(suffix).txt"))
     }
 }

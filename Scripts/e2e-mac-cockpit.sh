@@ -7,8 +7,9 @@
 #   approval, waiting for input, hook-silent error, exit-3 error, running, idle, shell, done;
 # then the app opens the cockpit (-TetherOpenOnLaunch cockpit) and writes its rows (-TetherSnapshotDir) before and
 # after the running session asks for approval live.
-#   1. the cockpit order is Needs approval, Waiting for input, Error, Running, Idle/Shell, Done
-#      (screenshot mac-cockpit-1-attention.png);
+#   0. with no session the cockpit and the menu list nothing (screenshot mac-cockpit-0-empty.png);
+#   1. the cockpit order is Needs approval, Waiting for input, Error, Running, Idle/Shell, Done, and the menu bar
+#      panel lists the same order (screenshot mac-cockpit-1-attention.png);
 #   2. the running session's permission prompt moves it to the top while the cockpit is open
 #      (screenshot mac-cockpit-2-live.png);
 #   3. with no host on the socket the cockpit shows "The Tether host isn't running." (mac-cockpit-3-host-down.png).
@@ -31,7 +32,7 @@ while [ $# -gt 0 ]; do
         --shots) SHOTS="$2"; shift 2 ;;
         --tsp-port) TSP_PORT="$2"; shift 2 ;;
         --hook-port) HOOK_PORT="$2"; shift 2 ;;
-        -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
         *) echo "e2e: unknown argument $1" >&2; exit 2 ;;
     esac
 done
@@ -123,6 +124,24 @@ session() { # session NAME SCRIPT: a session in $WORK/NAME running SCRIPT throug
     echo "e2e: session $1 $(cat "$WORK/out")"
 }
 
+# 0. Zero sessions: the cockpit shows "No sessions on Smoke Mac" with New Session (screenshot mac-cockpit-0-empty.png).
+"$APP/Contents/MacOS/TetherMac" -TetherSocketPath "$SOCKET" -TetherManageHost NO -TetherOpenOnLaunch cockpit \
+    -TetherSnapshotDir "$WORK/snap0" -TetherSnapshotAt 3 -ApplePersistenceIgnoreState YES > "$WORK/app0.out" 2>&1 &
+APP_PID=$!
+for _ in $(seq 1 60); do [ -s "$WORK/snap0/cockpit-order.txt" ] && break; sleep 0.5; done
+python3 -I - "$WORK/snap0/cockpit-order.txt" "$WORK/snap0/menu-order.txt" <<'PY' || { echo "e2e: the empty cockpit lists rows" >&2; exit 1; }
+import sys
+rows = [l for path in sys.argv[1:] for l in open(path).read().splitlines() if l.strip()]
+assert not rows, rows
+print("e2e: zero sessions: the cockpit and the menu list no rows")
+PY
+capture "$SNAP/screen-0.png"
+if [ -s "$SNAP/screen-0.png" ]; then
+    cp "$SNAP/screen-0.png" "$SHOTS/mac-cockpit-0-empty.png"
+    echo "e2e: screenshot $SHOTS/mac-cockpit-0-empty.png (screencapture)"
+fi
+stop_app
+
 session notes      "post '$START'; post '$PROMPT'; post '$STOP'; exit 0"
 session scratch    "sleep 3600"
 session docs-site  "post '$START'; post '$PROMPT'; post '$STOP'; sleep 3600"
@@ -169,7 +188,7 @@ for _ in $(seq 1 60); do [ -s "$SNAP/cockpit-order-2.txt" ] && break; sleep 0.5;
 [ -s "$SNAP/cockpit-order-2.txt" ] || { echo "e2e: no second cockpit snapshot" >&2; exit 1; }
 capture "$SNAP/screen-2.png"
 
-python3 -I - "$SNAP/cockpit-order.txt" "$SNAP/cockpit-order-2.txt" <<'PY'
+python3 -I - "$SNAP/cockpit-order.txt" "$SNAP/cockpit-order-2.txt" "$SNAP/menu-order.txt" "$SNAP/menu-order-2.txt" <<'PY'
 import sys
 RANK = {"Needs approval": 0, "Waiting for input": 1, "Error": 2, "Running": 3, "Idle": 4, "Shell": 4,
         "Starting": 4, "Done": 5}
@@ -192,6 +211,12 @@ check(sys.argv[1], ["billing-svc", "tether-api"], {**base, "web-app": "Running"}
 check(sys.argv[2], [], {**base, "web-app": "Needs approval"})
 r = rows(sys.argv[2])
 assert {r[0][1], r[1][1]} == {"web-app", "billing-svc"}, f"live change not at the top: {r[:2]}"
+# The menu bar panel lists the same sessions in the same order (at most 8).
+for cockpit, menu in ((sys.argv[1], sys.argv[3]), (sys.argv[2], sys.argv[4])):
+    names = [n for _, n, _ in rows(cockpit)][:8]
+    listed = [l for l in open(menu).read().splitlines() if l]
+    assert listed == names, f"menu {listed} != cockpit {names}"
+print("e2e: the menu bar panel lists the cockpit's order")
 PY
 
 for pair in "1:mac-cockpit-1-attention.png" "2:mac-cockpit-2-live.png"; do
