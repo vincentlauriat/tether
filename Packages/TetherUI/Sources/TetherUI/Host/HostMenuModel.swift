@@ -72,8 +72,12 @@ public final class HostMenuModel {
 
     // MARK: - Derived
 
+    /// Whether an Approval is pending on the host (the Mac's inbox); the glyph's orange dot shows while it is.
+    @ObservationIgnored public var approvalsPending: (@MainActor () -> Bool)?
+
     public var glyph: MenuBarGlyphVariant {
         guard case .running = state else { return .notRunning }
+        if approvalsPending?() == true { return .attention }
         return sessions.contains { SessionStatus.of($0) == .needsApproval } ? .attention : .normal
     }
 

@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import SwiftUI
 import Testing
 import TetherCore
 import TetherUI
@@ -245,4 +246,114 @@ import TetherUI
         #expect(options.snapshotTimes == [3, 20])
         #expect(LaunchOptions(arguments: [:]).snapshotTimes == [3])
     }
+}
+
+// MARK: - epic-multi-agent-cockpit story 2: approvals on the Mac
+
+/// A notification center that records what the notifier asked of it.
+@MainActor final class RecordingNotificationCenter: ApprovalNotificationCenter {
+    var onOpen: (@MainActor (String) -> Void)?
+    let canAsk = true
+    var status: NotificationPermission = .notDetermined
+    var grant = true
+    var prompts = 0
+    var posted: [(id: String, title: String, subtitle: String, body: String)] = []
+    var removed: [String] = []
+
+    func permission() async -> NotificationPermission { status }
+    func requestPermission() async -> Bool {
+        prompts += 1
+        status = grant ? .allowed : .denied
+        return grant
+    }
+    func post(id: String, title: String, subtitle: String, body: String) async {
+        posted.append((id, title, subtitle, body))
+    }
+    func remove(id: String) { removed.append(id) }
+}
+
+@MainActor @Suite struct ApprovalNotificationTests {
+    static func card() -> ApprovalCard {
+        ApprovalCard(request: ApprovalRequest(
+            requestID: WireID.makeV7(), sessionID: WireID.makeV7(), nonce: Base64URLBytes([1]), tool: "Bash",
+            summary: "npm test", createdAt: 1, expiresAt: 2, toolInput: .object(["command": .string("npm test")]),
+            sessionName: "Claude Code", cwd: "/work/tether-api", agentKind: .claudeCode),
+            deviceID: "local", hostName: "Studio Mac")
+    }
+
+    @Test func theFirstApprovalWithTheCockpitClosedAsksThenPostsAndTheClickOpensIt() async {
+        let center = RecordingNotificationCenter()
+        let notifier = ApprovalNotifier(center: center)
+        var opened: [WireID] = []
+        notifier.onOpen = { opened.append($0) }
+        let card = Self.card()
+
+        await notifier.approvalRaised(card, cockpitOpen: true)
+        #expect(center.prompts == 0 && center.posted.isEmpty, "cockpit open: no notification, no prompt")
+
+        await notifier.approvalRaised(card, cockpitOpen: false)
+        #expect(center.prompts == 1 && notifier.permission == .allowed)
+        #expect(center.posted.map(\.id) == [card.request.requestID.string])
+        #expect(center.posted.first?.title == "Claude Code needs approval")
+        #expect(center.posted.first?.subtitle == "tether-api on Studio Mac")
+        #expect(center.posted.first?.body == "Bash: npm test")
+        await notifier.approvalRaised(Self.card(), cockpitOpen: false)
+        #expect(center.prompts == 1 && center.posted.count == 2, "asked once")
+
+        center.onOpen?(card.request.requestID.string)
+        #expect(opened == [card.request.requestID])
+        notifier.approvalEnded(card.request.requestID)
+        #expect(center.removed == [card.request.requestID.string])
+    }
+
+    @Test func deniedNotificationsPostNothingAndSettingsKnows() async {
+        let center = RecordingNotificationCenter()
+        center.grant = false
+        let notifier = ApprovalNotifier(center: center)
+        await notifier.approvalRaised(Self.card(), cockpitOpen: false)
+        await notifier.approvalRaised(Self.card(), cockpitOpen: false)
+        #expect(center.prompts == 1 && center.posted.isEmpty && notifier.permission == .denied)
+    }
+
+    @Test func aNotificationClickOpensTheCockpitOnThatApproval() {
+        let center = RecordingNotificationCenter()
+        let controller = AppController(notificationCenter: center)
+        var opened: [String] = []
+        controller.openWindowAction = { opened.append($0) }
+        let id = WireID.makeV7()
+        center.onOpen?(id.string)
+        #expect(controller.requestedApproval == id && opened == ["cockpit"])
+    }
+
+    @Test func testsAndTheNotificationsFlagNeverUseTheSystemCenter() {
+        #expect(!LaunchOptions(arguments: ["TetherNotifications": "off"]).notifications)
+        #expect(LaunchOptions(arguments: [:]).notifications)
+        #expect(LaunchOptions(arguments: ["TetherScriptDir": "/tmp/x"]).scriptDirectory == "/tmp/x")
+    }
+}
+
+@MainActor @Suite struct ApprovalCardLayoutTests {
+    /// A long request scrolls inside the card (EXPERIENCE.md: never cut off, long requests scroll in the card): the
+    /// card's height stays bounded by `requestMaxHeight` instead of growing with the input.
+    @Test func aLongRequestScrollsInsideABoundedCard() {
+        let long = (1...300).map { "line \($0) of a very long generated script" }.joined(separator: "\n")
+        func height(_ text: String) -> CGFloat {
+            let request = ApprovalRequest(requestID: WireID.makeV7(), sessionID: WireID.makeV7(),
+                                          nonce: Base64URLBytes([1]), tool: "Bash", summary: "sh script", createdAt: 1,
+                                          expiresAt: 2, toolInput: .string(text), sessionName: "api", cwd: "/p",
+                                          agentKind: .claudeCode)
+            let model = ApprovalCardModel(card: ApprovalCard(request: request, deviceID: "local", hostName: "Mac"),
+                                          sender: NoAnswers())
+            let view = NSHostingView(rootView: ApprovalCardView(model: model, keyboardShortcuts: true,
+                                                                requestMaxHeight: 140).frame(width: 300))
+            return view.fittingSize.height
+        }
+        let short = height("echo hi"), tall = height(long)
+        #expect(tall > short, "a longer request uses the scroll area")
+        #expect(tall < short + 200, "bounded: \(tall) vs \(short)")
+    }
+}
+
+struct NoAnswers: ApprovalAnswering {
+    func sendApprovalAnswer(_ answer: ApprovalAnswer) async throws {}
 }

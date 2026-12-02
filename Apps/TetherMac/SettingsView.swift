@@ -2,7 +2,8 @@ import SwiftUI
 import TetherCore
 import TetherUI
 
-/// Settings (⌘,). Story 1.9 brings Devices: the paired list, Remove and Pair a Device.
+/// Settings (⌘,). Story 1.9 brings Devices: the paired list, Remove and Pair a Device; epic-multi-agent-cockpit
+/// story 2 brings Notifications (approvals while the cockpit is closed).
 struct SettingsView: View {
     let controller: AppController
 
@@ -10,6 +11,9 @@ struct SettingsView: View {
         TabView {
             Tab("Devices", systemImage: "iphone") {
                 DevicesSettingsView(controller: controller)
+            }
+            Tab("Notifications", systemImage: "bell.badge") {
+                NotificationsSettingsView(notifier: controller.notifier)
             }
         }
         .frame(width: 460, height: 320)
@@ -99,5 +103,43 @@ struct OpenSessionView: View {
         guard let id, let session = controller.model.sessions.first(where: { $0.sessionID == id }) else { return }
         controller.openTerminal(session)
         dismissWindow(id: "open-session")
+    }
+}
+
+/// Settings → Notifications (EXPERIENCE.md#permission-states, Notifications (Mac)): what happens when an approval
+/// arrives with the cockpit closed, and a warning when notifications are off.
+struct NotificationsSettingsView: View {
+    let notifier: ApprovalNotifier
+
+    var body: some View {
+        Form {
+            switch notifier.permission {
+            case .allowed:
+                Label("An approval that arrives while the cockpit is closed shows a notification.",
+                      systemImage: "bell")
+            case .notDetermined:
+                Label("Tether asks the first time an approval arrives while the cockpit is closed.",
+                      systemImage: "bell")
+            case .denied:
+                Label {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Notifications are off.")
+                        Text("You'll see approvals only in the menu bar, where the icon shows an orange dot while one "
+                             + "is pending, and in the cockpit.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(SessionStatus.Tone.approval.color)
+                }
+                Button("Open Notification Settings…") {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .task { await notifier.refresh() }
     }
 }

@@ -37,11 +37,16 @@ final class TerminalWindows {
         return window
     }
 
+    /// Tracks the key terminal window and tells the host (`host.session_focus`): while a session's window is key,
+    /// its permission requests stay on this Mac's own prompt (AD-10).
     fileprivate func became(key window: TerminalWindowController, _ isKey: Bool) {
+        let sessionID = window.model.sessionID
         if isKey {
             key = window
+            controller?.link?.setSessionFocus(sessionID, focused: true)
         } else if key === window {
             key = nil
+            controller?.link?.setSessionFocus(sessionID, focused: false)
         }
     }
 }

@@ -2,9 +2,10 @@ import SwiftUI
 import TetherCore
 import TetherUI
 
-/// The cockpit window (⌘0, menu bar Open Cockpit, Dock icon; EXPERIENCE.md#mac): a split view with Sessions,
-/// Finished and Devices in the sidebar and the session inspector in the detail. Statuses come from
-/// `SessionStatus.of(_:)` (host fields only, AD-12) and the order from `CockpitLists`.
+/// The cockpit window (⌘0, menu bar Open Cockpit, Dock icon; EXPERIENCE.md#mac): a split view with Inbox, Sessions,
+/// Finished and Devices in the sidebar and the approval card or the session inspector in the detail. Statuses come
+/// from `SessionStatus.of(_:)` (host fields only, AD-12) and the order from `CockpitLists`; approvals from the
+/// link's `ApprovalInboxModel` (epic-multi-agent-cockpit story 2).
 struct CockpitView: View {
     let controller: AppController
     @Environment(\.openWindow) private var openWindow
@@ -33,11 +34,14 @@ struct CockpitView: View {
             }
         }
         .frame(minWidth: 640, minHeight: 360)
+        .onAppear { controller.cockpitOpen = true }
+        .onDisappear { controller.cockpitOpen = false }
     }
 
     private func split(_ lists: CockpitLists, now: Date) -> some View {
         NavigationSplitView {
             List(selection: $selection) {
+                inboxSection(now: now)
                 Section("Sessions") {
                     ForEach(lists.active, id: \.sessionID) { row($0, now: now) }
                 }
@@ -56,6 +60,8 @@ struct CockpitView: View {
                     rowMenu(session, finished: lists.finished.contains { $0.sessionID == session.sessionID })
                 }
             } primaryAction: { items in
+                // Return / double-click open a session's terminal; on an approval they do nothing (only ⌘⏎ / ⌘⌫ on
+                // the focused card answer it).
                 if let session = session(items.first) { controller.openTerminal(session) }
             }
             .navigationSplitViewColumnWidth(min: 260, ideal: 300)
@@ -64,9 +70,16 @@ struct CockpitView: View {
         }
         .focusedSceneValue(\.cockpitSession, session(selection))
         .onAppear {
-            // Opening the cockpit selects the session that most needs the owner, so ⌘O / Return act on it.
-            if selection == nil, let first = lists.active.first { selection = .session(first.sessionID) }
+            // Opening the cockpit selects what most needs the owner: the oldest pending approval, else the first
+            // session (so ⌘O / Return act on it).
+            if takeRequestedApproval() { return }
+            if selection == nil, let first = controller.inbox?.pending.first {
+                selection = .approval(first.id)
+            } else if selection == nil, let first = lists.active.first {
+                selection = .session(first.sessionID)
+            }
         }
+        .onChange(of: controller.requestedApproval) { _, _ in _ = takeRequestedApproval() }
         .toolbar {
             ToolbarItem {
                 Button("New Session", systemImage: "plus") { newSession() }
@@ -76,13 +89,64 @@ struct CockpitView: View {
     }
 
     private func row(_ session: SessionInfo, now: Date) -> some View {
-        CockpitSessionRow(session: session, host: controller.hostDisplayName,
-                          elapsed: SessionRowText.elapsed(since: model.lastActivity(of: session), now: now))
+        let review = controller.inbox?.pending(for: session.sessionID).first
+        return CockpitSessionRow(session: session, host: controller.hostDisplayName,
+                                 elapsed: SessionRowText.elapsed(since: model.lastActivity(of: session), now: now))
             .tag(CockpitItem.session(session.sessionID))
             .accessibilityAction(named: "Open") { controller.openTerminal(session) }
+            .accessibilityActions {
+                if let review {
+                    Button("Review approval") { selection = .approval(review.id) }
+                }
+            }
+    }
+
+    /// Inbox: pending approvals first (oldest first), then the last 24 h greyed; the header counts pending only.
+    @ViewBuilder private func inboxSection(now: Date) -> some View {
+        if let inbox = controller.inbox {
+            let items = inbox.items(now: now)
+            Section {
+                ForEach(items.pending) { card in
+                    ApprovalInboxRow(model: card).tag(CockpitItem.approval(card.id))
+                }
+                if items.pending.isEmpty {
+                    Label("Nothing needs you.", systemImage: "tray").foregroundStyle(.secondary)
+                }
+                ForEach(items.history) { record in
+                    ApprovalHistoryRow(record: record, session: sessionTitle(record.sessionID, card: record.requestID))
+                        .tag(CockpitItem.approval(record.requestID))
+                }
+            } header: {
+                HStack {
+                    Text("Inbox")
+                    Spacer()
+                    InboxBadge(count: inbox.pendingCount)
+                }
+            }
+        }
+    }
+
+    /// The session's row title, else the name the request carried, else "Ended session".
+    private func sessionTitle(_ sessionID: WireID?, card requestID: WireID) -> String {
+        if let sessionID, let session = model.sessions.first(where: { $0.sessionID == sessionID }) {
+            return session.rowTitle
+        }
+        return controller.inbox?.card(requestID)?.card.request.sessionName ?? "Ended session"
+    }
+
+    /// Selects the approval a notification click or Review asked for.
+    private func takeRequestedApproval() -> Bool {
+        guard let id = controller.requestedApproval else { return false }
+        controller.requestedApproval = nil
+        selection = .approval(id)
+        return true
     }
 
     @ViewBuilder private func rowMenu(_ session: SessionInfo, finished: Bool) -> some View {
+        if let review = controller.inbox?.pending(for: session.sessionID).first {
+            Button("Review Approval") { selection = .approval(review.id) }
+            Divider()
+        }
         Button("Open in New Window") { controller.openTerminal(session) }
         Button("Copy cwd") { controller.copyWorkingDirectory(of: session) }
             .disabled(session.cwd == nil)
@@ -98,6 +162,8 @@ struct CockpitView: View {
         switch selection {
         case .devices?:
             DevicesSettingsView(controller: controller)
+        case .approval(let id)?:
+            approvalDetail(id)
         case .session?:
             if let session = session(selection) {
                 SessionInspector(controller: controller, session: session, now: now)
@@ -106,6 +172,23 @@ struct CockpitView: View {
             }
         case nil:
             placeholder(lists)
+        }
+    }
+
+    /// The approval card, focused so ⌘⏎ / ⌘⌫ act on it; a history row this Mac never saw as a card shows what the
+    /// host's events say.
+    @ViewBuilder private func approvalDetail(_ id: WireID) -> some View {
+        if let card = controller.inbox?.card(id) {
+            ScrollView {
+                ApprovalCardView(model: card, keyboardShortcuts: true, focusOnAppear: true)
+                    .id(id)
+                    .padding(20)
+                    .frame(maxWidth: 720)
+            }
+        } else if let record = controller.inbox?.records[id] {
+            ApprovalHistoryDetail(record: record, session: sessionTitle(record.sessionID, card: id))
+        } else {
+            ContentUnavailableView("This request is no longer listed", systemImage: "tray")
         }
     }
 
@@ -136,6 +219,7 @@ struct CockpitView: View {
 }
 
 enum CockpitItem: Hashable {
+    case approval(WireID)
     case session(WireID)
     case devices
 }
@@ -187,6 +271,12 @@ struct SessionInspector: View {
     var body: some View {
         let status = SessionStatus.of(session)
         Form {
+            // The session's pending approvals, on the shared card (each answers only while it has focus).
+            ForEach(controller.inbox?.pending(for: session.sessionID) ?? []) { card in
+                Section {
+                    ApprovalCardView(model: card, keyboardShortcuts: true)
+                }
+            }
             Section {
                 LabeledContent("Status") { StatusBadge(status: status) }
                 if session.hookSilent == true, session.state != .exited {

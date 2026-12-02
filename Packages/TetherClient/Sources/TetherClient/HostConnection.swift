@@ -187,9 +187,14 @@ public actor HostConnection {
 
     // MARK: - Connection
 
-    /// Dials the Unix socket, sends `Hello` (with `resume` cursors) and waits for `Welcome`.
+    /// Dials the Unix socket, sends `Hello` (with `resume` cursors and `evAck`) and waits for `Welcome`.
+    ///
+    /// - Parameter evAck: `Hello.ev_ack` (exclusive): the host replays its `Event`s from there when its ring still
+    ///   holds them, else sends a fresh `SessionList` (`docs/contracts/agent-events-v1.md` §5). The Mac app sends it
+    ///   to rebuild the approval history (epic-multi-agent-cockpit story 2).
     @discardableResult
-    public func connect(socketPath: String, resume: [ResumeCursor] = []) async throws(HostConnectionError) -> Welcome {
+    public func connect(socketPath: String, resume: [ResumeCursor] = [],
+                        evAck: UInt64? = nil) async throws(HostConnectionError) -> Welcome {
         guard socket == nil else { throw .alreadyConnected }
         let socket: UnixSocketConnection
         do {
@@ -199,7 +204,7 @@ public actor HostConnection {
         }
         endpoint = .unix(socketPath)
         expectedHostID = nil
-        return try await start(socket, deviceID: deviceID, resume: resume)
+        return try await start(socket, deviceID: deviceID, resume: resume, evAck: evAck)
     }
 
     /// Dials a paired host over mutual TLS 1.3 (AD-5, AD-9): races its stored addresses (then `services`, the
@@ -231,8 +236,8 @@ public actor HostConnection {
         }
     }
 
-    private func start(_ socket: any FrameChannel, deviceID: String,
-                       resume: [ResumeCursor]) async throws(HostConnectionError) -> Welcome {
+    private func start(_ socket: any FrameChannel, deviceID: String, resume: [ResumeCursor],
+                       evAck: UInt64? = nil) async throws(HostConnectionError) -> Welcome {
         self.socket = socket
         generation += 1
         let generation = generation
@@ -249,7 +254,7 @@ public actor HostConnection {
             streams[cursor.sessionID, default: StreamState()].resendOnAck = true
         }
         send(.hello(Hello(protoMin: VersionNegotiation.current, protoMax: VersionNegotiation.current,
-                          deviceID: deviceID, appVersion: appVersion, resume: resume)))
+                          deviceID: deviceID, appVersion: appVersion, resume: resume, evAck: evAck)))
         let welcome: Welcome
         do {
             welcome = try await waitForWelcome()

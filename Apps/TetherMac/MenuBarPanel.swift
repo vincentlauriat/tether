@@ -3,7 +3,8 @@ import TetherCore
 import TetherUI
 
 /// The menu bar extra's panel (EXPERIENCE.md#mac): host line, up to 8 sessions in the cockpit's attention order
-/// (click opens the terminal window), New Session, Open Cockpit, Pair Device, Quit Host.
+/// (click opens the terminal window), pending approvals on the shared card with inline Deny and Approve
+/// (epic-multi-agent-cockpit story 2), New Session, Open Cockpit, Pair Device, Quit Host.
 struct MenuBarPanel: View {
     let controller: AppController
     @Environment(\.openWindow) private var openWindow
@@ -65,6 +66,7 @@ struct MenuBarPanel: View {
             if model.hiddenSessionCount > 0 {
                 Button("Show all in Cockpit") { open("cockpit") }
             }
+            approvals
             Divider()
             Button("New Session…") { open("new-session") }
                 .keyboardShortcut("n")
@@ -78,6 +80,29 @@ struct MenuBarPanel: View {
             }
         }
         .buttonStyle(.plain)
+    }
+
+    /// Pending approvals, oldest first: each card shows the whole request before its buttons (INV-7); ⌘⏎ / ⌘⌫ act
+    /// only on the card that has focus.
+    @ViewBuilder private var approvals: some View {
+        if let pending = controller.inbox?.pending, !pending.isEmpty {
+            Divider()
+            HStack {
+                Text("Approvals").font(.headline)
+                Spacer()
+                InboxBadge(count: pending.count)
+            }
+            ScrollView {
+                VStack(spacing: 8) {
+                    ForEach(pending) { card in
+                        ApprovalCardView(model: card, keyboardShortcuts: true, requestMaxHeight: 140)
+                    }
+                }
+            }
+            .frame(maxHeight: 460)
+            .fixedSize(horizontal: false, vertical: true)
+            .buttonStyle(.automatic)
+        }
     }
 
     private func open(_ id: String) {

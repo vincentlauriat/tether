@@ -47,11 +47,29 @@ final class AppController {
     @ObservationIgnored lazy var sendKill: @MainActor (WireID) -> Void = { [weak self] id in self?.link?.killSession(id) }
     /// This Mac's name, when the host did not send `host_name`.
     @ObservationIgnored private lazy var localHostName = Host.current().localizedName ?? "this Mac"
+    /// The Mac notification for approvals while the cockpit is closed (epic-multi-agent-cockpit story 2).
+    let notifier: ApprovalNotifier
+    /// Whether the cockpit window is on screen (no notification while it is).
+    var cockpitOpen = false
+    /// An approval the cockpit should select (a notification click, Review).
+    var requestedApproval: WireID?
+    #if DEBUG
+    /// The e2e's approval driver (`-TetherScriptDir`), kept alive for the app's run.
+    @ObservationIgnored private var approvalScript: ApprovalScript?
+    #endif
 
-    init(daemon: (any DaemonControlling)? = nil, options: LaunchOptions = LaunchOptions()) {
+    init(daemon: (any DaemonControlling)? = nil, options: LaunchOptions = LaunchOptions(),
+         notificationCenter: (any ApprovalNotificationCenter)? = nil) {
         self.options = options
         self.daemon = daemon ?? (Self.isHostedByTests || !options.manageHost ? InertDaemon() : LaunchAgentDaemon())
+        let center = notificationCenter
+            ?? (Self.isHostedByTests || !options.notifications ? InertNotificationCenter() : SystemNotificationCenter())
+        notifier = ApprovalNotifier(center: center)
+        notifier.onOpen = { [weak self] requestID in self?.openApproval(requestID) }
     }
+
+    /// The host's approvals (`nil` before the link exists).
+    var inbox: ApprovalInboxModel? { link?.inbox }
 
     /// First launch registers the agent; then the link dials the socket and retries while the host is down.
     func launch() {
@@ -60,10 +78,16 @@ final class AppController {
             registerHost()
         }
         let link = HostLink(model: model, socketPath: options.socketPath ?? HostLink.defaultSocketPath,
-                            appVersion: Self.appBuild) { [weak self] in
+                            appVersion: Self.appBuild, hostName: localHostName) { [weak self] in
             self?.options.manageHost == false ? "Started with -TetherManageHost NO." : self?.daemon.registration.reason
         }
         link.onConnected = { [weak self] model in self?.connected(model) }
+        link.onApprovalRaised = { [weak self] card in
+            guard let self else { return }
+            let open = cockpitOpen
+            Task { await self.notifier.approvalRaised(card.card, cockpitOpen: open) }
+        }
+        link.onApprovalEnded = { [weak self] requestID in self?.notifier.approvalEnded(requestID) }
         if options.openOnLaunch.contains("cockpit") {
             // At once, not on connect: the cockpit also shows the host-down and connecting states.
             openCockpit()
@@ -75,6 +99,29 @@ final class AppController {
         self.link = link
         devices = DevicesListModel(control: HostLinkPairingControl(link: link))
         link.start()
+        Task { await notifier.refresh() }
+        // History older than 24 h leaves the Inbox even when no window redraws.
+        Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(600))
+                self?.link?.inbox.prune(now: Date())
+            }
+        }
+        #if DEBUG
+        if let directory = options.scriptDirectory {
+            let script = ApprovalScript(controller: self, directory: directory)
+            approvalScript = script
+            script.start()
+        }
+        #endif
+    }
+
+    // MARK: - Approvals (epic-multi-agent-cockpit story 2)
+
+    /// Opens the cockpit on an approval (notification click, Review).
+    func openApproval(_ requestID: WireID) {
+        requestedApproval = requestID
+        openCockpit()
     }
 
     private func connected(_ model: HostMenuModel) {
@@ -300,13 +347,18 @@ final class AppController {
 /// never from persisted defaults: `-TetherSocketPath PATH` dials another tetherd, `-TetherManageHost NO` never
 /// registers or unregisters the LaunchAgent, `-TetherOpenOnLaunch sessions,pairing,cockpit` opens those windows,
 /// `-TetherSnapshotDir DIR` writes a PNG of each of them (`DevSnapshots`), `-TetherSnapshotAt 3,20` at those
-/// seconds after connecting (default 3; later ones get a `-2`, `-3` suffix).
+/// seconds after connecting (default 3; later ones get a `-2`, `-3` suffix), `-TetherNotifications off` never asks
+/// for or posts notifications, `-TetherScriptDir DIR` (DEBUG) drives the approval cards from command files.
 struct LaunchOptions {
     var socketPath: String?
     var manageHost = true
     var openOnLaunch: Set<String> = []
     var snapshotDirectory: String?
     var snapshotTimes: [Double] = [3]
+    /// `-TetherNotifications off`: never ask for or post notifications (e2e runs).
+    var notifications = true
+    /// `-TetherScriptDir DIR` (DEBUG builds): the e2e's approval driver (`ApprovalScript`).
+    var scriptDirectory: String?
 
     init(arguments: [String: Any] = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)) {
         socketPath = (arguments["TetherSocketPath"] as? String).flatMap { $0.isEmpty ? nil : $0 }
@@ -314,6 +366,10 @@ struct LaunchOptions {
             manageHost = !["NO", "no", "false", "0"].contains(manage)
         }
         snapshotDirectory = arguments["TetherSnapshotDir"] as? String
+        scriptDirectory = (arguments["TetherScriptDir"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        if let value = arguments["TetherNotifications"] as? String {
+            notifications = !["off", "NO", "no", "false", "0"].contains(value)
+        }
         if let times = arguments["TetherSnapshotAt"] as? String {
             let parsed = times.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
             if !parsed.isEmpty { snapshotTimes = parsed.sorted() }
