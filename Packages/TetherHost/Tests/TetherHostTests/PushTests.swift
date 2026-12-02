@@ -569,6 +569,76 @@ func bearer(_ request: URLRequest) -> String? {
         }
     }
 
+    /// `host.push_status_get` (second pass): the Mac reads "Push ready" back after a relaunch, and never a secret.
+    @Test func hostPushStatusAnswersTheStateWithNonSecretIds() async throws {
+        try await withPairingServer(host: host) { server, pairing, _, _, local in
+            func status() async throws -> HostPushStatus {
+                let id = WireID.makeV7()
+                local.send(.hostPushStatusGet(HostRequest(requestID: id)))
+                let answers = try await local.receive(until: { if case .hostPushStatus = $0 { true } else { false } })
+                guard case .hostPushStatus(let status) = answers.last else { throw CancellationError() }
+                #expect(status.requestID == id)
+                return status
+            }
+            // No PushService yet (tetherd boots one; a bare server answers "not configured").
+            #expect(try await status().state == .notConfigured)
+            let keys = InMemoryKeyStore()
+            let apns = FakeAPNs()
+            let service = PushService(hostID: host.id, devices: pairing, credentials: APNsCredentialStore(store: keys),
+                                      transport: DirectAPNsTransport(client: apns, credentials: nil))
+            await service.start()
+            await server.servePush(service)
+            let unset = try await status()
+            #expect(unset.state == .notConfigured && unset.keyID == nil && unset.teamID == nil)
+            let pem = PushFixtures.key().pemRepresentation
+            try await service.importKey(HostKeyImport(requestID: WireID.makeV7(), keyID: PushFixtures.keyID,
+                                                      teamID: PushFixtures.teamID, privateKeyPEM: pem))
+            let ready = try await status()
+            #expect(ready.state == .ready && ready.keyID == PushFixtures.keyID && ready.teamID == PushFixtures.teamID)
+            let encoded = try TSPMessage.hostPushStatus(ready).encodedFrame()
+            #expect(!String(decoding: encoded, as: UTF8.self).contains("PRIVATE KEY"))
+        }
+    }
+
+    @Test func aRejectedKeyReadsRejected() async throws {
+        try await withPushRig { rig in
+            #expect(await rig.service.status().state == .ready)
+            rig.apns.answer { _ in (403, #"{"reason":"InvalidProviderToken"}"#) }
+            await rig.approval()
+            let status = await rig.service.status()
+            #expect(status.state == .rejected && status.keyID == PushFixtures.keyID)
+        }
+        try await withPushRig(imported: false) { rig in
+            #expect(await rig.service.status().state == .notConfigured)
+        }
+    }
+
+    /// `tetherd --push-record FILE`: the smoke host's alerts go to a file, never to the network.
+    @Test func theRecordingTransportWritesEachAlertAndSendsNothing() async throws {
+        try await withTempRoot { root in
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let file = root.appending(path: "pushes.jsonl")
+            let transport = RecordingPushTransport(file: file)
+            let note = APNsNotification(kind: .approval, hostID: PushFixtures.hostID, sessionID: PushFixtures.sessionID,
+                                        requestID: WireID.makeV7(), expiration: Date())
+            let target = PushTarget(deviceID: "iphone", token: PushFixtures.token, environment: .sandbox,
+                                    bundleID: PushFixtures.bundleID)
+            #expect(await transport.deliver(note, to: target) == .notConfigured)
+            await transport.credentialsChanged(try PushFixtures.credentials())
+            #expect(await transport.deliver(note, to: target) == .answered(.delivered))
+            #expect(await transport.deliver(note, to: target) == .answered(.delivered))
+            let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n")
+            #expect(lines.count == 2)
+            let first = try #require(try JSONSerialization.jsonObject(with: Data(lines[0].utf8)) as? [String: Any])
+            #expect(first["device_id"] as? String == "iphone")
+            #expect(first["environment"] as? String == "sandbox")
+            let payload = try #require(first["payload"] as? [String: Any])
+            let tether = try #require(payload["tether"] as? [String: Any])
+            #expect(tether["kind"] as? String == "approval")
+            #expect(tether["request_id"] as? String == note.requestID?.string)
+        }
+    }
+
     /// The story's path end to end: a Claude Code PermissionRequest hook for a hosted session raises an Approval
     /// (the device is reachable by push), and the broker sends a content-free alert with the real `request_id`
     /// (E03 story 3). The hook stays parked; the test drops it.

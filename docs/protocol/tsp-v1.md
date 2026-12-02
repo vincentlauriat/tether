@@ -151,11 +151,13 @@ Direction: C→H client to host, H→C host to client. Codes are grouped by area
 | 0x0109 | host.ok | H→C | control | JSON | Generic success |
 | 0x010A | host.pairing_cancel | C→H | control | JSON | Invalidate the live pairing code |
 | 0x010B | host.session_focus | C→H | control | JSON | A session's Mac window gained or lost focus (approvals stay local while focused; cleared when the Mac's last local connection closes) |
+| 0x010C | host.push_status_get | C→H | control | JSON | Ask whether the host can send iPhone alerts |
+| 0x010D | host.push_status | H→C | control | JSON | Push state: not configured, ready, or key rejected |
 
 `0x0100–0x01FF` is the `host.*` range: accepted only on the local Unix socket. On a TCP connection the host
 answers `Error(host.local_only, ref: request_id)` and ignores the request. The pairing handlers
 (`host.pairing_issue`, `host.pairing_cancel`, `host.device_list`, `host.device_revoke`) landed with story 1.9 and
-`host.key_import` with E03 story 4; until the other handlers land (story 1.6) the host accepts the remaining
+`host.key_import` with E03 story 4, `host.push_status_get` with its Mac row (E03 story 4, second pass); until the other handlers land (story 1.6) the host accepts the remaining
 `host.*` requests on the Unix socket and ignores them: no answer, no error.
 
 `PushRegister` is accepted only from a paired remote device; on the local socket or a pairing connection it is
@@ -329,6 +331,8 @@ belong to story 1.6 (handlers) and 1.9 (pairing).
 | host.device_list | request_id R | host.devices |
 | host.devices | request_id R; devices [PairedDeviceInfo] R | — |
 | host.device_revoke | request_id R; device_id devid R | host.ok |
+| host.push_status_get | request_id R | host.push_status |
+| host.push_status | request_id R; state string R (`not_configured`, `ready`, `rejected`: APNs refused the key, import again; open); key_id string O; team_id string O (both when a key is imported; not secret) | — |
 | host.settings_get | request_id R | host.settings |
 | host.settings_set | request_id R; settings object R (changed `host.json` keys) | host.settings |
 | host.settings | request_id R; settings object R (full settings) | — |

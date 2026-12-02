@@ -108,6 +108,8 @@ enum MessageSamples {
         case .hostOK: .hostOK(HostRequest(requestID: rid))
         case .hostPairingCancel: .hostPairingCancel(HostRequest(requestID: rid))
         case .hostSessionFocus: .hostSessionFocus(HostSessionFocus(requestID: rid, sessionID: sid, focused: true))
+        case .hostPushStatusGet: .hostPushStatusGet(HostRequest(requestID: rid))
+        case .hostPushStatus: .hostPushStatus(HostPushStatus(requestID: rid, state: .ready, keyID: "ABC123DEFG", teamID: "TEAM123456"))
         }
     }
 
@@ -156,6 +158,8 @@ enum MessageSamples {
         case .hostOK: .hostOK(HostRequest(requestID: rid))
         case .hostPairingCancel: .hostPairingCancel(HostRequest(requestID: rid))
         case .hostSessionFocus: .hostSessionFocus(HostSessionFocus(requestID: rid, sessionID: sid, focused: false))
+        case .hostPushStatusGet: .hostPushStatusGet(HostRequest(requestID: rid))
+        case .hostPushStatus: .hostPushStatus(HostPushStatus(requestID: rid, state: .notConfigured))
         }
     }
 
@@ -190,6 +194,8 @@ enum MessageSamples {
         case .hostDeviceRevoke: ["request_id", "device_id"]
         case .hostSettingsSet, .hostSettings: ["request_id", "settings"]
         case .hostSessionFocus: ["request_id", "session_id", "focused"]
+        case .hostPushStatusGet: ["request_id"]
+        case .hostPushStatus: ["request_id", "state"]
         case .output, .replay, .snapshotChunk, .input: []
         }
     }

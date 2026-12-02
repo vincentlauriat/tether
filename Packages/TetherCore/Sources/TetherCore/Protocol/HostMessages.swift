@@ -160,3 +160,36 @@ public struct HostSettingsPayload: Sendable, Equatable, Codable {
         case settings
     }
 }
+
+/// `host.push_status`: answer to `host.push_status_get` — whether the host can send iPhone alerts (E03 story 4), so
+/// the Mac's Settings → Notifications reads "Push ready" again after a relaunch. Key and team ids are not secret.
+public struct HostPushStatus: Sendable, Equatable, Codable {
+    /// Open wire value (must-ignore): `not_configured`, `ready`, `rejected` (APNs refused the key; import again).
+    public struct State: RawRepresentable, Sendable, Hashable, Codable {
+        public var rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+
+        public static let notConfigured = State(rawValue: "not_configured")
+        public static let ready = State(rawValue: "ready")
+        public static let rejected = State(rawValue: "rejected")
+    }
+
+    public var requestID: WireID
+    public var state: State
+    public var keyID: String?
+    public var teamID: String?
+
+    public init(requestID: WireID, state: State, keyID: String? = nil, teamID: String? = nil) {
+        self.requestID = requestID
+        self.state = state
+        self.keyID = keyID
+        self.teamID = teamID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "request_id"
+        case state
+        case keyID = "key_id"
+        case teamID = "team_id"
+    }
+}

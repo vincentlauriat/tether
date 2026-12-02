@@ -451,12 +451,44 @@ public actor HostConnection {
         _ = try await hostRequest { .hostDeviceRevoke(HostDeviceRevoke(requestID: $0, deviceID: deviceID)) }
     }
 
+    /// `host.key_import` (local socket only): hands the owner's APNs `.p8` key to the host, which keeps it only in
+    /// its Keychain. `rejected(push.key_invalid)` when the ids or the key are not valid; nothing is stored then.
+    public func importAPNsKey(keyID: String, teamID: String, privateKeyPEM: String,
+                              timeout: Duration = .seconds(15)) async throws(HostConnectionError) {
+        _ = try await hostRequest(timeout: timeout) {
+            .hostKeyImport(HostKeyImport(requestID: $0, keyID: keyID, teamID: teamID, privateKeyPEM: privateKeyPEM))
+        }
+    }
+
+    /// `host.push_status_get` (local socket only): whether the host can send iPhone alerts.
+    public func pushStatus(timeout: Duration = .seconds(10)) async throws(HostConnectionError) -> HostPushStatus {
+        let answer = try await hostRequest(timeout: timeout) { .hostPushStatusGet(HostRequest(requestID: $0)) }
+        guard case .hostPushStatus(let status) = answer else { throw .connectionClosed }
+        return status
+    }
+
+    /// `PushRegister` (paired remote device only): this device's APNs token. The host answers nothing; an invalid
+    /// field is ignored there (push-payload.md §6).
+    public func registerPush(token: String, environment: PushEnvironment, bundleID: String)
+        throws(HostConnectionError) {
+        guard socket != nil else { throw .notConnected }
+        send(.pushRegister(PushRegister(token: token, environment: environment, bundleID: bundleID)))
+    }
+
     /// Sends a local `host.*` request and waits for the answer that carries its `request_id`, or for an `Error`
-    /// whose `ref` names it.
-    private func hostRequest(_ make: (WireID) -> TSPMessage) async throws(HostConnectionError) -> TSPMessage {
+    /// whose `ref` names it. With a `timeout`, a host that never answers (an older tetherd ignores unknown
+    /// `host.*` requests) ends the wait with `timedOut`.
+    private func hostRequest(timeout: Duration? = nil,
+                             _ make: (WireID) -> TSPMessage) async throws(HostConnectionError) -> TSPMessage {
         guard socket != nil else { throw .notConnected }
         let requestID = WireID.makeV7()
         send(make(requestID))
+        if let timeout {
+            Task { [weak self] in
+                try? await Task.sleep(for: timeout)
+                await self?.expireHostRequest(requestID)
+            }
+        }
         do {
             return try await withCheckedThrowingContinuation { continuation in
                 hostWaiters[requestID] = continuation
@@ -466,6 +498,10 @@ public actor HostConnection {
         } catch {
             throw .connectionClosed
         }
+    }
+
+    private func expireHostRequest(_ requestID: WireID) {
+        hostWaiters.removeValue(forKey: requestID)?.resume(throwing: HostConnectionError.timedOut)
     }
 
     /// `SessionKill`.
@@ -615,6 +651,8 @@ public actor HostConnection {
             hostWaiters.removeValue(forKey: issued.requestID)?.resume(returning: message)
         case .hostOK(let request):
             hostWaiters.removeValue(forKey: request.requestID)?.resume(returning: message)
+        case .hostPushStatus(let status):
+            hostWaiters.removeValue(forKey: status.requestID)?.resume(returning: message)
         default:
             logger.debug("ignored \(message.type.name, privacy: .public)")
         }

@@ -429,6 +429,13 @@ public actor TSPServer {
                                             ref: request.requestID.string))
             }
             return .hostOK(HostRequest(requestID: request.requestID))
+        case .hostPushStatusGet(let request):
+            guard let push else {
+                return .hostPushStatus(HostPushStatus(requestID: request.requestID, state: .notConfigured))
+            }
+            let status = await push.status()
+            return .hostPushStatus(HostPushStatus(requestID: request.requestID, state: status.state,
+                                                  keyID: status.keyID, teamID: status.teamID))
         default:
             return nil
         }

@@ -118,6 +118,12 @@ public actor PushService {
     /// True when a key is imported and APNs has not rejected it: the Mac's "Push ready" row.
     public var isReady: Bool { credentials != nil && !keyRejected }
 
+    /// `host.push_status`: not configured, ready, or rejected by APNs, with the (non-secret) key and team ids.
+    public func status() -> (state: HostPushStatus.State, keyID: String?, teamID: String?) {
+        guard let credentials else { return (.notConfigured, nil, nil) }
+        return (keyRejected ? .rejected : .ready, credentials.keyID, credentials.teamID)
+    }
+
     /// `host.key_import` (local socket) or `tether-push import-key`: validates and stores the key, then uses it.
     public func importKey(_ request: HostKeyImport) async throws(APNsCredentialError) {
         let imported = try credentialStore.importKey(teamID: request.teamID,

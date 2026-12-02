@@ -711,7 +711,8 @@ actor ConnectionActor {
         switch message {
         case .hostKeyImport(let request): request.requestID
         case .hostPairingIssue(let request), .hostDeviceList(let request), .hostSettingsGet(let request),
-             .hostOK(let request), .hostPairingCancel(let request): request.requestID
+             .hostOK(let request), .hostPairingCancel(let request), .hostPushStatusGet(let request): request.requestID
+        case .hostPushStatus(let status): status.requestID
         case .hostPairingIssued(let issued): issued.requestID
         case .hostDevices(let devices): devices.requestID
         case .hostDeviceRevoke(let revoke): revoke.requestID

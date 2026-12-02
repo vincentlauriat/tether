@@ -53,6 +53,8 @@ public enum MessageType: UInt16, Sendable, Equatable, Hashable, CaseIterable {
     case hostOK = 0x0109
     case hostPairingCancel = 0x010A
     case hostSessionFocus = 0x010B
+    case hostPushStatusGet = 0x010C
+    case hostPushStatus = 0x010D
 
     /// The name used in the spec (`Hello`, `host.key_import`, …).
     public var name: String {
@@ -97,6 +99,8 @@ public enum MessageType: UInt16, Sendable, Equatable, Hashable, CaseIterable {
         case .hostOK: "host.ok"
         case .hostPairingCancel: "host.pairing_cancel"
         case .hostSessionFocus: "host.session_focus"
+        case .hostPushStatusGet: "host.push_status_get"
+        case .hostPushStatus: "host.push_status"
         }
     }
 
@@ -107,12 +111,12 @@ public enum MessageType: UInt16, Sendable, Equatable, Hashable, CaseIterable {
         case .hello, .sessionCreate, .sessionKill, .attach, .detach, .ack, .input, .resize,
              .approvalAnswer, .pushRegister, .pairComplete,
              .hostKeyImport, .hostPairingIssue, .hostDeviceList, .hostDeviceRevoke,
-             .hostSettingsGet, .hostSettingsSet, .hostPairingCancel, .hostSessionFocus:
+             .hostSettingsGet, .hostSettingsSet, .hostPairingCancel, .hostSessionFocus, .hostPushStatusGet:
             .clientToHost
         case .welcome, .sessionList, .sessionUpdate, .sessionCreated, .output, .replay,
              .snapshotBegin, .snapshotChunk, .snapshotEnd, .inputAck, .event,
              .approvalRequest, .approvalResolved, .pairAccepted,
-             .hostPairingIssued, .hostDevices, .hostSettings, .hostOK:
+             .hostPairingIssued, .hostDevices, .hostSettings, .hostOK, .hostPushStatus:
             .hostToClient
         }
     }

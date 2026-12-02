@@ -72,6 +72,13 @@ struct PairingE2EHelperTests {
             try await Task.sleep(for: .milliseconds(Int(Self.environment["TETHER_E2E_HOLD_MS"] ?? "500") ?? 500))
             watch.cancel()
             try JSONSerialization.data(withJSONObject: ["owners": owners.all]).write(to: out, options: [.atomic])
+        case "key-import":
+            // E03 story 4 (Scripts/e2e-ios-push.sh): a throwaway key from `TETHER_E2E_KEY_FILE`, as the Mac row sends it.
+            let pem = try String(contentsOf: URL(filePath: try #require(Self.environment["TETHER_E2E_KEY_FILE"])),
+                                 encoding: .utf8)
+            try await client.importAPNsKey(keyID: "E2EKEY0001", teamID: "E2ETEAM001", privateKeyPEM: pem)
+            let status = try await client.pushStatus()
+            try Data(status.state.rawValue.utf8).write(to: out, options: [.atomic])
         case "revoke":
             try await client.revokeDevice(try #require(Self.environment["TETHER_E2E_DEVICE"]))
             try Data("ok".utf8).write(to: out, options: [.atomic])

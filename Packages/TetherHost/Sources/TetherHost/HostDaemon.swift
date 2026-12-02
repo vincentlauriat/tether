@@ -51,10 +51,13 @@ public enum HostDaemon {
         public var hostVersion: String
         /// The display name devices show (`Welcome.host_name`, the QR's `name`); the computer name when `nil`.
         public var hostName: String?
+        /// Smoke runs and e2es: alerts are appended to this JSONL file instead of being sent to APNs.
+        public var pushRecordFile: URL?
 
         public init(dataDirectory: URL = HostStorage.defaultRoot, socketPath: String? = nil, tspPort: UInt16? = nil,
                     hookPort: UInt16? = nil, keyStore: KeyStoreChoice = .keychain, advertise: Bool = true,
-                    loopbackOnly: Bool = false, hostVersion: String = "0", hostName: String? = nil) {
+                    loopbackOnly: Bool = false, hostVersion: String = "0", hostName: String? = nil,
+                    pushRecordFile: URL? = nil) {
             self.dataDirectory = dataDirectory
             self.socketPath = socketPath
             self.tspPort = tspPort
@@ -64,12 +67,13 @@ public enum HostDaemon {
             self.loopbackOnly = loopbackOnly
             self.hostVersion = hostVersion
             self.hostName = hostName
+            self.pushRecordFile = pushRecordFile
         }
 
         public static let usage = """
             usage: tetherd [--data-dir DIR] [--socket PATH] [--tsp-port N] [--hook-port N]
                            [--keystore keychain|memory] [--no-bonjour] [--loopback-only] [--host-version V]
-                           [--host-name NAME]
+                           [--host-name NAME] [--push-record FILE]
             """
 
         /// Parses `tetherd`'s arguments (without `argv[0]`). `TETHER_DATA_DIR` sets the default data directory.
@@ -104,6 +108,7 @@ public enum HostDaemon {
                 case "--loopback-only": options.loopbackOnly = true
                 case "--host-version": options.hostVersion = try value(flag)
                 case "--host-name": options.hostName = try value(flag)
+                case "--push-record": options.pushRecordFile = URL(filePath: try value(flag))
                 default: throw .unknownArgument(flag)
                 }
             }
@@ -284,7 +289,8 @@ public enum HostDaemon {
         }
         let push = PushService(hostID: identity.id, devices: pairing,
                                credentials: APNsCredentialStore(store: stores.apns),
-                               transport: DirectAPNsTransport(credentials: nil))
+                               transport: options.pushRecordFile.map { RecordingPushTransport(file: $0) as any PushTransport }
+                                   ?? DirectAPNsTransport(credentials: nil))
         await push.start()
         await server.servePush(push)
         let hookPort = await bridge.port ?? settings.hookPort

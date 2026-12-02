@@ -36,8 +36,9 @@ import TetherTransport
         let options = try HostDaemon.Options.parse(
             ["--data-dir", "/tmp/x", "--socket", "/tmp/x.sock", "--tsp-port", "17341", "--hook-port", "0",
              "--keystore", "memory", "--no-bonjour", "--loopback-only", "--host-version", "42",
-             "--host-name", "Smoke Mac"],
+             "--host-name", "Smoke Mac", "--push-record", "/tmp/x/pushes.jsonl"],
             environment: [:])
+        #expect(options.pushRecordFile?.path(percentEncoded: false) == "/tmp/x/pushes.jsonl")
         #expect(options.dataDirectory.path(percentEncoded: false).hasPrefix("/tmp/x"))
         #expect(options.socketPath == "/tmp/x.sock")
         #expect(options.tspPort == 17341)

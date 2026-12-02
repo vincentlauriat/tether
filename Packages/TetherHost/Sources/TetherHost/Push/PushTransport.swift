@@ -135,3 +135,39 @@ public actor DirectAPNsTransport: PushTransport {
         }
     }
 }
+
+/// Smoke runs and e2es only (`tetherd --push-record FILE`): appends each alert it would send as one JSON line
+/// (`device_id`, `token`, `environment`, `bundle_id`, `collapse_id`, `payload`) and answers `delivered`. Nothing
+/// leaves the host, so a throwaway key and a simulator token never reach Apple.
+public actor RecordingPushTransport: PushTransport {
+    private let file: URL
+    private var credentials: APNsCredentials?
+
+    public init(file: URL) {
+        self.file = file
+    }
+
+    public func credentialsChanged(_ credentials: APNsCredentials?) {
+        self.credentials = credentials
+    }
+
+    public func deliver(_ notification: APNsNotification, to target: PushTarget) async -> PushDeliveryResult {
+        guard credentials != nil else { return .notConfigured }
+        let payload = (try? JSONSerialization.jsonObject(with: notification.payload())) ?? [:]
+        let line: [String: Any] = ["device_id": target.deviceID, "token": target.token,
+                                   "environment": target.environment.rawValue, "bundle_id": target.bundleID,
+                                   "collapse_id": notification.collapseID, "payload": payload]
+        guard var data = try? JSONSerialization.data(withJSONObject: line, options: [.sortedKeys]) else {
+            return .unreachable
+        }
+        data.append(0x0A)
+        if let handle = try? FileHandle(forWritingTo: file) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+        } else {
+            try? data.write(to: file)
+        }
+        return .answered(.delivered)
+    }
+}
