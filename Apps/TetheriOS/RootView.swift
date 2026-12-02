@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import UIKit
 import TetherClient
@@ -127,16 +128,32 @@ struct LockCover: View {
 }
 
 #if DEBUG
-/// Simulator-only path (DEBUG builds), for the terminal e2e: a one-shot file `tmp/tether-debug-terminal.json` in
-/// the app's container names a session and the text to type, `{"session": "<name>", "type": "<text>"}`. The app
-/// opens that session like a row tap, and once the terminal is live types the text through the surface, the path
-/// a keystroke takes (surface → `TerminalSessionModel` → host link). Not compiled into Release builds.
+/// Simulator-only path (DEBUG builds), for the terminal e2es: a one-shot file `tmp/tether-debug-terminal.json` in
+/// the app's container names a session and what to do once its terminal is live, `{"session": "<name>", "type":
+/// "<text>", "paste": true, "paste_text": "<text>", "paste_after_ms": 500, "confirm_after_ms": 3000}`. The app opens that session like a row
+/// tap; `type` goes through the surface (the path a keystroke takes); `paste` presses the accessory bar's Paste key
+/// (the system pasteboard, then the paste policy); a paste waiting for confirmation is noted in
+/// `tmp/tether-paste-pending.json` (`{"lines": n}`, the count only) and `confirm_after_ms` later is confirmed as the
+/// sheet's Paste button would. Not compiled into Release builds.
 enum DebugTerminal {
     static let fileName = "tether-debug-terminal.json"
 
     struct Script: Decodable, Sendable {
         var session: String
-        var type: String
+        var type: String?
+        var paste: Bool?
+        /// Put on the pasteboard by the app itself just before `paste` (simctl pbcopy proved unreliable on a fresh
+        /// simulator, and the app's own content skips the cross-app paste prompt, which a script cannot answer).
+        var pasteText: String?
+        var pasteAfterMs: Int?
+        var confirmAfterMs: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case session, type, paste
+            case pasteText = "paste_text"
+            case pasteAfterMs = "paste_after_ms"
+            case confirmAfterMs = "confirm_after_ms"
+        }
     }
 
     @MainActor static func loadIfRequested(_ app: AppModel) {
@@ -161,12 +178,49 @@ enum DebugTerminal {
         }
     }
 
-    /// The terminal went live: type the script's text once, through the surface (a keystroke during a replay is no
-    /// longer dropped, story 2.3).
-    @MainActor static func typeIfRequested(_ app: AppModel, into surface: (any TerminalSurface)?) {
-        guard let text = app.debugScript?.type, let surface else { return }
+    /// The terminal went live: run the script once (a keystroke during a replay is no longer dropped, story 2.3).
+    @MainActor static func runIfRequested(_ app: AppModel, surface: (any TerminalSurface)?,
+                                          terminal: TerminalSessionModel?) {
+        guard let script = app.debugScript, let surface else { return }
         app.debugScript = nil
-        surface.send(key: .text(text))
+        if let text = script.type { surface.send(key: .text(text)) }
+        guard script.paste == true else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(script.pasteAfterMs ?? 500))
+            if let text = script.pasteText { UIPasteboard.general.string = text }
+            surface.paste()
+            guard let terminal, let pending = terminal.pendingPaste else { return }
+            let note = FileManager.default.temporaryDirectory.appending(path: "tether-paste-pending.json")
+            try? JSONSerialization.data(withJSONObject: ["lines": pending.lineCount]).write(to: note)
+            guard let delay = script.confirmAfterMs else { return }
+            try? await Task.sleep(for: .milliseconds(delay))
+            terminal.confirmPaste()
+        }
+    }
+}
+
+/// Simulator-only path (DEBUG builds), for the clipboard e2e: when the app container holds `tmp/tether-clipboard.on`,
+/// every OSC 52 write the terminal applies appends `{"sha256": …, "readback": true|false}` to
+/// `tmp/tether-clipboard.jsonl`: the digest of the text, and whether `UIPasteboard` returns it when read back. The
+/// text itself is never written. Not in Release builds.
+enum DebugClipboard {
+    @MainActor static func recordWrite(_ text: String) {
+        let directory = FileManager.default.temporaryDirectory
+        guard FileManager.default.fileExists(atPath: directory.appending(path: "tether-clipboard.on").path()) else {
+            return
+        }
+        let digest = SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+        let line: [String: Any] = ["sha256": digest, "readback": UIPasteboard.general.string == text]
+        guard var data = try? JSONSerialization.data(withJSONObject: line) else { return }
+        data.append(0x0A)
+        let file = directory.appending(path: "tether-clipboard.jsonl")
+        if let handle = try? FileHandle(forWritingTo: file) {
+            handle.seekToEndOfFile()
+            handle.write(data)
+            try? handle.close()
+        } else {
+            try? data.write(to: file)
+        }
     }
 }
 

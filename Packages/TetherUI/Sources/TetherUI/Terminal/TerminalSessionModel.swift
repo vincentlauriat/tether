@@ -94,6 +94,12 @@ public final class TerminalSessionModel {
     public private(set) var queuedKeys = 0
     /// The grid shows a cached screen from before the app was relaunched (dimmed until live).
     public private(set) var showsCachedScreen = false
+    /// A paste of more than 5 lines waiting for the owner's confirmation (story 2.4).
+    public private(set) var pendingPaste: PasteText?
+    /// Output arrived while the owner was scrolled up: the "↓ New output" pill shows.
+    public private(set) var newOutputBelow = false
+    /// The last line the owner submitted that the screen echoed (the VoiceOver summary); memory only.
+    public private(set) var lastCommand: String?
     @ObservationIgnored public let surface: any TerminalSurface
     /// Input was refused (queue full, or the host offline): the app plays a warning haptic.
     @ObservationIgnored public var onInputRefused: (@MainActor () -> Void)?
@@ -120,6 +126,9 @@ public final class TerminalSessionModel {
     @ObservationIgnored private var replayedThisResume = 0
     /// Waiting for the first frame of a (re)attach.
     @ObservationIgnored private var awaitingFirstFrame = false
+    /// Output since the owner's last input ("Read new output"); memory only.
+    @ObservationIgnored private var outputSinceInput = TerminalOutputLog()
+    @ObservationIgnored private var typedLine = TypedLine()
     /// Exclusive offset of the host output drawn so far.
     @ObservationIgnored public private(set) var offset: UInt64 = 0
     /// Line feeds in the output below `offset`.
@@ -197,6 +206,10 @@ public final class TerminalSessionModel {
         isOpen = true
         surface.onInput = { [weak self] bytes in self?.typed(bytes) }
         surface.onResize = { [weak self] columns, rows in self?.sendSize(columns: columns, rows: rows, force: false) }
+        surface.onPasteRequest = { [weak self] text in self?.requestPaste(text) }
+        surface.onScrolledAwayChange = { [weak self] away in
+            if !away { self?.newOutputBelow = false }
+        }
         control?.attach(self)
     }
 
@@ -207,6 +220,9 @@ public final class TerminalSessionModel {
         clearQueue()
         surface.onInput = nil
         surface.onResize = nil
+        surface.onPasteRequest = nil
+        surface.onScrolledAwayChange = nil
+        pendingPaste = nil
         graceTask?.cancel()
         noticeTask?.cancel()
         control?.detach(self)
@@ -227,6 +243,75 @@ public final class TerminalSessionModel {
     /// Copy output: the scrollback and the screen as text.
     public func outputText() -> String {
         surface.text()
+    }
+
+    // MARK: - Paste and scrolling (story 2.4)
+
+    /// The owner pasted `text` (accessory bar, edit menu, ⌘V): more than 5 lines wait for `confirmPaste()`; the rest
+    /// is sent at once, bracketed when the program asked for it, through the same path as typing (queued while the
+    /// link is down, within the queue's cap).
+    public func requestPaste(_ text: String) {
+        guard exit == nil else { return }
+        let paste = PasteText(text)
+        guard paste.lineCount > 0 else { return }
+        if paste.needsConfirmation {
+            pendingPaste = paste
+        } else {
+            surface.paste(text: paste.text)
+        }
+    }
+
+    /// "Paste" in the confirmation.
+    public func confirmPaste() {
+        guard let paste = pendingPaste else { return }
+        pendingPaste = nil
+        surface.paste(text: paste.text)
+    }
+
+    /// "Cancel" in the confirmation: nothing is sent.
+    public func cancelPaste() {
+        pendingPaste = nil
+    }
+
+    /// The "↓ New output" pill: back to the live bottom.
+    public func jumpToLive() {
+        surface.scrollToLive()
+        newOutputBelow = false
+    }
+
+    // MARK: - VoiceOver (EXPERIENCE.md#accessibility-floor)
+
+    /// "{session}, {status}, last command {command}".
+    public var accessibilitySummary: String {
+        var parts = [title, statusText]
+        if let lastCommand { parts.append("last command \(lastCommand)") }
+        return parts.joined(separator: ", ")
+    }
+
+    private var statusText: String {
+        if let exit { return exit.code.map { "exited with status \($0)" } ?? "exited" }
+        switch link {
+        case .live: return "running"
+        case .connecting: return "connecting"
+        case .reconnecting: return "reconnecting"
+        case .offline: return "\(hostName) offline"
+        }
+    }
+
+    /// "Read new output": the output since the owner's last input, at most 40 lines, with what was skipped.
+    public var newOutputReadout: String {
+        outputSinceInput.announcement
+    }
+
+    /// The screen and scrollback as plain lines (the Lines rotor).
+    public func screenLines() -> [String] {
+        TerminalPlainText.lines(Array(surface.text().utf8))
+    }
+
+    /// "Read screen": the visible rows.
+    public var screenReadout: String {
+        let lines = screenLines().suffix(max(surface.size.rows, 1))
+        return lines.isEmpty ? "The screen is empty." : lines.joined(separator: "\n")
     }
 
     /// Cancel in the capsule: the queued keystrokes are discarded.
@@ -333,7 +418,9 @@ public final class TerminalSessionModel {
 
     private func draw(seq: UInt64, bytes: Data, history: Bool) {
         guard !bytes.isEmpty else { return }
+        if surface.isScrolledAway { newOutputBelow = true }
         if history { surface.feedHistory(Array(bytes)) } else { surface.feed(Array(bytes)) }
+        outputSinceInput.append(bytes)
         onHostBytes?(seq, bytes, false)
         offset = seq + UInt64(bytes.count)
         lineFeeds += UInt64(bytes.reduce(0) { $0 + ($1 == 0x0A ? 1 : 0) })
@@ -440,6 +527,7 @@ public final class TerminalSessionModel {
 
     private func typed(_ bytes: [UInt8]) {
         guard exit == nil, !bytes.isEmpty else { return }
+        noteInput(bytes)
         switch link {
         case .live:
             control?.sendInput(bytes, to: sessionID)
@@ -454,6 +542,16 @@ public final class TerminalSessionModel {
             heldInput += bytes
             queuedKeys += 1
         }
+    }
+
+    /// What the owner typed starts a new "Read new output" window; a submitted line becomes the summary's last
+    /// command only if the screen echoed it (a password typed without echo is never read out).
+    private func noteInput(_ bytes: [UInt8]) {
+        outputSinceInput.reset()
+        let submitted = typedLine.consume(bytes)
+        guard let line = submitted.last else { return }
+        let screen = screenLines().suffix(max(surface.size.rows, 1))
+        if screen.contains(where: { $0.contains(line) }) { lastCommand = line }
     }
 
     private func clearQueue() {
@@ -482,3 +580,12 @@ public final class TerminalSessionModel {
         }
     }
 }
+
+#if os(iOS)
+extension TerminalSessionModel: TerminalAccessibilityReader {
+    public var summary: String { accessibilitySummary }
+    public func lines() -> [String] { screenLines() }
+    public func newOutputAnnouncement() -> String { newOutputReadout }
+    public func screenAnnouncement() -> String { screenReadout }
+}
+#endif

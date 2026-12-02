@@ -27,9 +27,25 @@ import TetherCore
     func feedHistory(_ bytes: [UInt8]) { history.append(bytes) }
     func reset() { resets += 1 }
     func clearLocalView() { clears += 1 }
-    func text() -> String { "screen text" }
+    func text() -> String { screen }
     var keys: [TerminalKey] = []
     func send(key: TerminalKey) { keys.append(key) }
+    var onPasteRequest: (@MainActor (String) -> Void)?
+    var pasted: [String] = []
+    /// What the paste sends through `onInput` (the real surface brackets in the engine; this one does not).
+    func paste(text: String) {
+        pasted.append(text)
+        onInput?(Array(PasteText(text).normalized.utf8))
+    }
+    var isScrolledAway = false
+    var onScrolledAwayChange: (@MainActor (Bool) -> Void)?
+    var scrolledToLive = 0
+    func scrollToLive() {
+        scrolledToLive += 1
+        isScrolledAway = false
+        onScrolledAwayChange?(false)
+    }
+    var screen = "screen text"
 }
 
 @MainActor final class FakeTerminalControl: TerminalSessionControl {

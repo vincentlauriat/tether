@@ -39,7 +39,7 @@ struct TerminalScreen: View {
         .onChange(of: colorScheme) { _, scheme in screen.surface?.theme = .forAppearance(dark: scheme == .dark) }
         #if DEBUG
         .onChange(of: screen.terminal?.link, initial: true) { _, link in
-            if link == .live { DebugTerminal.typeIfRequested(app, into: screen.surface) }
+            if link == .live { DebugTerminal.runIfRequested(app, surface: screen.surface, terminal: screen.terminal) }
         }
         #endif
     }
@@ -54,10 +54,22 @@ struct TerminalScreen: View {
                     capsule(terminal, text: text).padding(.top, 8).padding(.horizontal, 12)
                 }
             }
+            .overlay(alignment: .bottom) {
+                if terminal.newOutputBelow {
+                    NewOutputPill { terminal.jumpToLive() }.padding(.bottom, 12)
+                }
+            }
             .safeAreaInset(edge: .bottom) {
                 if let footer = terminal.footerText {
                     ExitedFooter(text: footer, copy: { UIPasteboard.general.string = terminal.outputText() },
                                  close: { dismiss() })
+                }
+            }
+            .sheet(isPresented: Binding(get: { terminal.pendingPaste != nil },
+                                        set: { if !$0 { terminal.cancelPaste() } })) {
+                if let paste = terminal.pendingPaste {
+                    PasteConfirmation(paste: paste, session: terminal.title,
+                                      confirm: { terminal.confirmPaste() }, cancel: { terminal.cancelPaste() })
                 }
             }
     }
@@ -102,8 +114,18 @@ final class TerminalScreenState {
             terminal.open()
             return
         }
-        let surface = SwiftTermSurface()
+        // The font size the owner pinched to on this device (DESIGN.md: independent of Dynamic Type).
+        let fontPreference = TerminalFontPreference()
+        let surface = SwiftTermSurface(fontSize: fontPreference.size)
         surface.theme = .forAppearance(dark: dark)
+        surface.onFontSizeCommitted = { fontPreference.save($0) }
+        // OSC 52 from the host lands on this device's clipboard; the text is never logged.
+        surface.onClipboardCopy = { text in
+            UIPasteboard.general.string = text
+            #if DEBUG
+            DebugClipboard.recordWrite(text)
+            #endif
+        }
         keyboard.bind(surface)
         let accessory = AccessoryBarView(model: keyboard)
         self.surface = surface
@@ -115,6 +137,7 @@ final class TerminalScreenState {
         #if DEBUG
         DebugTranscript.record(terminal, hostID: link.hostID)
         #endif
+        surface.accessibilityReader = terminal
         self.terminal = terminal
         terminal.open()
         watchHardwareKeyboard()
@@ -154,6 +177,8 @@ struct TerminalCanvas: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         let container = UIView()
         container.isOpaque = true
+        // The pinch preview scales the terminal view; it never draws over the chrome.
+        container.clipsToBounds = true
         attach(view, to: container)
         return container
     }
@@ -173,6 +198,66 @@ struct TerminalCanvas: UIViewRepresentable {
             view.topAnchor.constraint(equalTo: container.topAnchor),
             view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ])
+    }
+}
+
+/// "↓ New output": the owner scrolled up while output arrived; a tap jumps back to live (EXPERIENCE.md, terminal
+/// interaction).
+struct NewOutputPill: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label("New output", systemImage: "arrow.down")
+                .font(.footnote.weight(.semibold))
+                .padding(.horizontal, 14).padding(.vertical, 8)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .accessibilityLabel("New output. Jump to live")
+    }
+}
+
+/// Pasting more than 5 lines asks first, with a preview (EXPERIENCE.md, clipboard and input): in a shell each line
+/// runs as a command.
+struct PasteConfirmation: View {
+    let paste: PasteText
+    let session: String
+    let confirm: () -> Void
+    let cancel: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Paste \(paste.lineCount) lines into \(session)? Each line may run as a command.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(paste.preview)
+                            .font(.system(.footnote, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                        if paste.linesBeyondPreview > 0 {
+                            Text("…and \(paste.linesBeyondPreview) more \(paste.linesBeyondPreview == 1 ? "line" : "lines")")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(12)
+                }
+                .background(Color(uiColor: .secondarySystemBackground), in: .rect(cornerRadius: 12))
+                Spacer(minLength: 0)
+            }
+            .padding()
+            .navigationTitle("Paste \(paste.lineCount) lines?")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: cancel) }
+                ToolbarItem(placement: .confirmationAction) { Button("Paste", action: confirm) }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 

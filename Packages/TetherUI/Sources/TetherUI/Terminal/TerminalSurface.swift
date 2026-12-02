@@ -37,8 +37,24 @@ public protocol TerminalSurface: AnyObject {
     var onInput: (@MainActor ([UInt8]) -> Void)? { get set }
     /// The grid changed to (columns, rows), for example after a window resize or a font change.
     var onResize: (@MainActor (_ columns: Int, _ rows: Int) -> Void)? { get set }
-    /// The host program put text on the clipboard (OSC 52).
+    /// The host program put text on the clipboard (OSC 52), in live output only: a write inside replayed history is
+    /// dropped, and OSC 52 reads are never answered (the device clipboard is not the host's to read).
     var onClipboardCopy: (@MainActor (String) -> Void)? { get set }
+
+    /// The owner asked to paste `text` on iOS (edit menu, ⌘V, the accessory bar). Set, the surface pastes nothing
+    /// itself: the model applies the paste policy (confirmation) and calls `paste(text:)`. Unset, the surface pastes
+    /// at once. The Mac keeps its own ⌘V paste and never calls it.
+    var onPasteRequest: (@MainActor (String) -> Void)? { get set }
+    /// Sends `text` as a paste: wrapped in bracketed paste when the program enabled mode 2004, control bytes blanked;
+    /// the bytes come back through `onInput`.
+    func paste(text: String)
+
+    /// The view is scrolled up, away from the live bottom of the output.
+    var isScrolledAway: Bool { get }
+    /// `isScrolledAway` changed.
+    var onScrolledAwayChange: (@MainActor (Bool) -> Void)? { get set }
+    /// Scrolls back to the live bottom.
+    func scrollToLive()
 
     var theme: TerminalTheme { get set }
     /// Points, clamped to `TerminalFontSize.range`.
@@ -63,9 +79,29 @@ public protocol TerminalSurface: AnyObject {
     var metaModifier: Bool { get set }
     /// A one-shot modifier was consumed by a typed character.
     var onModifierReset: (@MainActor () -> Void)? { get set }
-    /// Pastes the system clipboard (bracketed when the program asked for it).
+    /// Pastes the system clipboard through `onPasteRequest` (the accessory bar's Paste key).
     func paste()
+    /// A pinch ended on a new font size (already applied): the app keeps it for this device.
+    var onFontSizeCommitted: (@MainActor (Double) -> Void)? { get set }
+    /// What VoiceOver reads for the terminal (summary, Lines rotor, Read new output, Read screen); `nil` leaves the
+    /// view's default.
+    var accessibilityReader: (any TerminalAccessibilityReader)? { get set }
     /// Shows (true) or dismisses (false) the software keyboard.
     func setKeyboardVisible(_ visible: Bool)
     #endif
 }
+
+#if os(iOS)
+/// The terminal's VoiceOver content (EXPERIENCE.md, accessibility floor): the raw grid is not read cell by cell.
+@MainActor
+public protocol TerminalAccessibilityReader: AnyObject {
+    /// The summary header: session, status, last command.
+    var summary: String { get }
+    /// The screen and scrollback, line by line (the Lines rotor).
+    func lines() -> [String]
+    /// "Read new output": the output since the owner's last input, capped, with the count of what was skipped.
+    func newOutputAnnouncement() -> String
+    /// "Read screen".
+    func screenAnnouncement() -> String
+}
+#endif

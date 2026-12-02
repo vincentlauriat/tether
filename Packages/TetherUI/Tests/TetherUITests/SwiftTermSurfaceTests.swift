@@ -79,6 +79,45 @@ import TetherCore
         if let markerAt, let screenAt { #expect(markerAt < screenAt) }
     }
 
+    /// Story 2.4: an OSC 52 write in live output reaches the clipboard hook; the same write inside replayed history
+    /// does not (no stale clipboard on reopen); an OSC 52 read is never answered.
+    @Test func osc52WritesAreDeliveredLiveOnlyAndReadsAreNeverAnswered() async throws {
+        let surface = SwiftTermSurface()
+        var copied: [String] = []
+        var sent: [[UInt8]] = []
+        surface.onClipboardCopy = { copied.append($0) }
+        surface.onInput = { sent.append($0) }
+        let write = Array("\u{1b}]52;c;\(Data("from the host".utf8).base64EncodedString())\u{07}".utf8)
+
+        surface.feedHistory(write)
+        surface.feed(Array("\u{1b}]52;c;?\u{07}".utf8))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(copied.isEmpty, "a write in replayed history is dropped")
+        #expect(sent.isEmpty, "the device clipboard is never sent to the host")
+
+        surface.feedHistory(Array("old".utf8))
+        surface.feed(write)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(copied == ["from the host"], "a live write right after a replay still lands")
+    }
+
+    /// Story 2.4: a paste is wrapped in bracketed paste only once the program enabled mode 2004; line breaks become
+    /// CR and ESC inside the text is blanked, so the text cannot close the bracket early.
+    @Test func pastesAreBracketedOnlyWhenTheProgramAskedForIt() async throws {
+        let surface = SwiftTermSurface()
+        var sent: [UInt8] = []
+        surface.onInput = { sent += $0 }
+        surface.paste(text: "a\nb")
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(sent == Array("a\rb".utf8))
+
+        sent = []
+        surface.feed(Array("\u{1b}[?2004h".utf8))
+        surface.paste(text: "a\r\nb\u{1b}[201~c")
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(sent == Array("\u{1b}[200~a\rb [201~c\u{1b}[201~".utf8))
+    }
+
     @Test func clearLocalViewSendsNothing() async throws {
         let surface = SwiftTermSurface()
         var sent: [[UInt8]] = []
