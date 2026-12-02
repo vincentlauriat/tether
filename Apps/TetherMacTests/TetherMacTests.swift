@@ -230,7 +230,7 @@ import TetherUI
     }
 
     @Test func statusColoursResolvePerAppearance() throws {
-        let color = SessionStatus.Tone.approval.nsColor
+        let color = NSColor(SessionStatus.Tone.approval.color)  // the shared TetherUI token (story 4.3)
         var light: NSColor?
         var dark: NSColor?
         NSAppearance(named: .aqua)?.performAsCurrentDrawingAppearance { light = color.usingColorSpace(.sRGB) }
