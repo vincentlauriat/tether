@@ -25,10 +25,27 @@ public final class SwiftTermSurface: TerminalSurface {
 
     private let terminalView: TetherTerminalView
     private let delegate = ViewDelegate()
+    private let container = GridContainer()
+    /// The last fitting size seen, so a pinned surface reports only real changes of its view.
+    private var lastFit: (columns: Int, rows: Int)?
 
     public var size: (columns: Int, rows: Int) {
         let dimensions = terminalView.terminalDimensions
         return (dimensions.cols, dimensions.rows)
+    }
+
+    public var fittingSize: (columns: Int, rows: Int) {
+        guard pinnedGrid != nil else { return size }
+        return fit(in: container.layoutSize)
+    }
+
+    public var pinnedGrid: (columns: Int, rows: Int)? {
+        didSet {
+            if let grid = pinnedGrid, let old = oldValue, grid == old { return }
+            if pinnedGrid == nil, oldValue == nil { return }
+            terminalView.answersQueries = pinnedGrid == nil
+            layoutGrid()
+        }
     }
 
     public func feed(_ bytes: [UInt8]) {
@@ -63,6 +80,8 @@ public final class SwiftTermSurface: TerminalSurface {
             let clamped = TerminalFontSize.clamped(fontSize)
             if clamped != fontSize { fontSize = clamped; return }
             terminalView.font = Self.font(size: fontSize)
+            // A pinned grid keeps its cells: the frame follows the new font, and the fitting size may change.
+            if pinnedGrid != nil { layoutGrid() }
         }
     }
 
@@ -86,6 +105,58 @@ public final class SwiftTermSurface: TerminalSurface {
     public func scrollToLive() {
         terminalView.scroll(toPosition: 1)
         updateScrolledAway()
+    }
+
+    // MARK: - Grid layout (AD-8)
+
+    /// SwiftTerm's cell size, from its own optimal frame for the current grid.
+    private var cellSize: CGSize {
+        let dimensions = terminalView.terminalDimensions
+        let optimal = terminalView.getOptimalFrameSize()
+        return CGSize(width: max(1, optimal.width / CGFloat(max(dimensions.cols, 1))),
+                      height: max(1, optimal.height / CGFloat(max(dimensions.rows, 1))))
+    }
+
+    /// The grid `area` holds at the current font.
+    private func fit(in area: CGSize) -> (columns: Int, rows: Int) {
+        let cell = cellSize
+        return (max(1, Int(area.width / cell.width)), max(1, Int(area.height / cell.height)))
+    }
+
+    /// Lays the terminal out in the container: filling it, or at the pinned grid, centred and scaled down when it
+    /// does not fit (`GridContainer.place`). A pinned surface reports changes of its fitting size through `onResize`.
+    fileprivate func layoutGrid() {
+        let area = container.layoutSize
+        guard area.width > 0, area.height > 0 else { return }
+        guard let grid = pinnedGrid else {
+            container.place(terminalView, frame: CGRect(origin: .zero, size: area), scale: 1, framed: false)
+            lastFit = size
+            return
+        }
+        let fit = fit(in: area)
+        // SwiftTerm floors frame / cell: half a spare cell lands on exactly the pinned grid.
+        var cell = cellSize
+        var needed = CGSize.zero
+        for _ in 0..<3 {
+            needed = CGSize(width: (CGFloat(grid.columns) + 0.5) * cell.width,
+                            height: (CGFloat(grid.rows) + 0.5) * cell.height)
+            let scale = min(1, area.width / needed.width, area.height / needed.height)
+            let origin = CGPoint(x: (area.width - needed.width * scale) / 2, y: (area.height - needed.height * scale) / 2)
+            container.place(terminalView, frame: CGRect(origin: origin, size: needed), scale: scale, framed: true)
+            if size == grid { break }
+            cell = cellSize
+        }
+        if let lastFit, lastFit == fit { return }
+        let reported = lastFit != nil
+        lastFit = fit
+        if reported { onResize?(fit.columns, fit.rows) }
+    }
+
+    /// The terminal's own grid changed: reported only when it follows the view (a pinned grid is not this view's).
+    fileprivate func gridChanged(columns: Int, rows: Int) {
+        guard pinnedGrid == nil else { return }
+        lastFit = (columns, rows)
+        onResize?(columns, rows)
     }
 
     /// The owner pasted through the view (⌘V, edit menu, accessory bar): the request goes to the app when it
@@ -118,10 +189,13 @@ public final class SwiftTermSurface: TerminalSurface {
         terminalView.terminalDelegate = delegate
         terminalView.optionAsMetaKey = true
         // ⌘V on the Mac stays SwiftTerm's own paste (bracketed when asked for): the Mac has no confirmation sheet.
+        container.install(terminalView)
+        container.onLayout = { [weak self] in self?.layoutGrid() }
         apply(theme)
     }
 
     public var view: NSView { terminalView }
+    public var hostView: NSView { container }
 
     private func apply(_ theme: TerminalTheme) {
         terminalView.installColors(theme.ansi.map(Self.color))
@@ -129,6 +203,7 @@ public final class SwiftTermSurface: TerminalSurface {
         terminalView.nativeForegroundColor = Self.nsColor(theme.foreground)
         terminalView.caretColor = Self.nsColor(theme.cursor)
         terminalView.selectedTextBackgroundColor = Self.nsColor(theme.selection)
+        container.frameColor = Self.nsColor(theme.foreground).withAlphaComponent(0.3).cgColor
     }
 
     /// SF Mono through the system monospaced design: nothing bundled (UXD-5).
@@ -171,6 +246,8 @@ public final class SwiftTermSurface: TerminalSurface {
         }
         terminalView.currentFontSize = { [weak self] in self?.fontSize ?? TerminalFontSize.phoneDefault }
         terminalView.onScroll = { [weak self] in self?.updateScrolledAway() }
+        container.install(terminalView)
+        container.onLayout = { [weak self] in self?.layoutGrid() }
         apply(theme)
     }
 
@@ -179,6 +256,7 @@ public final class SwiftTermSurface: TerminalSurface {
     }
 
     public var view: UIView { terminalView }
+    public var hostView: UIView { container }
 
     public var inputAccessory: UIView? {
         get { terminalView.inputAccessoryView }
@@ -227,6 +305,7 @@ public final class SwiftTermSurface: TerminalSurface {
         terminalView.nativeForegroundColor = Self.uiColor(theme.foreground)
         terminalView.caretColor = Self.uiColor(theme.cursor)
         terminalView.selectedTextBackgroundColor = Self.uiColor(theme.selection)
+        container.frameColor = Self.uiColor(theme.foreground).withAlphaComponent(0.3).cgColor
     }
 
     /// SF Mono through the system monospaced design: nothing bundled (UXD-5).
@@ -267,7 +346,14 @@ public final class SwiftTermSurface: TerminalSurface {
 /// - on iOS every paste goes to `onPaste` (the paste policy) instead of straight to the PTY.
 private final class TetherTerminalView: TerminalView {
     private let replaying = Atomic<Bool>(false)
+    private let pinned = Atomic<Bool>(false)
     private var replaysInFlight = 0
+
+    /// False while another client owns the size (a pinned grid): the owner's terminal answers, two would flap it.
+    var answersQueries: Bool {
+        get { !pinned.load(ordering: .sequentiallyConsistent) }
+        set { pinned.store(!newValue, ordering: .sequentiallyConsistent) }
+    }
     var onPaste: (@MainActor (String) -> Void)?
 
     var replayClipboardFence: Bool { replaysInFlight > 0 }
@@ -283,7 +369,9 @@ private final class TetherTerminalView: TerminalView {
     }
 
     nonisolated override func send(source: Terminal, data: ArraySlice<UInt8>) {
-        guard !replaying.load(ordering: .sequentiallyConsistent) else { return }
+        guard !replaying.load(ordering: .sequentiallyConsistent), !pinned.load(ordering: .sequentiallyConsistent) else {
+            return
+        }
         super.send(source: source, data: data)
     }
 
@@ -646,7 +734,7 @@ private final class ViewDelegate: TerminalViewDelegate {
     }
 
     func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
-        surface?.onResize?(newCols, newRows)
+        surface?.gridChanged(columns: newCols, rows: newRows)
     }
 
     func clipboardCopy(source: TerminalView, content: Data) {
@@ -661,3 +749,84 @@ private final class ViewDelegate: TerminalViewDelegate {
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
     func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
 }
+
+/// What `SwiftTermSurface.hostView` is: the terminal fills it, or sits at a pinned grid in the middle, framed by a
+/// hairline and scaled down when the grid does not fit (AD-8: a non-owner letter-boxes the owner's grid).
+/// On iOS the scale goes on an inner view (the pinch preview owns the terminal view's transform); on the Mac the
+/// container's bounds are enlarged, AppKit's own zoom, so hit testing stays right.
+@MainActor
+private final class GridContainer: PlatformView {
+    var onLayout: (@MainActor () -> Void)?
+    var frameColor: CGColor? {
+        didSet { borderLayer?.borderColor = frameColor }
+    }
+    private let border = PlatformView()
+    #if os(iOS)
+    private let scaler = UIView()
+    #endif
+    private var borderLayer: CALayer? { border.layer }
+
+    /// The container's own size, before any scaling.
+    var layoutSize: CGSize { frame.size }
+
+    func install(_ terminal: PlatformView) {
+        #if os(macOS)
+        wantsLayer = true
+        border.wantsLayer = true
+        addSubview(border)
+        addSubview(terminal)
+        #else
+        clipsToBounds = true
+        scaler.addSubview(border)
+        scaler.addSubview(terminal)
+        addSubview(scaler)
+        #endif
+        borderLayer?.borderWidth = 1
+        border.isHidden = true
+    }
+
+    /// Puts the terminal at `rect` (its origin where it shows in the container, its size unscaled) drawn at `scale`,
+    /// with the hairline frame when `framed`.
+    func place(_ terminal: PlatformView, frame rect: CGRect, scale: CGFloat, framed: Bool) {
+        border.isHidden = !framed
+        let inner = CGRect(origin: .zero, size: rect.size)
+        #if os(macOS)
+        let bounds = CGSize(width: layoutSize.width / scale, height: layoutSize.height / scale)
+        if self.bounds.size != bounds { setBoundsSize(bounds) }
+        let target = inner.offsetBy(dx: rect.minX / scale, dy: rect.minY / scale)
+        if terminal.frame != target { terminal.frame = target }
+        border.frame = target.insetBy(dx: -1 / scale, dy: -1 / scale)
+        #else
+        scaler.bounds = inner
+        scaler.center = CGPoint(x: rect.minX + rect.width * scale / 2, y: rect.minY + rect.height * scale / 2)
+        scaler.transform = CGAffineTransform(scaleX: scale, y: scale)
+        if terminal.frame != inner { terminal.frame = inner }
+        border.frame = inner.insetBy(dx: -1, dy: -1)
+        #endif
+    }
+
+    #if os(macOS)
+    override var isFlipped: Bool { true }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        onLayout?()
+    }
+
+    override func layout() {
+        super.layout()
+        onLayout?()
+    }
+    #else
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        onLayout?()
+    }
+    #endif
+}
+
+#if os(macOS)
+private typealias PlatformView = NSView
+#else
+private typealias PlatformView = UIView
+#endif

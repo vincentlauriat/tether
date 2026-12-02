@@ -17,6 +17,14 @@ public protocol TerminalSurface: AnyObject {
     /// Current grid size as (columns, rows).
     var size: (columns: Int, rows: Int) { get }
 
+    /// The grid the view would hold at its current size and font: `size`, unless a grid is pinned.
+    var fittingSize: (columns: Int, rows: Int) { get }
+
+    /// Another client owns the session's size (AD-8): the grid stays at these (columns, rows), letter-boxed in the
+    /// view or scaled down to fit it, never reflowed, and the terminal answers no queries (the owner's does). `nil`:
+    /// the grid follows the view.
+    var pinnedGrid: (columns: Int, rows: Int)? { get set }
+
     /// Feeds live PTY output; queries in it (device attributes, cursor position) are answered through `onInput`.
     func feed(_ bytes: [UInt8])
 
@@ -35,7 +43,8 @@ public protocol TerminalSurface: AnyObject {
 
     /// Bytes the user typed or pasted, or the terminal's answers to live queries.
     var onInput: (@MainActor ([UInt8]) -> Void)? { get set }
-    /// The grid changed to (columns, rows), for example after a window resize or a font change.
+    /// The grid the view would hold changed to (columns, rows), for example after a window resize or a font change.
+    /// While a grid is pinned it reports the fitting size, not the pinned grid.
     var onResize: (@MainActor (_ columns: Int, _ rows: Int) -> Void)? { get set }
     /// The host program put text on the clipboard (OSC 52), in live output only: a write inside replayed history is
     /// dropped, and OSC 52 reads are never answered (the device clipboard is not the host's to read).
@@ -66,11 +75,15 @@ public protocol TerminalSurface: AnyObject {
     func send(key: TerminalKey)
 
     #if os(macOS)
-    /// The view to put in a window.
+    /// The terminal view itself: it takes the keys (first responder).
     var view: NSView { get }
+    /// The view to put in a window: it holds `view` and letter-boxes a pinned grid.
+    var hostView: NSView { get }
     #elseif os(iOS)
-    /// The view to put on screen; it takes the software keyboard when it becomes first responder.
+    /// The terminal view itself; it takes the software keyboard when it becomes first responder.
     var view: UIView { get }
+    /// The view to put on screen: it holds `view` and letter-boxes or scales down a pinned grid.
+    var hostView: UIView { get }
     /// Shown above the software keyboard (the accessory bar); `nil` hides it (hardware keyboard).
     var inputAccessory: UIView? { get set }
     /// Ctrl applies to the next typed character only, then resets (`onModifierReset`).

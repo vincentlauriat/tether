@@ -199,6 +199,35 @@ enum DebugTerminal {
     }
 }
 
+/// Simulator-only path (DEBUG builds), for the size e2e (story 2.5): when the app container holds `tmp/tether-size.on`,
+/// the open terminal writes `tmp/tether-size.json` every 250 ms (`{"owner": bool, "grid": [c, r], "fit": [c, r],
+/// "pinned": bool}`), and a file `tmp/tether-debug-type` is typed through the surface (the keystroke path), then
+/// deleted. Not in Release builds.
+enum DebugSize {
+    @MainActor static func watch(_ terminal: TerminalSessionModel, surface: any TerminalSurface) {
+        let directory = FileManager.default.temporaryDirectory
+        guard FileManager.default.fileExists(atPath: directory.appending(path: "tether-size.on").path()) else { return }
+        Task { @MainActor [weak terminal, weak surface] in
+            while let terminal, let surface {
+                let trigger = directory.appending(path: "tether-debug-type")
+                if terminal.link == .live, let text = try? String(contentsOf: trigger, encoding: .utf8) {
+                    try? FileManager.default.removeItem(at: trigger)
+                    surface.send(key: .text(text))
+                }
+                let state: [String: Any] = [
+                    "owner": terminal.isSizeOwner, "pinned": surface.pinnedGrid != nil,
+                    "grid": [surface.size.columns, surface.size.rows],
+                    "fit": [surface.fittingSize.columns, surface.fittingSize.rows],
+                ]
+                if let data = try? JSONSerialization.data(withJSONObject: state) {
+                    try? data.write(to: directory.appending(path: "tether-size.json"), options: [.atomic])
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+    }
+}
+
 /// Simulator-only path (DEBUG builds), for the clipboard e2e: when the app container holds `tmp/tether-clipboard.on`,
 /// every OSC 52 write the terminal applies appends `{"sha256": …, "readback": true|false}` to
 /// `tmp/tether-clipboard.jsonl`: the digest of the text, and whether `UIPasteboard` returns it when read back. The

@@ -60,6 +60,7 @@ import TetherUI
 
 @MainActor final class RecordingControl: TerminalSessionControl {
     var calls: [String] = []
+    var deviceID: String?
     func attach(_ terminal: TerminalSessionModel) { calls.append("attach") }
     func detach(_ terminal: TerminalSessionModel) { calls.append("detach") }
     func sendInput(_ bytes: [UInt8], to sessionID: WireID) { calls.append("input \(String(decoding: bytes, as: UTF8.self))") }
@@ -120,6 +121,24 @@ import TetherUI
         #expect(other.optionAsMeta, "another window keeps its own setting")
         controller.close()
         other.close()
+    }
+
+    /// Story 2.5 (AD-8): while the iPhone owns the size the window shows its grid pinned; becoming key sends this
+    /// window's size and makes the Mac the owner.
+    @Test func focusingTheWindowTakesTheSizeFromThePhone() throws {
+        control.deviceID = "local"
+        let phoneOwned = SessionInfo(sessionID: session.sessionID, state: .running, cols: 45, rows: 25, outSeq: 0,
+                                     createdAt: 1, name: "Shell", sizeOwner: "phone")
+        let model = TerminalSessionModel(session: phoneOwned, surface: SwiftTermSurface(), control: control)
+        let controller = TerminalWindowController(model: model, actions: actions)
+        model.receive(.replay(sessionID: session.sessionID, seq: 0, bytes: Data()))
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+        #expect(model.surface.size == (45, 25), "the phone's grid, pinned")
+        #expect(!control.calls.contains("resize"), "going live sends no size while the phone owns it")
+        controller.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
+        #expect(control.calls.last == "resize")
+        #expect(model.isSizeOwner && model.surface.pinnedGrid == nil)
+        controller.close()
     }
 
     @Test func newTabAndRestartGoThroughTheApp() {

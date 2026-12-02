@@ -43,6 +43,46 @@ import TetherCore
         #expect(!sent.isEmpty, "a live DA1 query is answered")
     }
 
+    /// Story 2.5 (AD-8): a pinned grid keeps the owner's cols×rows whatever the view's size (letter-boxed when the
+    /// view is larger, scaled down when smaller); the view's own fitting size is reported, the pinned grid is not.
+    @Test func aPinnedGridKeepsItsSizeAndReportsTheViewsFit() {
+        let surface = SwiftTermSurface(columns: 80, rows: 24)
+        var reported: [[Int]] = []
+        surface.onResize = { reported.append([$0, $1]) }
+        surface.hostView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        let owned = surface.size
+        #expect(owned.columns > 40 && owned.rows > 10, "unpinned, the grid fills the view")
+        #expect(reported.last == [owned.columns, owned.rows])
+
+        reported = []
+        surface.pinnedGrid = (40, 10)
+        #expect(surface.size == (40, 10), "the owner's grid, not this view's")
+        #expect(surface.fittingSize == owned, "the view still holds its own grid")
+        #expect(reported.isEmpty, "pinning is not this view resizing")
+        #expect(surface.view.frame.width < 600 && surface.view.frame.minX > 0, "letter-boxed in the middle")
+
+        surface.hostView.frame = NSRect(x: 0, y: 0, width: 200, height: 100)
+        #expect(surface.size == (40, 10), "scaled down, never reflowed")
+        #expect(surface.hostView.bounds.width > 200, "drawn smaller through the container's bounds")
+        #expect(reported.count == 1 && reported[0] != [40, 10], "the smaller view's fit is reported")
+
+        surface.pinnedGrid = nil
+        surface.hostView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        #expect(surface.size == owned, "unpinned, the grid follows the view again")
+    }
+
+    /// A pinned (non-owner) terminal does not answer live queries: the owner's terminal does.
+    @Test func aPinnedSurfaceAnswersNoQueries() async throws {
+        let surface = SwiftTermSurface()
+        var sent: [[UInt8]] = []
+        surface.onInput = { sent.append($0) }
+        surface.pinnedGrid = (40, 10)
+        surface.feed(Array("\u{1b}[c".utf8))
+        surface.send(key: .text("x"))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(sent == [Array("x".utf8)], "typing still goes out")
+    }
+
     /// 2.2 deferred: a keystroke in the same main-queue turn as a replay chunk was dropped as a replayed answer.
     @Test func aKeyTypedWhileAReplayDrawsIsSentAndTheReplayedQueryIsNot() async throws {
         let surface = SwiftTermSurface()

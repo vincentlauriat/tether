@@ -45,7 +45,8 @@ struct TerminalScreen: View {
     }
 
     private func content(_ terminal: TerminalSessionModel) -> some View {
-        TerminalCanvas(view: screen.surface?.view)
+        // The host view: the grid, letter-boxed and scaled down while another device owns the size (AD-8).
+        TerminalCanvas(view: screen.surface?.hostView)
             .background(Color(uiColor: screen.backgroundColor))
             // The last cached screen shows dimmed until the link is live (EXPERIENCE.md, Connecting).
             .opacity(terminal.showsCachedScreen ? 0.5 : 1)
@@ -136,6 +137,7 @@ final class TerminalScreenState {
         terminal.onInputRefused = { haptics.notificationOccurred(.warning) }
         #if DEBUG
         DebugTranscript.record(terminal, hostID: link.hostID)
+        DebugSize.watch(terminal, surface: surface)
         #endif
         surface.accessibilityReader = terminal
         self.terminal = terminal

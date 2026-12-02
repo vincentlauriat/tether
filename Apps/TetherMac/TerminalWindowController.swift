@@ -183,7 +183,8 @@ final class TerminalCanvasView: NSView {
         self.surface = surface
         super.init(frame: .zero)
         wantsLayer = true
-        let grid = surface.view
+        // The host view holds the grid and letter-boxes it while another device owns the size (AD-8).
+        let grid = surface.hostView
         grid.translatesAutoresizingMaskIntoConstraints = false
         addSubview(grid)
         NSLayoutConstraint.activate([
@@ -210,7 +211,7 @@ final class TerminalCanvasView: NSView {
             footer.leadingAnchor.constraint(equalTo: leadingAnchor),
             footer.trailingAnchor.constraint(equalTo: trailingAnchor),
             footer.bottomAnchor.constraint(equalTo: bottomAnchor),
-            surface.view.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -Self.inset),
+            surface.hostView.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -Self.inset),
             capsule.topAnchor.constraint(equalTo: topAnchor, constant: 8),
             capsule.centerXAnchor.constraint(equalTo: centerXAnchor),
         ])

@@ -13,11 +13,21 @@ public protocol TerminalSessionControl: AnyObject {
     func detach(_ terminal: TerminalSessionModel)
     func sendInput(_ bytes: [UInt8], to sessionID: WireID)
     func resize(_ sessionID: WireID, columns: Int, rows: Int)
+    /// This client's device id as the host names it in `size_owner` (AD-8); `nil` when unknown (never pinned).
+    var deviceID: String? { get }
+}
+
+extension TerminalSessionControl {
+    public var deviceID: String? { nil }
 }
 
 /// One terminal window's state (R7): feeds the surface from the session's `Replay`/`Output`/snapshot, sends what
 /// the owner types, sends the window's size (AD-8: resizing and focusing count as activity), and shows the
 /// connection capsule and the exited footer (EXPERIENCE.md#connection-and-resume, #empty-and-error-states).
+///
+/// Size ownership (story 2.5, AD-8): while another device owns the session's size, the surface shows the owner's grid
+/// pinned (letter-boxed, not reflowed) and this window sends no size; a keystroke or (Mac) focusing the window claims
+/// the size first — `Resize` with the fitting size, then the input — so an idle or resuming client never takes it.
 ///
 /// Resume (story 2.3): a lost link keeps the grid; after a 1 s grace the capsule says "Reconnecting…" with the
 /// keystrokes queued meanwhile (256 bytes at most, Cancel discards them); the resumed stream continues the grid at
@@ -152,6 +162,7 @@ public final class TerminalSessionModel {
         if session.state == .exited {
             exit = Exit(code: session.exitCode, at: now())
         }
+        syncGrid()
         if let cached, cached.session.sessionID == session.sessionID {
             // The last screen at once, dimmed under "Connecting to {host}…" (AC7).
             surface.feedHistory(Array(cached.bytes))
@@ -205,7 +216,7 @@ public final class TerminalSessionModel {
         guard !isOpen else { return }
         isOpen = true
         surface.onInput = { [weak self] bytes in self?.typed(bytes) }
-        surface.onResize = { [weak self] columns, rows in self?.sendSize(columns: columns, rows: rows, force: false) }
+        surface.onResize = { [weak self] columns, rows in self?.viewResized(columns: columns, rows: rows) }
         surface.onPasteRequest = { [weak self] text in self?.requestPaste(text) }
         surface.onScrolledAwayChange = { [weak self] away in
             if !away { self?.newOutputBelow = false }
@@ -231,8 +242,13 @@ public final class TerminalSessionModel {
     /// The window became key: focusing counts as activity, so the host gets this window's size again (AD-8).
     public func focused() {
         guard link == .live else { return }
-        let size = surface.size
-        sendSize(columns: size.columns, rows: size.rows, force: true)
+        claimSize()
+    }
+
+    /// This client owns the session's size: nobody does yet, the host named this device, or the device is unknown.
+    public var isSizeOwner: Bool {
+        guard let me = control?.deviceID, let owner = session.sizeOwner else { return true }
+        return owner == me
     }
 
     /// ⌘K: clears the local view only.
@@ -385,6 +401,7 @@ public final class TerminalSessionModel {
             return
         }
         session = info
+        syncGrid()
         if info.state == .exited, exit == nil {
             exit = Exit(code: info.exitCode, at: now())
         }
@@ -490,11 +507,15 @@ public final class TerminalSessionModel {
         lostAt = nil
         replayedThisResume = 0
         snapshotThisResume = false
-        let size = surface.size
-        sendSize(columns: size.columns, rows: size.rows, force: true)
+        // Another device's size stays until this one acts: resuming is not activity (AD-8).
+        if isSizeOwner {
+            let size = surface.fittingSize
+            sendSize(columns: size.columns, rows: size.rows, force: true)
+        }
         if !heldInput.isEmpty {
             let held = heldInput
             clearQueue()
+            if !isSizeOwner { claimSize() }
             control?.sendInput(held, to: sessionID)
         }
     }
@@ -530,6 +551,7 @@ public final class TerminalSessionModel {
         noteInput(bytes)
         switch link {
         case .live:
+            if !isSizeOwner { claimSize() }
             control?.sendInput(bytes, to: sessionID)
         case .offline:
             onInputRefused?()
@@ -559,6 +581,32 @@ public final class TerminalSessionModel {
         queuedKeys = 0
     }
 
+    /// The surface's fitting size changed: sent only while this client owns the size; a non-owner keeps it for its
+    /// next claim.
+    private func viewResized(columns: Int, rows: Int) {
+        guard isSizeOwner else { return }
+        sendSize(columns: columns, rows: rows, force: false)
+    }
+
+    /// AD-8: this client acts, so it takes the size — `Resize` with the size its view holds goes ahead of the input
+    /// (the input lane keeps them in order), and the grid follows the view at once instead of waiting for the echo.
+    private func claimSize() {
+        let size = surface.fittingSize
+        sendSize(columns: size.columns, rows: size.rows, force: true)
+        guard link == .live, exit == nil, let me = control?.deviceID, session.sizeOwner != me else { return }
+        session.sizeOwner = me
+        syncGrid()
+    }
+
+    /// Pins the surface to the owner's grid while another device owns the size; frees it otherwise.
+    private func syncGrid() {
+        let grid: (columns: Int, rows: Int)? = isSizeOwner ? nil : (Int(session.cols), Int(session.rows))
+        let current = surface.pinnedGrid
+        if let grid, let current, grid == current { return }
+        if grid == nil, current == nil { return }
+        surface.pinnedGrid = grid
+    }
+
     private func sendSize(columns: Int, rows: Int, force: Bool) {
         guard link == .live, exit == nil, columns > 0, rows > 0 else { return }
         if !force, let sentSize, sentSize == (columns, rows) { return }
@@ -572,6 +620,7 @@ public final class TerminalSessionModel {
             return
         }
         session = session.applying(update)
+        syncGrid()
         guard session.state == .exited else { return }
         if exit == nil {
             exit = Exit(code: session.exitCode, at: now())

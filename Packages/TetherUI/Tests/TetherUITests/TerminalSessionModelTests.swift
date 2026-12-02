@@ -9,6 +9,10 @@ import TetherCore
 
 @MainActor final class FakeSurface: TerminalSurface {
     var size: (columns: Int, rows: Int) = (80, 24)
+    /// What the view would hold; the real surface reports it while a grid is pinned.
+    var fit: (columns: Int, rows: Int)?
+    var fittingSize: (columns: Int, rows: Int) { fit ?? size }
+    var pinnedGrid: (columns: Int, rows: Int)?
     var live: [[UInt8]] = []
     var history: [[UInt8]] = []
     var resets = 0
@@ -21,6 +25,7 @@ import TetherCore
     var optionAsMeta = true
     #if os(macOS)
     let view = NSView()
+    var hostView: NSView { view }
     #endif
 
     func feed(_ bytes: [UInt8]) { live.append(bytes) }
@@ -53,6 +58,7 @@ import TetherCore
         case attach(WireID), detach(WireID), input([UInt8]), resize(Int, Int)
     }
     var calls: [Call] = []
+    var deviceID: String?
 
     func attach(_ terminal: TerminalSessionModel) { calls.append(.attach(terminal.sessionID)) }
     func detach(_ terminal: TerminalSessionModel) { calls.append(.detach(terminal.sessionID)) }

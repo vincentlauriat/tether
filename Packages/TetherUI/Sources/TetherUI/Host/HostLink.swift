@@ -183,6 +183,9 @@ public final class HostLink {
 }
 
 extension HostLink: TerminalSessionControl {
+    /// The Mac app speaks over the Unix socket, which the host knows as the device `local` (AD-3).
+    public var deviceID: String? { "local" }
+
     public func attach(_ terminal: TerminalSessionModel) {
         let id = terminal.sessionID
         terminals[id] = terminal

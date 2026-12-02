@@ -215,6 +215,9 @@ public final class RemoteHostLink {
 }
 
 extension RemoteHostLink: TerminalSessionControl {
+    /// The id this device's `Hello` carries (its TLS identity), as `size_owner` names it; `nil` before a connection.
+    public var deviceID: String? { connection?.deviceID }
+
     public func attach(_ terminal: TerminalSessionModel) {
         let id = terminal.sessionID
         terminals[id] = terminal

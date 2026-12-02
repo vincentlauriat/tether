@@ -303,7 +303,7 @@ actor ConnectionActor {
                 notFound(resize.sessionID)
                 return
             }
-            await session.resize(cols: resize.cols, rows: resize.rows)
+            await session.resize(cols: resize.cols, rows: resize.rows, device: deviceID)
         default:
             if message.type.isHostOnly, case .remote = kind {
                 // TSP §5: local-only control; answered, ignored, and the connection stays open.

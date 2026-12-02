@@ -13,6 +13,9 @@ import TetherCore
 ///   windows with `read(from:maxBytes:)` and parks in `waitForOutput(beyond:)`, so the ring is the only buffer.
 /// - Input: one `InputCursor` per device (`acceptInput`), kept across reconnects (TSP §8).
 /// - Every state, title and size change is reported through `onChange` as a `SessionUpdate` delta.
+/// - Size ownership (AD-8, story 2.5): the device that last sent `Input` or `Resize` owns the size, and the PTY takes
+///   the size that device last asked for. A change of owner is reported after the size it brings; nothing changes
+///   when the owner detaches.
 /// - Agent state (E03 story 1): `applyAgentEvent(_:)` folds normalized events through an `AgentStateMachine`; the PTY
 ///   exit folds to `done`. While `working`, one timer marks the session hook-silent after the `host.json` threshold.
 public actor SessionActor {
@@ -54,6 +57,10 @@ public actor SessionActor {
     private var exitWaiters: [CheckedContinuation<SessionPhase, Never>] = []
     private var outputWaiters: [UUID: (beyond: UInt64, continuation: CheckedContinuation<Bool, Never>)] = [:]
     private var inputCursors: [String: InputCursor] = [:]
+    /// The device whose size the PTY has (AD-8); `nil` until the first `Input` or `Resize`.
+    private var sizeOwner: String?
+    /// The size each device last asked for, applied when its input makes it the owner again.
+    private var requestedSizes: [String: (cols: UInt16, rows: UInt16)] = [:]
     private var killRequested = false
     private var killTask: Task<Void, Never>?
     /// The title the program set, else the name given at creation.
@@ -112,6 +119,7 @@ public actor SessionActor {
         info.agentKind = agentKind
         info.agentState = agent?.state
         info.hookSilent = hookSilent ? true : nil
+        info.sizeOwner = sizeOwner
         if case .exited(let reason, let code) = phase {
             info.exitReason = reason
             info.exitCode = code
@@ -162,6 +170,29 @@ public actor SessionActor {
     public func write(_ data: Data) throws(HostSessionError) {
         guard !finalized, !shuttingDown else { throw .sessionExited }
         pty.write(data)
+    }
+
+    /// A `Resize` from `device` (AD-8): the device owns the size from now on and the PTY takes it. `nil` (the
+    /// host's own callers) resizes without touching ownership.
+    public func resize(cols: UInt16, rows: UInt16, device: String?) {
+        guard cols > 0, rows > 0, !finalized, !shuttingDown else { return }
+        guard let device else {
+            resize(cols: cols, rows: rows)
+            return
+        }
+        requestedSizes[device] = (cols, rows)
+        resize(cols: cols, rows: rows)
+        claimSize(device)
+    }
+
+    /// `device` sent input (AD-8): it owns the size, and the PTY takes the size it last asked for, if it ever did.
+    private func claimSize(_ device: String) {
+        guard sizeOwner != device, !finalized, !shuttingDown else { return }
+        if let size = requestedSizes[device] {
+            resize(cols: size.cols, rows: size.rows)
+        }
+        sizeOwner = device
+        onChange(SessionUpdate(sessionID: id, sizeOwner: device))
     }
 
     /// Resizes the terminal and the screen model.
@@ -239,6 +270,7 @@ public actor SessionActor {
     /// Applies one `Input` chunk from `device` through that device's cursor and writes the new bytes to the PTY.
     /// Returns the decision and the cursor afterwards (the `InputAck` value). A device without a cursor starts at 0.
     public func acceptInput(device: String, seq: UInt64, bytes: Data) -> (decision: InputDecision, inNext: UInt64) {
+        claimSize(device)
         var cursor = inputCursors[device] ?? InputCursor()
         let decision = cursor.accept(seq: seq, bytes: bytes)
         inputCursors[device] = cursor
