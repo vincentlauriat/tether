@@ -7,8 +7,9 @@
 #   2. create two sessions on the host, as the Mac menu would: a running /bin/sh that printed a marker, and one
 #      that exited with status 3; screenshot the Sessions tab (both listed, Running and Exited);
 #   3. relaunch with the DEBUG terminal script: the app opens the running session like a row tap and, once live,
-#      types `echo $((6*7))` through the surface; the host's scrollback must hold the marker and a line `42`, and
-#      the input exactly once; screenshot the terminal.
+#      types `echo $((6*7)); stty size` through the surface; the host's scrollback must hold the marker, a line `42`
+#      and the input exactly once, and the PTY must have the phone's grid (above the keyboard), not 80x24;
+#      screenshot the terminal.
 #
 # Usage: Scripts/e2e-ios-terminal.sh --shots DIR [--binary PATH] [--tsp-port N] [--hook-port N]
 #   Build TetherMac (for tetherd) and TetheriOS for the simulator first. Screenshots: DIR/ios-terminal-*.png.
@@ -155,7 +156,7 @@ echo "e2e: Sessions tab captured"
 
 # 3. Open the running session and type through the surface (DEBUG terminal script).
 xcrun simctl terminate "$UDID" "$BUNDLE"
-printf '%s' '{"session": "build-shell", "type": "echo $((6*7))\r"}' > "$DATA/tmp/tether-debug-terminal.json"
+printf '%s' '{"session": "build-shell", "type": "echo $((6*7)); stty size\r"}' > "$DATA/tmp/tether-debug-terminal.json"
 SINCE="$(now_ms)"
 xcrun simctl launch "$UDID" "$BUNDLE" >/dev/null
 wait_seen "$SINCE"
@@ -174,8 +175,14 @@ import sys
 data = open(sys.argv[1], "rb").read().replace(b"\r", b"")
 lines = [l.strip() for l in data.split(b"\n")]
 answers, echoes = lines.count(b"42"), data.count(b"echo $((6*7))")
-print(f"e2e: host scrollback: marker {data.count(b'tether-e2e-marker')}, command echoed {echoes}, output 42 x{answers}")
-sys.exit(0 if answers == 1 and echoes == 1 and b"tether-e2e-marker" in data else 1)
+sizes = [l for l in lines if len(l.split()) == 2 and all(p.isdigit() for p in l.split())]
+rows, cols = map(int, sizes[-1].split()) if sizes else (0, 0)
+print(f"e2e: host scrollback: marker {data.count(b'tether-e2e-marker')}, command echoed {echoes}, output 42 x{answers}, "
+      f"PTY {cols}x{rows}")
+# AD-8: the phone's grid reached the PTY (not the 80-column default), and it is the area above the keyboard and
+# accessory bar: a full-screen iPhone grid at 12 pt is about 55 rows, the one above the keyboard about half that.
+sys.exit(0 if answers == 1 and echoes == 1 and b"tether-e2e-marker" in data and 0 < cols < 80
+         and 0 < rows < 40 else 1)
 PY
 [ ! -e "$DATA/tmp/tether-debug-terminal.json" ] || { echo "e2e: the app never read its terminal script" >&2; exit 1; }
 xcrun simctl terminate "$UDID" "$BUNDLE"
