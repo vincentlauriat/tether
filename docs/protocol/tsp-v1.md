@@ -187,7 +187,8 @@ An absent `agent_state` means no agent event has been seen for the session (`unk
 
 **ResumeCursor:** `session_id` uuid R; `out_ack` u64 R; `in_next` u64 R (same rule as `Attach.in_next`, §8).
 
-**PairedDeviceInfo:** `device_id` devid R; `name` string R; `paired_at` ms R; `last_seen_at` ms O.
+**PairedDeviceInfo:** `device_id` devid R; `name` string R; `paired_at` ms R; `last_seen_at` ms O (when the device
+last completed `Hello`/`Welcome` since tetherd started; absent before that).
 
 ### Connection
 

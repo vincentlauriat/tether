@@ -161,6 +161,8 @@ public actor PairingStore {
     private let now: @Sendable () -> Date
     private let lifetime: Duration
     private var paired: [PairedDevice] = []
+    /// When each device last completed `Hello`/`Welcome` since tetherd started (kept in memory, not in the file).
+    private var lastSeen: [String: Date] = [:]
     private let logger = Logger(subsystem: TetherConstants.logSubsystem, category: "pairing")
 
     /// - Parameters:
@@ -202,6 +204,21 @@ public actor PairingStore {
     /// The paired devices, oldest first.
     public func devices() -> [PairedDevice] {
         paired
+    }
+
+    /// The wire records of the paired devices (`host.devices`), with `last_seen_at` once a device has connected.
+    public func deviceInfos() -> [PairedDeviceInfo] {
+        paired.map { device in
+            var info = device.info
+            info.lastSeenAt = lastSeen[device.deviceID].map(SessionMeta.unixMillis)
+            return info
+        }
+    }
+
+    /// A paired device completed `Hello`/`Welcome` now.
+    public func markSeen(_ deviceID: String) {
+        guard paired.contains(where: { $0.deviceID == deviceID }) else { return }
+        lastSeen[deviceID] = now()
     }
 
     /// Issues a fresh code, replacing any live one, and returns the QR content (with the host's display name).
@@ -248,6 +265,7 @@ public actor PairingStore {
         peers.remove(device.spki)
         let updated = paired.filter { $0.deviceID != deviceID }
         paired = updated
+        lastSeen[deviceID] = nil
         try write(updated)
         logger.info("revoked device \(deviceID, privacy: .public)")
         return device

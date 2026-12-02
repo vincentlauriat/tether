@@ -172,6 +172,9 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
             }
             #expect(welcome.hostID == host.id)
             #expect(welcome.hostName == "Test Mac")
+            // host.devices now says when the device was last seen (Hello/Welcome).
+            let seen = try await devices(local)
+            #expect(seen.first?.lastSeenAt == SessionMeta.unixMillis(clock.now))
             local.send(.hostPairingCancel(HostRequest(requestID: WireID.makeV7())))
             _ = try await local.receive { if case .hostOK = $0 { true } else { false } }
 

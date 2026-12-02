@@ -22,7 +22,9 @@ struct PairingE2EHelperTests {
         case "issue":
             try Data(try await client.issuePairingCode().uri.utf8).write(to: out, options: [.atomic])
         case "devices":
-            let devices = try await client.listDevices().map { ["device_id": $0.deviceID, "name": $0.name] }
+            let devices = try await client.listDevices().map { device -> [String: Any] in
+                ["device_id": device.deviceID, "name": device.name, "last_seen_at": device.lastSeenAt ?? 0]
+            }
             try JSONSerialization.data(withJSONObject: devices).write(to: out, options: [.atomic])
         case "revoke":
             try await client.revokeDevice(try #require(Self.environment["TETHER_E2E_DEVICE"]))

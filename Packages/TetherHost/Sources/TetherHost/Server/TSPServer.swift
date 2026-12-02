@@ -394,7 +394,7 @@ public actor TSPServer {
             return .hostOK(request)
         case .hostDeviceList(let request):
             guard let pairing = remoteConfiguration?.pairing else { return Self.pairingUnavailable(request.requestID) }
-            return .hostDevices(HostDevices(requestID: request.requestID, devices: await pairing.devices().map(\.info)))
+            return .hostDevices(HostDevices(requestID: request.requestID, devices: await pairing.deviceInfos()))
         case .hostDeviceRevoke(let request):
             guard remoteConfiguration?.pairing != nil else { return Self.pairingUnavailable(request.requestID) }
             do {
@@ -479,6 +479,9 @@ public actor TSPServer {
                 },
                 pendingApprovals: { [weak self] deviceID in
                     await self?.approvals?.pendingRequests(for: deviceID) ?? []
+                },
+                deviceSeen: { [weak self] deviceID in
+                    await self?.remoteConfiguration?.pairing?.markSeen(deviceID)
                 }))
         connections[id] = connection
         await connection.start()

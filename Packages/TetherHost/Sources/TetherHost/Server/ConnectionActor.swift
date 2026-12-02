@@ -52,6 +52,8 @@ struct ConnectionHooks: Sendable {
     }
     /// The approvals still pending, sent right after `Welcome` (TSP §9); they count as seen by that device.
     var pendingApprovals: @Sendable (String) async -> [ApprovalRequest] = { _ in [] }
+    /// A paired remote device completed `Hello`/`Welcome` (its `last_seen_at` in `host.devices`).
+    var deviceSeen: @Sendable (String) async -> Void = { _ in }
 
     static let none = ConnectionHooks(hostRequest: { _ in nil }, pairComplete: { _, _ in .failure(.noLiveCode) })
 
@@ -373,6 +375,9 @@ actor ConnectionActor {
         let sessions = await registry.list()
         enqueue(.welcome(Welcome(proto: proto, hostID: hostID, hostVersion: configuration.hostVersion,
                                  sessions: sessions, evSeq: replay.next, hostName: configuration.hostName)))
+        if case .remote = kind {
+            await hooks.deviceSeen(deviceID)
+        }
         if let events = replay.events {
             for event in events {
                 enqueue(.event(event))

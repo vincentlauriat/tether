@@ -5,7 +5,9 @@
 #   1. issue a pairing code over the local socket (its addrs must be 127.0.0.1 only: tetherd --loopback-only
 #      advertises nothing else), inject it as the scanned text (DEBUG path: tmp/tether-debug-pairing-uri in the app container);
 #   2. the device must appear in host.device_list; screenshot "Paired with …";
-#   3. relaunch without the code: the app reconnects over mutual TLS (screenshot "Connected");
+#   3. relaunch without the code: the app reconnects over mutual TLS; once the host reports the device seen
+#      (host.devices last_seen_at, set at Welcome) the screenshot shows "Connected" (no fixed sleep: a cold
+#      simulator can take longer than any guess);
 #   4. revoke the device on the host, relaunch: the revoked screen (screenshot);
 #   5. the one-time code must appear nowhere in the app's data and App Group containers or in the simulator log.
 #
@@ -130,10 +132,20 @@ echo "e2e: paired device $DEVICE listed by the host"
 sleep 2
 xcrun simctl io "$UDID" screenshot "$SHOTS/1-paired.png" >/dev/null
 
-# 3. Relaunch: mutual TLS with the stored identity and pin.
+# 3. Relaunch: mutual TLS with the stored identity and pin. Wait for the host to see the device's Welcome.
 xcrun simctl terminate "$UDID" "$BUNDLE"
+RELAUNCH_MS="$(python3 -I -c 'import time; print(int(time.time() * 1000))')"
 xcrun simctl launch "$UDID" "$BUNDLE" >/dev/null
-sleep 4
+SEEN=""
+for _ in $(seq 1 60); do
+    host_action devices
+    SEEN="$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print("yes" if d and d[0]["last_seen_at"] >= int(sys.argv[2]) else "")' "$WORK/out" "$RELAUNCH_MS")"
+    [ -n "$SEEN" ] && break
+    sleep 0.5
+done
+[ -n "$SEEN" ] || { echo "e2e: the relaunched app never completed Hello/Welcome" >&2; exit 1; }
+echo "e2e: the relaunched app reconnected (host saw its Welcome)"
+sleep 1   # the row turns "Connected" as soon as Welcome lands; leave one frame for SwiftUI
 xcrun simctl io "$UDID" screenshot "$SHOTS/2-connected.png" >/dev/null
 GROUP="$(xcrun simctl get_app_container "$UDID" "$BUNDLE" group.fr.lauriat.tether)"
 python3 -I -c 'import json,sys; names=[h["name"] for h in json.load(open(sys.argv[1]))["hosts"]]; sys.exit(0 if names==["Smoke Mac"] else "e2e: host stored as %r, not by its QR name" % names)' "$GROUP/Tether/hosts.json"
