@@ -4,7 +4,7 @@ type: feature
 ticket: '4'
 created: '2026-12-01'
 status: blocked
-baseline_revision: '17f74faafee4b7c53a63dcaf1826971829da0e81'
+baseline_revision: 'e99521bfe76a822acc30ac62a02233109278df47'
 route: full
 route_source: auto
 risk: high
@@ -18,6 +18,9 @@ context:
   - '{project-root}/_bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md'
   - '{project-root}/docs/protocol/tsp-v1.md'
   - '{project-root}/docs/contracts/host-storage.md'
+  - '{project-root}/docs/contracts/push-payload.md'
+  - '{project-root}/_bmad-output/initiative-tether-v1/ux-system-tether-v1/DESIGN.md'
+  - '{project-root}/_bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md'
 warnings: [oversized]
 deferred:
   - summary: >-
@@ -30,8 +33,8 @@ deferred:
     location: >-
       Packages/TetherHost/Sources/TetherHost/Push/PushService.swift (notify)
     severity: medium
-blocked_at: "2026-12-01"
-blocked_reason: "Host push library built and tested; remaining is hitl/Xcode: the owner must import his APNs .p8 key (team id, key id), add the aps-environment and time-sensitive entitlements with his team in project.yml, and every xcodebuild (iOS registration/PushRegister, notification prompt and tap, Mac key-import row) waits on SwiftTerm's build-tool plugin being trusted in Xcode; real delivery needs a real iPhone with the app killed."
+blocked_at: "2026-12-02"
+blocked_reason: "hitl only: owner imports his real APNs .p8 in Mac Settings, adds aps-environment and time-sensitive entitlements with his team, checks real-device delivery with the app killed (AC8)"
 ---
 
 <intent-contract>
@@ -54,8 +57,8 @@ blocked_reason: "Host push library built and tested; remaining is hitl/Xcode: th
 **Never:**
 - Notification actions, `mutable-content`, encrypted payloads, NSE (D-2).
 - Changing story 3's in-app answer path; `ApprovalBroker` belongs to story 3 (ref 3.3) — `PushService` accepts an optional `request_id` it can pass later.
-- Building or touching Xcode/app targets, entitlements or trust settings; running `xcodebuild`.
-- Composing `tetherd` boot (story 1.6).
+- Linking TetherHost from an app target; a real APNs call from any test or e2e (the smoke host records pushes instead); the owner's Keychain, launchd host or data dir.
+- Per-kind push toggles the host does not honour (no control without effect).
 
 ## I/O & Edge-Case Matrix
 
@@ -102,8 +105,25 @@ blocked_reason: "Host push library built and tested; remaining is hitl/Xcode: th
 - [x] `Packages/TetherHost/Tests/TetherHostTests/PushTests.swift` -- all ACs below.
 - [x] `Scripts/check-telemetry.sh`, `Scripts/fixtures/telemetry-host/`, `Scripts/tests/run-gate-tests.sh` -- outbound-host allowlist + fail fixture.
 - [x] `docs/contracts/push-payload.md` (new), `docs/contracts/host-storage.md` §2/§4, `docs/protocol/tsp-v1.md` §5/§6 -- contracts.
+- [x] `Packages/TetherCore/Sources/TetherCore/Protocol/{MessageType,TSPMessage,HostMessages}.swift` -- `host.push_status_get` (0x010C, `HostRequest`) and `host.push_status` (0x010D: `request_id`, `state` `not_configured|ready|rejected`, optional `key_id`, `team_id`); round-trip tests.
+- [x] `Packages/TetherHost/Sources/TetherHost/Push/PushService.swift`, `Server/TSPServer.swift`, `Server/ConnectionActor.swift` -- `status()` and the `host.push_status_get` handler (local socket only, as every `host.*`).
+- [x] `Packages/TetherHost/Sources/TetherHost/Push/PushTransport.swift`, `HostDaemon.swift` -- `RecordingPushTransport` and `tetherd --push-record FILE`: every alert appended to a JSONL file, no network (smoke runs and e2es only).
+- [x] `Packages/TetherClient/Sources/TetherClient/HostConnection.swift` -- `importAPNsKey`, `pushStatus` (both with a timeout), `registerPush`.
+- [x] `Packages/TetherUI/Sources/TetherUI/Push/PushKeyModel.swift` + `HostLink` wrappers -- the Mac row's state (ready / not set up / rejected / host down), import from a `.p8` file with team id and key id, plain errors; tests with a fake.
+- [x] `Apps/TetherMac/SettingsView.swift` (Notifications) -- "iPhone push" section: status, Team ID, Key ID, Choose .p8 File… (`NSOpenPanel`), Import; DEBUG driver `push import|refresh` and `push.txt`.
+- [x] `Packages/TetherUI/Sources/TetherUI/Push/PushRegistration.swift` -- device token → hex, environment (sandbox in DEBUG), bundle id; the notification payload parser (`thread-id` host id, `tether.kind`, `session_id`, `request_id`); tests.
+- [x] `Apps/TetheriOS/PushCoordinator.swift`, `TetheriOSApp.swift`, `AppModel.swift`, `RemoteHostLink.swift` -- app delegate adaptor, permission state, registration, `PushRegister` after every `Welcome`, tap → the approval card (or the session), delivered alerts of resolved requests removed after a live `Welcome`; DEBUG token file and tap command.
+- [x] `Apps/TetheriOS/PairingFlowView.swift` -- the one-line pre-prompt "Get approval requests even when Tether is closed" with Turn On Notifications on "Paired with {host}"; the system prompt only on that tap.
+- [x] `Apps/TetheriOS/CockpitViews.swift`, `SettingsView` (iOS) -- the Inbox's dismissible "Notifications are off…" row with a link to the system settings; Settings → Notifications lists what is pushed (approvals, waiting for input, errors on; turn finished, done off) read-only.
+- [x] (not done — owner step) `project.yml` -- `aps-environment` (development) and the time-sensitive entitlement on TetheriOS if the simulator build and install still pass with ad-hoc signing.
+- [x] `Scripts/e2e-mac-push.sh`, `Scripts/e2e-ios-push.sh` -- key import through the Mac row with a throwaway P-256 key (ready after an app relaunch, refused key, no secret in output); iOS registration reaching the smoke host's `devices.json`, a content-free recorded alert with the app killed, and the DEBUG tap opening that approval.
+- [x] `docs/protocol/tsp-v1.md`, `docs/contracts/push-payload.md` -- the new messages, `--push-record`, the iOS side.
 
 **Acceptance Criteria:**
+- Given Mac Settings → Notifications with no key, when the owner enters a team id and key id, picks a `.p8` and clicks Import, then the app sends `host.key_import` and the row reads "Push ready" with the key id; after the app relaunches it still reads "Push ready" (from `host.push_status`); a bad key reads a plain error and nothing is stored (story AC1).
+- Given a just-paired iPhone, when "Paired with {host}" shows, then it carries the pre-prompt "Get approval requests even when Tether is closed" and asks for permission only when tapped; once authorized and registered, every `Welcome` is followed by `PushRegister` with the hex token, `sandbox` in DEBUG builds and the bundle id, and the host's `devices.json` holds it (story AC2).
+- Given a push for an approval, when the owner taps it, then the app opens on that approval's card (or its result if answered), and delivered alerts of resolved requests are removed on the next live connection (story AC6).
+- Given notifications denied, when the Inbox shows, then its first row reads "Notifications are off. You'll only see approvals while Tether is open." with a link to the system settings, dismissible; Settings → Notifications lists approvals, waiting for input and errors as on and turn finished and done as off (story AC7).
 - Given imported credentials, when a JWT is minted, then its header/claims decode as `{alg: ES256, kid}` / `{iss, iat}` and its signature verifies with the key's CryptoKit public key.
 - Given a minted JWT, when 39 min pass then 41 min pass, then the first reuses it and the second mints a new one; a forced refresh at 10 min does not re-mint.
 - Given each push kind, when the request is built, then method, URL host/path, headers and body equal the goldens and the body contains no session name, cwd, argv or tool.
@@ -158,7 +178,26 @@ blocked_reason: "Host push library built and tested; remaining is hitl/Xcode: th
      none contains the session's cwd or command.
 - Story 3 handoff recorded with `tickets.py note`: `notify(.approval, …, requestID:)` and `isReachable(deviceID:)`.
 
+
+### 2026-12-02 — App pass
+- Deviation (caller): implemented inline, no subagents; quick review inline (`quick-inline`).
+- Wire: `host.push_status_get` (0x010C) / `host.push_status` (0x010D) — local only, documented in `tsp-v1.md` §5/§6 (the spec-coverage test checks the rows); `HostConnection` host requests for import and status time out (10–15 s) because an older tetherd ignores unknown `host.*`.
+- `tetherd --push-record FILE` (`RecordingPushTransport`): smoke runs and both e2es never reach Apple.
+- Mac: Settings → Notifications gains "iPhone push" (`PushKeyModel` in TetherUI, `PushKeySection`, `NSOpenPanel`); the DEBUG driver gets `push import|refresh` and `push.txt`; in-app snapshots now force a display pass first (a first snapshot showed a stale row).
+- iOS: `PushCoordinator` (permission, token, `PushRegister` through `PairedHostsModel.pushRegistration` → every `RemoteHostLink` after each `Welcome`, tap routing, tidy of delivered alerts 3 s after a live `Welcome`), `TetherAppDelegate` for the APNs callbacks, pre-prompt on "Paired with {host}", Inbox denied row, read-only Settings → Notifications list, `ApprovalDetail` shows "Connecting…" or the recorded result when the card is gone.
+- Deviation: AC7's per-kind settings are shown read-only (the host takes no per-device choice; no control without effect).
+- Surprise: with `aps-environment` and the time-sensitive entitlement added under ad-hoc signing, the simulator's `notificationSettings()` never answered; the entitlements stay an owner step with his team (as the first pass planned). Even without them a freshly created simulator's usernotificationsd often never answers (IDS fatal errors in its log), so the permission can read `unknown`; the pre-prompt therefore shows for `unknown` as for `notDetermined`, and the e2e accepts either (never `allowed` without a tap).
+- Surprise: a cold-launch tap reached the coordinator before the scene's `.task` wired the model, and a sheet raised during launch was dropped; the coordinator is now wired from `AppModel.init` (a tap before that is queued) and the tap opens the Inbox on that card (navigation, not a sheet).
+- Local-only mode toggle (task item from the caller, story 3 follow-up): not built — no AC and no EXPERIENCE.md surface; noted in story 3's plan.
+
 ## Plan Change Log
+
+### 2026-12-02 — Resumed for the app side (owner autonomy, recorded by the caller)
+- Trigger: the Xcode blocker is gone (story 1.1 done, vendored SwiftTerm without plugin; E04 4.1–4.3 built through xcodebuild) and E01 story 1.6 boots `PushService` in `tetherd`. Plan `blocked` → `ready-for-dev` → `in-progress`; checkpoint approved by the caller under the owner's full autonomy.
+- Amended **Never**: the Xcode/app ban and the "no tetherd boot" line were the build gate; replaced by: no TetherHost in apps, no real APNs call from tests or e2es, nothing of the owner's, no toggle without effect.
+- Added the wire query the first pass asked for (`host.push_status_get` / `host.push_status`), a recording transport for smoke runs, and the iOS and Mac tasks.
+- `baseline_revision` moved from `17f74faafee4b7c53a63dcaf1826971829da0e81` (first pass) to `e99521bfe76a822acc30ac62a02233109278df47` (after story 2's UI pass).
+- KEEP: the host push library, its payloads and its tests are unchanged in behaviour.
 
 ## Review Triage Log
 
@@ -169,6 +208,14 @@ blocked_reason: "Host push library built and tested; remaining is hitl/Xcode: th
   - `[medium]` `[defer]` A backgrounded iOS app's lingering TLS link (≤ 25 s) suppresses a push — the host cannot see foreground state; recorded in `deferred` with the iOS follow-up (close the connection on background).
   - `[low]` `[reject]` `PushRegistration` equality includes `registered_at`, so every re-register rewrites `devices.json` — one small atomic write per app connect; not worth a special case.
   - `[false]` `[reject]` `publish` might stall `SessionUpdate` broadcasts on APNs — refuted: the broadcast happens first and `PushService` only awaits the in-memory `PairingStore`; HTTP runs in child tasks (`send`).
+
+### 2026-12-02 — App pass, quick inline review
+- verdicts: 4 findings — high 0, medium 2, low 2
+- findings:
+  - `[medium]` `[patch]` A cold-launch tap was lost (delegate set by the scene's `.task`, sheet dropped during launch) — coordinator wired from `AppModel.init`, early taps queued, tap opens the Inbox card by navigation; e2e step 4 now passes.
+  - `[medium]` `[patch]` Fresh simulators leave the permission `unknown` (usernotificationsd never answers), which hid the pre-prompt — the pre-prompt shows for `unknown` too; the e2e accepts either but never `allowed`.
+  - `[low]` `[patch]` Host requests to an older tetherd waited forever — `hostRequest(timeout:)` throws `.timedOut`, shown as "The Tether host didn't answer. Nothing was stored."
+  - `[low]` `[defer]` Per-kind push choices are read-only — the host has no per-device preference message; a later story.
 
 ## Design Notes
 
@@ -188,6 +235,10 @@ Approved by caller pre-authorization (2026-12-01): consistent with AD-11 (direct
 
 ## Verification
 
+UI pass commands (in addition to the first pass's):
+- `xcodegen generate`; `xcodebuild -scheme TetherMac -destination 'platform=macOS' build test`; `xcodebuild -scheme TetheriOS -destination 'generic/platform=iOS Simulator' build`; `Scripts/test-ios.sh`
+- `Scripts/e2e-mac-push.sh --shots DIR`, `Scripts/e2e-ios-push.sh --shots DIR`, regressions `Scripts/e2e-mac-approvals.sh` and `Scripts/e2e-ios-cockpit.sh`
+
 **Commands:**
 - `swift test --package-path Packages/TetherCore` / `TetherHost` / `TetherClient` / `TetherUI` -- expected: all pass.
 - `Scripts/check-telemetry.sh && Scripts/check-licenses.sh && Scripts/check-boundaries.sh` -- expected: OK.
@@ -197,6 +248,14 @@ Approved by caller pre-authorization (2026-12-01): consistent with AD-11 (direct
 ## Auto Run Result
 
 Status: blocked
+Blocking condition: hitl only — the owner imports his real APNs .p8 (Mac Settings → Notifications → iPhone push), adds the `aps-environment` and time-sensitive entitlements with his team in project.yml (ad-hoc simulator signing hangs `notificationSettings()` with them), and checks real delivery on an iPhone with the app killed (AC8).
+
+- Summary: app side of R4 — Mac "iPhone push" row (key import, "Push ready" read back over `host.push_status_get` after relaunch), iOS permission pre-prompt after pairing, APNs token → `PushRegister` to every paired host after each Welcome, a tapped content-free alert opens the approval card (or the session), delivered alerts tidied, denied row, read-only notification settings; iPad/Duo sidebar rows no longer truncate and badges use the attention orange.
+- Verification (2026-12-02): swift test TetherCore 20+98, TetherHost 185, TetherClient 37, TetherUI 148 pass; check-boundaries/licenses/telemetry OK, gate self-test 25/25; xcodegen; TetherMac build test 32 tests/8 suites; TetheriOS simulator build; e2e-mac-push, e2e-mac-hooks, e2e-ios-push (key import, PushRegister in devices.json, recorded content-free alert with the app killed, tap → card → approve), e2e-ios-cockpit (iphone, ipad, duo) pass; screenshots reviewed.
+- Not done (blocked part): AC8 real delivery; AC1 with the owner's real key; entitlements.
+
+
+### Previous run (2026-12-01, host library)
 Blocking condition: Host push library built and tested; remaining is hitl/Xcode: the owner must import his APNs .p8 key (team id, key id), add the aps-environment and time-sensitive entitlements with his team in project.yml, and every xcodebuild (iOS registration/PushRegister, notification prompt and tap, Mac key-import row) waits on SwiftTerm's build-tool plugin being trusted in Xcode; real delivery needs a real iPhone with the app killed.
 
 - Summary: host side of R4 — `.p8` credentials kept only in the Keychain (`tether-push import-key`, `host.key_import`), ES256 provider token reused 40 min (20-min floor), content-free alert requests (approval time-sensitive, input, error), per-device tokens in `devices.json` from `PushRegister`, and a `PushService` actor fed by `SessionUpdate`s (connected-device skip, 30 s dedupe, 6/min/device, TooManyRequests backoff, dead-token invalidation, rejected-key stop) over one `URLSession` behind `PushTransport`. The telemetry gate now refuses any shipped outbound host other than the two APNs servers.
