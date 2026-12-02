@@ -224,7 +224,8 @@ stop_app
 
 # 4. A new app run rebuilds the history from the host's events alone (Hello.ev_ack).
 launch_app app2.out
-wait_for 20 "the replayed history" mac_line "^history	$RID1"
+# The replayed events land one by one: wait for all three rows before checking them.
+for rid in "$RID1" "$RID2" "$RID3"; do wait_for 20 "the replayed history" mac_line "^history	$rid"; done
 python3 -I - "$SCRIPT/approvals.txt" "$RID1" "$RID2" "$RID3" <<'PY'
 import sys
 lines = [l.split("\t") for l in open(sys.argv[1]).read().splitlines()]
