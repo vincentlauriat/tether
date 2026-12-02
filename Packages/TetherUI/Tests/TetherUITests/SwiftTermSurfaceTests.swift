@@ -41,6 +41,17 @@ import Testing
         #expect(!sent.isEmpty, "a live DA1 query is answered")
     }
 
+    /// 2.2 deferred: a keystroke in the same main-queue turn as a replay chunk was dropped as a replayed answer.
+    @Test func aKeyTypedWhileAReplayDrawsIsSentAndTheReplayedQueryIsNot() async throws {
+        let surface = SwiftTermSurface()
+        var sent: [[UInt8]] = []
+        surface.onInput = { sent.append($0) }
+        surface.feedHistory(Array("\u{1b}[c".utf8))
+        surface.send(key: .text("x"))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(sent == [Array("x".utf8)])
+    }
+
     @Test func clearLocalViewSendsNothing() async throws {
         let surface = SwiftTermSurface()
         var sent: [[UInt8]] = []

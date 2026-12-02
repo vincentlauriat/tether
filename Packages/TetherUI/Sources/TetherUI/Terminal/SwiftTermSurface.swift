@@ -1,5 +1,6 @@
 import Foundation
 import SwiftTerm
+import Synchronization
 #if os(macOS)
 import AppKit
 #elseif os(iOS)
@@ -16,16 +17,13 @@ public final class SwiftTermSurface: TerminalSurface {
     public var onClipboardCopy: (@MainActor (String) -> Void)?
 
     #if os(macOS)
-    private let terminalView: TerminalView
+    private let terminalView: TetherTerminalView
     private let delegate = ViewDelegate()
-    /// > 0 while history bytes are being parsed. SwiftTerm answers terminal queries through `DispatchQueue.main`,
-    /// so the count drops back one main-queue turn after the feed: every answer the feed queued arrives first.
-    fileprivate var historyDepth = 0
 
     public init(columns: Int = 80, rows: Int = 24, fontSize: Double = TerminalFontSize.macDefault) {
         self.fontSize = TerminalFontSize.clamped(fontSize)
-        terminalView = TerminalView(frame: .zero, font: Self.font(size: self.fontSize),
-                                    options: TerminalOptions(cols: columns, rows: rows))
+        terminalView = TetherTerminalView(frame: .zero, font: Self.font(size: self.fontSize),
+                                          options: TerminalOptions(cols: columns, rows: rows))
         delegate.surface = self
         terminalView.terminalDelegate = delegate
         terminalView.optionAsMetaKey = true
@@ -44,11 +42,7 @@ public final class SwiftTermSurface: TerminalSurface {
     }
 
     public func feedHistory(_ bytes: [UInt8]) {
-        historyDepth += 1
-        terminalView.feed(byteArray: bytes[...])
-        DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated { self?.historyDepth -= 1 }
-        }
+        terminalView.feedReplaying(bytes)
     }
 
     public func reset() {
@@ -109,16 +103,15 @@ public final class SwiftTermSurface: TerminalSurface {
         SwiftTerm.Color(red: UInt16(rgb.red) * 257, green: UInt16(rgb.green) * 257, blue: UInt16(rgb.blue) * 257)
     }
     #else
-    private let terminalView: TerminalView
+    private let terminalView: TetherTerminalView
     private let delegate = ViewDelegate()
-    fileprivate var historyDepth = 0
     private var modifierObservers: [any NSObjectProtocol] = []
 
     public init(columns: Int = 80, rows: Int = 24, fontSize: Double = TerminalFontSize.phoneDefault) {
         self.fontSize = TerminalFontSize.clamped(fontSize)
-        terminalView = TerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 480),
-                                    font: Self.font(size: self.fontSize),
-                                    options: TerminalOptions(cols: columns, rows: rows))
+        terminalView = TetherTerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 480),
+                                          font: Self.font(size: self.fontSize),
+                                          options: TerminalOptions(cols: columns, rows: rows))
         delegate.surface = self
         terminalView.terminalDelegate = delegate
         terminalView.optionAsMetaKey = true
@@ -149,11 +142,7 @@ public final class SwiftTermSurface: TerminalSurface {
     }
 
     public func feedHistory(_ bytes: [UInt8]) {
-        historyDepth += 1
-        terminalView.feed(byteArray: bytes[...])
-        DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated { self?.historyDepth -= 1 }
-        }
+        terminalView.feedReplaying(bytes)
     }
 
     public func reset() {
@@ -262,13 +251,32 @@ public final class SwiftTermSurface: TerminalSurface {
     }
 }
 
+/// SwiftTerm's view with one change: answers the terminal engine generates while parsing replayed output (device
+/// attributes, cursor position…) are dropped, so reopening or resuming a terminal never types stale answers into the
+/// session. The engine answers through `send(source: Terminal, …)` synchronously inside `feed`, which is when the
+/// flag is set; what the owner types reaches the delegate by another path and is never dropped, even while a replay
+/// is drawing.
+private final class TetherTerminalView: TerminalView {
+    private let replaying = Atomic<Bool>(false)
+
+    func feedReplaying(_ bytes: [UInt8]) {
+        replaying.store(true, ordering: .sequentiallyConsistent)
+        feed(byteArray: bytes[...])
+        replaying.store(false, ordering: .sequentiallyConsistent)
+    }
+
+    nonisolated override func send(source: Terminal, data: ArraySlice<UInt8>) {
+        guard !replaying.load(ordering: .sequentiallyConsistent) else { return }
+        super.send(source: source, data: data)
+    }
+}
+
 @MainActor
 private final class ViewDelegate: TerminalViewDelegate {
     weak var surface: SwiftTermSurface?
 
     func send(source: TerminalView, data: ArraySlice<UInt8>) {
-        guard let surface, surface.historyDepth == 0 else { return }
-        surface.onInput?(Array(data))
+        surface?.onInput?(Array(data))
     }
 
     func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
