@@ -125,6 +125,11 @@ public final class TerminalSessionModel {
     @ObservationIgnored private var isOpen = false
     /// The size the host last got from this window, to skip repeats of the same size.
     @ObservationIgnored private var sentSize: (columns: Int, rows: Int)?
+    /// Story 2.7: a display change (a fold, an unfold, the hinge posture) resizes the view several times in a row; with
+    /// a settle interval the size goes to the host once, that long after the last change. `nil` (the Mac) sends each
+    /// change at once.
+    @ObservationIgnored public var resizeSettle: Duration?
+    @ObservationIgnored private var settleTask: Task<Void, Never>?
     /// Typed while the link was not live; sent, in order, once it is.
     @ObservationIgnored private var heldInput: [UInt8] = []
     @ObservationIgnored private var lostAt: Date?
@@ -236,6 +241,8 @@ public final class TerminalSessionModel {
         pendingPaste = nil
         graceTask?.cancel()
         noticeTask?.cancel()
+        settleTask?.cancel()
+        settleTask = nil
         control?.detach(self)
     }
 
@@ -551,7 +558,8 @@ public final class TerminalSessionModel {
         noteInput(bytes)
         switch link {
         case .live:
-            if !isSizeOwner { claimSize() }
+            // A size still settling (story 2.7) goes ahead of the keystroke too, so the program reads it at that size.
+            if !isSizeOwner || settleTask != nil { claimSize() }
             control?.sendInput(bytes, to: sessionID)
         case .offline:
             onInputRefused?()
@@ -585,12 +593,25 @@ public final class TerminalSessionModel {
     /// next claim.
     private func viewResized(columns: Int, rows: Int) {
         guard isSizeOwner else { return }
-        sendSize(columns: columns, rows: rows, force: false)
+        guard let settle = resizeSettle else {
+            sendSize(columns: columns, rows: rows, force: false)
+            return
+        }
+        settleTask?.cancel()
+        settleTask = Task { [weak self] in
+            try? await Task.sleep(for: settle)
+            guard !Task.isCancelled, let self, self.isSizeOwner else { return }
+            self.settleTask = nil
+            let size = self.surface.fittingSize
+            self.sendSize(columns: size.columns, rows: size.rows, force: false)
+        }
     }
 
     /// AD-8: this client acts, so it takes the size — `Resize` with the size its view holds goes ahead of the input
     /// (the input lane keeps them in order), and the grid follows the view at once instead of waiting for the echo.
     private func claimSize() {
+        settleTask?.cancel()
+        settleTask = nil
         let size = surface.fittingSize
         sendSize(columns: size.columns, rows: size.rows, force: true)
         guard link == .live, exit == nil, let me = control?.deviceID, session.sizeOwner != me else { return }

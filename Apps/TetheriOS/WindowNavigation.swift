@@ -21,11 +21,17 @@ final class WindowNavigation {
     @ObservationIgnored private var screenRoute: SessionRoute?
     /// The owner left the terminal (Back, another session, Settings): nothing to restore on the next launch.
     @ObservationIgnored var onTerminalClosed: (() -> Void)?
-    /// The shell the window shows now (read by the DEBUG window state).
-    @ObservationIgnored var shownLayout: ShellLayout = .stack
+    /// What the window shows now (read by the DEBUG window state).
+    @ObservationIgnored var shownLayout = WindowLayout(shell: .stack)
+    /// The device's hinge (story 2.7, iPhone Duo): `nil` on every device without one and on iOS 27.0.
+    var hinge: HingeReading?
     #if DEBUG
-    /// DEBUG e2e: overrides the size class the shell sees (`DebugWindow`).
+    /// DEBUG e2e: overrides the size class the shell sees (`DebugWindow`); on iPhone Duo `regular` stands for the
+    /// inner display and `compact` for the outer one.
     var forcedWidth: WidthClass?
+    /// DEBUG e2e: overrides the hinge (`.some(nil)`: no hinge) and the fold axis; the simulator cannot fold.
+    var forcedHinge: HingeReading??
+    var forcedFold: FoldAxis?
     #endif
 
     var selected: SessionRoute? { path.first }

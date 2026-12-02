@@ -103,14 +103,26 @@ final class AppModel {
     func resignedActive() {
         guard !lock.authenticating, hosts?.isForeground == true else { return }
         pendingClose?.cancel()
+        // Just after a fold or a hinge change the scene may pass through `inactive` while it moves to the other
+        // display (story 2.7): the links wait longer then, so a fold never re-dials. Background still closes at once.
+        let grace = lastDisplayTransition.map { ContinuousClock.now - $0 < Self.transitionWindow } == true
+            ? Self.transitionGrace : Self.inactiveGrace
         pendingClose = Task { [weak self] in
-            try? await Task.sleep(for: Self.inactiveGrace)
+            try? await Task.sleep(for: grace)
             guard !Task.isCancelled, let self else { return }
             await self.closeLinks()
         }
     }
 
     static let inactiveGrace: Duration = .milliseconds(500)
+    static let transitionGrace: Duration = .seconds(3)
+    static let transitionWindow: Duration = .seconds(2)
+    @ObservationIgnored private var lastDisplayTransition: ContinuousClock.Instant?
+
+    /// A window changed layout or the hinge moved (story 2.7).
+    func noteDisplayTransition() {
+        lastDisplayTransition = .now
+    }
     @ObservationIgnored private var pendingClose: Task<Void, Never>?
 
     /// AD-5: a backgrounded client holds no connection and does not reconnect. The links close at once, inside a

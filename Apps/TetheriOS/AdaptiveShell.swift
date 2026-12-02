@@ -16,16 +16,51 @@ struct AdaptiveShell: View {
     let hosts: PairedHostsModel
     let navigation: WindowNavigation
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let layout = ShellLayoutPolicy.shell(width: widthClass)
-        navigation.shownLayout = layout
-        return Group {
-            switch layout {
+        GeometryReader { proxy in
+            // The whole window, safe areas and the keyboard included: the keyboard sliding up must not turn a portrait
+            // window "landscape" and flip the fold axis.
+            let layout = layout(window: CGSize(
+                width: proxy.size.width + proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing,
+                height: proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom))
+            shell(layout)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: layout)
+                // A fold or a posture change: the app keeps its links through a brief `inactive` (story 2.7).
+                .onChange(of: layout) { _, _ in app.noteDisplayTransition() }
+        }
+        .background { HingeObserver { navigation.hinge = $0 } }
+        .onChange(of: navigation.hinge) { _, _ in app.noteDisplayTransition() }
+    }
+
+    @ViewBuilder private func shell(_ layout: WindowLayout) -> some View {
+        let _ = (navigation.shownLayout = layout)
+        if layout.tabletop, let route = navigation.selected, let link = hosts.link(route.hostID),
+           let screen = navigation.screen {
+            // Tabletop (story 2.7): the terminal alone, above the hinge; the keyboard area below it.
+            NavigationStack {
+                TerminalScreen(app: app, link: link, route: route, screen: screen, navigation: navigation,
+                               tabletop: true)
+            }
+        } else {
+            switch layout.shell {
             case .stack: MainTabs(app: app, hosts: hosts, navigation: navigation)
             case .split: SplitShell(app: app, hosts: hosts, navigation: navigation)
             }
         }
+    }
+
+    /// The policy's inputs: size class, hinge, and the fold's axis across the window. UIKit gives no fold geometry;
+    /// the inner display is taken to fold like a book, so the fold runs horizontally when the window is landscape.
+    private func layout(window: CGSize) -> WindowLayout {
+        var hinge = navigation.hinge
+        var fold: FoldAxis = window.width > window.height ? .horizontal : .vertical
+        #if DEBUG
+        if let forced = navigation.forcedHinge { hinge = forced }
+        if let forced = navigation.forcedFold { fold = forced }
+        #endif
+        return ShellLayoutPolicy.layout(width: widthClass, hinge: hinge, fold: fold)
     }
 
     private var widthClass: WidthClass {

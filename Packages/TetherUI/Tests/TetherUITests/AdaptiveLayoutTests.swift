@@ -39,3 +39,42 @@ import Testing
         #expect(TerminalOptionAsMetaPreference(suite: suite).isOn)
     }
 }
+
+/// Story 2.7: the iPhone Duo's displays and hinge.
+@Suite struct HingeLayoutTests {
+    let half = Double.pi / 2
+
+    @Test func outerAndInnerDisplaysFollowTheSizeClass() {
+        #expect(ShellLayoutPolicy.layout(width: .compact, hinge: HingeReading(status: .closed, angle: 0), fold: .vertical)
+            == WindowLayout(shell: .stack))
+        #expect(ShellLayoutPolicy.layout(width: .regular, hinge: HingeReading(status: .fullyOpen, angle: .pi),
+                                         fold: .horizontal) == WindowLayout(shell: .split))
+    }
+
+    @Test func halfOpenHeldLaptopStyleIsTabletop() {
+        let layout = ShellLayoutPolicy.layout(width: .regular, hinge: HingeReading(status: .partiallyOpen, angle: half),
+                                              fold: .horizontal)
+        #expect(layout == WindowLayout(shell: .split, tabletop: true))
+        #expect(ShellLayoutPolicy.layout(width: .regular, hinge: HingeReading(status: .partiallyOpen), fold: .horizontal)
+            .tabletop, "an unknown angle trusts the status")
+    }
+
+    @Test func otherPosturesKeepTheNormalLayout() {
+        #expect(!ShellLayoutPolicy.layout(width: .regular, hinge: HingeReading(status: .partiallyOpen, angle: half),
+                                          fold: .vertical).tabletop, "held like a book")
+        #expect(!ShellLayoutPolicy.layout(width: .regular, hinge: HingeReading(status: .partiallyOpen, angle: 2.97),
+                                          fold: .horizontal).tabletop, "almost flat")
+        #expect(!ShellLayoutPolicy.layout(width: .regular, hinge: HingeReading(status: .partiallyOpen, angle: 0.17),
+                                          fold: .horizontal).tabletop, "almost shut")
+        #expect(!ShellLayoutPolicy.layout(width: .regular, hinge: HingeReading(status: .fullyOpen, angle: .pi),
+                                          fold: .horizontal).tabletop)
+        #expect(!ShellLayoutPolicy.layout(width: .compact, hinge: HingeReading(status: .closed), fold: .horizontal)
+            .tabletop)
+    }
+
+    @Test func noHingeIsTheNormalLayout() {
+        #expect(ShellLayoutPolicy.layout(width: .regular, hinge: nil, fold: .horizontal) == WindowLayout(shell: .split))
+        #expect(ShellLayoutPolicy.layout(width: .compact, hinge: HingeReading(status: .unknown), fold: .horizontal)
+            == WindowLayout(shell: .stack), "an unknown status (iOS 27.0, no hinge)")
+    }
+}

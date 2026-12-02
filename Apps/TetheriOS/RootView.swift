@@ -200,7 +200,9 @@ enum DebugTerminal {
 /// link live, font size, the terminal object's identity, the sidebar order, non-blank characters on the local view) and runs each line of a one-shot file
 /// `tmp/tether-window-<n>-command`: a shortcut's action (`session 2`, `next`, `previous`, `font+`, `font-`,
 /// `font0`, `clear`, `escape`, the functions ⌘1… run), `width compact|regular|auto` (overrides the size class the
-/// shell sees) or `new-window`. Real key presses cannot be scripted on a headless simulator. Not in Release builds.
+/// shell sees; on iPhone Duo the outer and inner display), `hinge none|closed|partiallyOpen|fullyOpen|unknown|auto
+/// [radians]` and `fold horizontal|vertical|auto` (story 2.7: the simulator cannot fold), `wait <ms>` (a burst of
+/// changes, like a fold's) or `new-window`. The state's `layout` is `stack`, `split` or `tabletop`. Real key presses cannot be scripted on a headless simulator. Not in Release builds.
 enum DebugWindow {
     @MainActor private static var windows = 0
 
@@ -216,12 +218,15 @@ enum DebugWindow {
         while !Task.isCancelled {
             if let text = try? String(contentsOf: commands, encoding: .utf8) {
                 try? FileManager.default.removeItem(at: commands)
-                for line in text.split(whereSeparator: \.isNewline) { perform(String(line), app: app, navigation: navigation) }
+                for line in text.split(whereSeparator: \.isNewline) {
+                    await perform(String(line), app: app, navigation: navigation)
+                }
             }
             let screen = navigation.screen
             let surface = screen?.surface
             var state: [String: Any] = [
-                "layout": navigation.shownLayout == .split ? "split" : "stack",
+                "layout": navigation.shownLayout.tabletop ? "tabletop"
+                    : navigation.shownLayout.shell == .split ? "split" : "stack",
                 "session": navigation.selected?.session.name ?? NSNull(),
                 "live": screen?.terminal?.link == .live,
                 "font": surface?.fontSize ?? 0,
@@ -237,14 +242,41 @@ enum DebugWindow {
         }
     }
 
-    @MainActor private static func perform(_ line: String, app: AppModel, navigation: WindowNavigation) {
+    @MainActor private static func perform(_ line: String, app: AppModel, navigation: WindowNavigation) async {
         let words = line.split(separator: " ").map(String.init)
         switch words.first {
+        case "wait":
+            try? await Task.sleep(for: .milliseconds(Int(words.dropFirst().first ?? "") ?? 0))
+        case "hinge":
+            let angle = words.count > 2 ? Double(words[2]) : nil
+            navigation.forcedHinge = switch words.dropFirst().first {
+            case "none": .some(nil)
+            case "closed": HingeReading(status: .closed, angle: angle)
+            case "partiallyOpen": HingeReading(status: .partiallyOpen, angle: angle)
+            case "fullyOpen": HingeReading(status: .fullyOpen, angle: angle)
+            case "unknown": HingeReading(status: .unknown, angle: angle)
+            default: nil
+            }
+        case "fold":
+            navigation.forcedFold = switch words.dropFirst().first {
+            case "horizontal": .horizontal
+            case "vertical": .vertical
+            default: nil
+            }
         case "width":
             navigation.forcedWidth = switch words.dropFirst().first {
             case "compact": .compact
             case "regular": .regular
             default: nil
+            }
+            // The trait itself, as a display change sets it, so UIKit-backed views (the split view's collapse)
+            // follow too. The e2es that use it run one window at a time.
+            let root = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                .flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController
+            switch navigation.forcedWidth {
+            case .regular: root?.traitOverrides.horizontalSizeClass = .regular
+            case .compact: root?.traitOverrides.horizontalSizeClass = .compact
+            default: root?.traitOverrides.remove(UITraitHorizontalSizeClass.self)
             }
         case "new-window":
             UIApplication.shared.activateSceneSession(for: UISceneSessionActivationRequest(role: .windowApplication),

@@ -16,11 +16,17 @@ struct TerminalScreen: View {
     /// Owned by the window (story 2.6), so a layout swap keeps the terminal attached.
     let screen: TerminalScreenState
     let navigation: WindowNavigation
+    /// iPhone Duo half open, held laptop-style (story 2.7): the terminal above the hinge, the keyboard area below.
+    var tabletop = false
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Group {
-            if let terminal = screen.terminal {
+            if let terminal = screen.terminal, tabletop {
+                TabletopLayout(title: terminal.title, terminal: content(terminal),
+                               showKeyboard: { screen.surface?.setKeyboardVisible(true) },
+                               close: { navigation.path = [] })
+            } else if let terminal = screen.terminal {
                 content(terminal)
             } else {
                 Color(uiColor: .systemBackground)
@@ -29,6 +35,7 @@ struct TerminalScreen: View {
         .navigationTitle(screen.terminal?.title ?? route.session.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
+        .toolbar(tabletop ? .hidden : .automatic, for: .navigationBar)
         .onAppear {
             screen.open(link: link, session: route.session, dark: colorScheme == .dark,
                         cached: app.takeCachedScreen(for: route))
@@ -46,7 +53,7 @@ struct TerminalScreen: View {
 
     private func content(_ terminal: TerminalSessionModel) -> some View {
         // The host view: the grid, letter-boxed and scaled down while another device owns the size (AD-8).
-        TerminalCanvas(view: screen.surface?.hostView)
+        TerminalCanvas(view: screen.surface?.hostView, placement: screen.placement)
             .background(Color(uiColor: screen.backgroundColor))
             // The last cached screen shows dimmed until the link is live (EXPERIENCE.md, Connecting).
             .opacity(terminal.showsCachedScreen ? 0.5 : 1)
@@ -100,6 +107,8 @@ extension TerminalScreen {
 final class TerminalScreenState {
     private(set) var terminal: TerminalSessionModel?
     @ObservationIgnored private(set) var surface: SwiftTermSurface?
+    /// The canvas that holds the terminal view while layouts change (story 2.7).
+    @ObservationIgnored let placement = CanvasPlacement()
     @ObservationIgnored private let keyboard = TerminalKeyboardModel()
     @ObservationIgnored private var accessory: AccessoryBarView?
     @ObservationIgnored private var keyboardObservers: [any NSObjectProtocol] = []
@@ -136,6 +145,8 @@ final class TerminalScreenState {
         self.surface = surface
         self.accessory = accessory
         let terminal = link.terminal(for: session, surface: surface, cached: cached)
+        // A fold, an unfold or a posture change resizes the view several times: one `Resize` once it settles (2.7).
+        terminal.resizeSettle = Self.resizeSettle
         // Over the queue cap, or the host offline: the keystroke is refused with a warning haptic.
         let haptics = UINotificationFeedbackGenerator()
         terminal.onInputRefused = { haptics.notificationOccurred(.warning) }
@@ -149,6 +160,8 @@ final class TerminalScreenState {
         watchHardwareKeyboard()
         if terminal.exit == nil { surface.setKeyboardVisible(true) }
     }
+
+    static let resizeSettle: Duration = .milliseconds(300)
 
     func close() {
         terminal?.close()
@@ -184,36 +197,130 @@ final class TerminalScreenState {
     }
 }
 
+/// Tabletop posture (story 2.7, EXPERIENCE.md#iphone-duo): the window is split at the hinge, taken to run across its
+/// middle. The terminal fills the top half, a band around the fold stays empty, and the bottom half is the keyboard
+/// area: the software keyboard and its accessory bar rise into it without moving the terminal (keyboard safe area
+/// ignored), and with no keyboard up it offers the session name, Keyboard and Sessions.
+struct TabletopLayout<Terminal: View>: View {
+    /// Points kept clear on each side of the fold.
+    static var foldClearance: CGFloat { 12 }
+
+    let title: String
+    let terminal: Terminal
+    let showKeyboard: () -> Void
+    let close: () -> Void
+
+    var body: some View {
+        GeometryReader { proxy in
+            // The hinge sits at the middle of the whole window, safe areas included.
+            let window = proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom
+            let fold = window / 2 - proxy.safeAreaInsets.top
+            VStack(spacing: 0) {
+                terminal
+                    .frame(height: max(0, fold - Self.foldClearance))
+                Color.clear.frame(height: Self.foldClearance * 2)
+                VStack(spacing: 12) {
+                    Text(title).font(.headline).lineLimit(1)
+                    HStack(spacing: 12) {
+                        Button("Sessions", systemImage: "chevron.backward", action: close).buttonStyle(.bordered)
+                        Button("Keyboard", systemImage: "keyboard", action: showKeyboard)
+                            .buttonStyle(.borderedProminent)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.bar)
+            }
+        }
+        .ignoresSafeArea(.keyboard)
+    }
+}
+
 /// Hosts the surface's UIKit view; the grid follows the view's size (rotation, keyboard), and the model sends it.
+/// One terminal can have several canvases for a moment: a layout change (split view ↔ stack, a fold, tabletop) builds
+/// the new one before the old one goes, and a quick burst of changes can bring an earlier one back. The placement
+/// keeps the view in the newest canvas that is on screen, and moves it whenever a canvas enters or leaves a window.
 struct TerminalCanvas: UIViewRepresentable {
     let view: UIView?
+    let placement: CanvasPlacement
 
-    func makeUIView(context: Context) -> UIView {
-        let container = UIView()
+    func makeUIView(context: Context) -> CanvasContainer {
+        let container = CanvasContainer()
         container.isOpaque = true
         // The pinch preview scales the terminal view; it never draws over the chrome.
         container.clipsToBounds = true
-        attach(view, to: container)
+        container.placement = placement
+        placement.register(container)
+        placement.place(view)
         return container
     }
 
-    /// Only an orphaned view is attached on update: during a layout swap the outgoing canvas may update after the
-    /// incoming one took the view, and must not take it back.
-    func updateUIView(_ container: UIView, context: Context) {
-        if view?.superview == nil { attach(view, to: container) }
+    func updateUIView(_ container: CanvasContainer, context: Context) {
+        placement.place(view)
+    }
+}
+
+/// A canvas's container: tells the placement when it enters or leaves a window.
+final class CanvasContainer: UIView {
+    weak var placement: CanvasPlacement?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        placement?.place(nil)
+    }
+}
+
+/// Which canvas holds the terminal view (see `TerminalCanvas`).
+@MainActor
+final class CanvasPlacement {
+    private var containers: [Weak] = []
+    private weak var view: UIView?
+    /// Had the keys when it moved into a canvas not yet on screen: takes them back once it is.
+    private weak var pendingResponder: UIView?
+
+    private struct Weak { weak var container: CanvasContainer? }
+
+    func register(_ container: CanvasContainer) {
+        containers.removeAll { $0.container == nil || $0.container === container }
+        containers.append(Weak(container: container))
     }
 
-    private func attach(_ view: UIView?, to container: UIView) {
-        guard let view, view.superview !== container else { return }
+    /// Puts `view` (or the last one placed) in the newest canvas on screen, else the newest canvas.
+    func place(_ view: UIView?) {
+        if let view { self.view = view }
+        guard let view = self.view else { return }
+        containers.removeAll { $0.container == nil }
+        let live = containers.compactMap(\.container)
+        guard let target = live.last(where: { $0.window != nil }) ?? live.last else { return }
+        guard view.superview !== target else {
+            if target.window != nil, let pending = pendingResponder {
+                pendingResponder = nil
+                pending.becomeFirstResponder()
+            }
+            return
+        }
+        // Leaving a window resigns first responder and the keyboard would slide out and back, resizing the grid
+        // twice; taking it again in the same turn keeps the keyboard where it is.
+        let responder = Self.firstResponder(in: view)
         view.removeFromSuperview()
         view.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(view)
+        target.addSubview(view)
         NSLayoutConstraint.activate([
-            view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            view.topAnchor.constraint(equalTo: container.topAnchor),
-            view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            view.leadingAnchor.constraint(equalTo: target.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: target.trailingAnchor),
+            view.topAnchor.constraint(equalTo: target.topAnchor),
+            view.bottomAnchor.constraint(equalTo: target.bottomAnchor),
         ])
+        if let responder {
+            if target.window != nil { responder.becomeFirstResponder() } else { pendingResponder = responder }
+        }
+    }
+
+    private static func firstResponder(in view: UIView) -> UIView? {
+        if view.isFirstResponder { return view }
+        for subview in view.subviews {
+            if let found = firstResponder(in: subview) { return found }
+        }
+        return nil
     }
 }
 
