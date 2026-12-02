@@ -137,6 +137,8 @@ public actor HostConnection {
     public private(set) var gapCount = 0
     /// The kind of address the current (or last) connection reached (OKR-2 metrics: LAN or Tailscale).
     public private(set) var addressKind: AddressKind?
+    /// The last `Event.ev_seq` received on any connection of this object (`nil` before the first).
+    public private(set) var lastEventSeq: UInt64?
     /// When the current connection last received a byte.
     private var lastReceived: ContinuousClock.Instant = .now
 
@@ -185,6 +187,11 @@ public actor HostConnection {
     /// True once `connect` has succeeded at least once: `reconnect()` knows where to go.
     public var hasEndpoint: Bool { endpoint != nil }
 
+    /// `Hello.ev_ack` for the next remote connection (TSP §8, agent-events §5): 0 at first, so the host replays its
+    /// event ring (the Inbox's 24 h approval history), then the event after the last one seen, so a resume replays only
+    /// what was missed.
+    public var eventAck: UInt64 { lastEventSeq.map { $0 + 1 } ?? 0 }
+
     // MARK: - Connection
 
     /// Dials the Unix socket, sends `Hello` (with `resume` cursors and `evAck`) and waits for `Welcome`.
@@ -217,7 +224,8 @@ public actor HostConnection {
     @discardableResult
     public func connect(to host: PairedHost, pin: Data, identity: TLSIdentity, resume: [ResumeCursor] = [],
                         services: [NWEndpoint] = [], stagger: Duration = AddressRace.stagger,
-                        timeout: Duration = .seconds(10)) async throws(HostConnectionError) -> Welcome {
+                        timeout: Duration = .seconds(10),
+                        evAck: UInt64? = nil) async throws(HostConnectionError) -> Welcome {
         guard socket == nil else { throw .alreadyConnected }
         let connection: TLSConnection
         do {
@@ -230,7 +238,7 @@ public actor HostConnection {
         endpoint = .remote(host, pin: pin, identity: identity, services: services)
         expectedHostID = host.hostID
         do {
-            return try await start(connection, deviceID: identity.id, resume: resume)
+            return try await start(connection, deviceID: identity.id, resume: resume, evAck: evAck)
         } catch .rejected(let error) where error.code == TetherError.unauthorized.wireCode {
             throw .refusedByHost
         }
@@ -293,10 +301,10 @@ public actor HostConnection {
         let resume = resumeCursors
         switch endpoint {
         case .unix(let socketPath):
-            return try await connect(socketPath: socketPath, resume: resume)
+            return try await connect(socketPath: socketPath, resume: resume, evAck: eventAck)
         case .remote(let host, let pin, let identity, let services):
             return try await connect(to: newHost ?? host, pin: pin, identity: identity, resume: resume,
-                                     services: newServices ?? services)
+                                     services: newServices ?? services, evAck: eventAck)
         }
     }
 
@@ -595,6 +603,7 @@ public actor HostConnection {
         case .pong(let pong):
             eventsContinuation.yield(.pong(pong))
         case .event(let event):
+            lastEventSeq = max(lastEventSeq ?? 0, event.evSeq)
             eventsContinuation.yield(.event(event))
         case .approvalRequest(let request):
             eventsContinuation.yield(.approvalRequest(request))

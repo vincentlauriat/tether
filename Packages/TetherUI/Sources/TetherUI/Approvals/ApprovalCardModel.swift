@@ -138,7 +138,9 @@ public final class ApprovalInboxModel {
     /// Every approval the host's events told about, by `request_id`.
     public private(set) var records: [WireID: ApprovalRecord] = [:]
     public private(set) var connected: Bool
-    public let deviceID: String
+    /// This device's id as the host knows it (`local` for the Mac's socket, the TLS identity for a phone): a card
+    /// tells "Approved on {this device}" from "Already approved on {another}" by it.
+    public private(set) var deviceID: String
     public private(set) var hostName: String
     private let sender: any ApprovalAnswering
 
@@ -179,6 +181,11 @@ public final class ApprovalInboxModel {
     /// The Inbox: pending first (oldest first), then the history.
     public func items(now: Date) -> (pending: [ApprovalCardModel], history: [ApprovalRecord]) {
         (pending, history(now: now))
+    }
+
+    /// The id the connection's `Hello` carries, once known (iOS creates the link before its first connection).
+    public func setDeviceID(_ id: String) {
+        deviceID = id
     }
 
     /// The host's display name, once `Welcome` named it.

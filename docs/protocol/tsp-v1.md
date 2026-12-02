@@ -408,6 +408,9 @@ Receivers accept unknown codes and use `fatal` to decide whether to expect a clo
   Inbox's 24 h approval history from the replayed `approval_raised` / `approval_resolved` events
   (epic-multi-agent-cockpit story 2). The ring is in memory: after a host restart, or past 10 000 events, the answer
   is a fresh `SessionList` and the history holds only what the client sees live.
+- iPhone and iPad (epic-multi-agent-cockpit story 3) do the same over mutual TLS: `HostConnection` keeps the last
+  `ev_seq` it received for the app's lifetime and sends it + 1 on every resume (0 on the first connection of a run),
+  so the iOS Inbox has the same history and a resume replays only what was missed.
 
 ## 9. Connection sequence
 

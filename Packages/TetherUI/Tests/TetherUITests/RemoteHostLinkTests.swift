@@ -14,13 +14,13 @@ import TetherCore
         .welcome(Welcome(proto: 1, hostID: "h1", hostVersion: "1", sessions: sessions, evSeq: 0, hostName: name))
     }
 
-    @Test func welcomeListsLiveSessionsFirstAndUpdatesKeepItCurrent() {
+    @Test func welcomeListsSessionsByAttentionAndUpdatesKeepItCurrent() {
         let link = RemoteHostLink(hostID: "h1", name: "Mac")
         #expect(link.connectingText == "Connecting to Mac…")
-        link.route(welcome([tests, shell]))
+        link.route(welcome([shell, tests]))
         #expect(link.isLive)
         #expect(link.name == "Studio Mac", "Welcome names the host")
-        #expect(link.sessions.map(\.name) == ["build-shell", "tests"], "running before exited")
+        #expect(link.sessions.map(\.name) == ["tests", "build-shell"], "Error (exit 3) before Shell (story 4.3)")
 
         link.route(.sessionUpdate(SessionUpdate(sessionID: shell.sessionID, state: .exited, exitCode: 0)))
         #expect(link.sessions.allSatisfy { $0.state == .exited })

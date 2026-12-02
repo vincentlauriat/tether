@@ -16,6 +16,14 @@ final class WindowNavigation {
     }
     /// Split view: Settings is selected in the sidebar (no terminal open).
     var showsSettings = false
+    /// Split view: the Inbox is selected in the sidebar (no terminal open).
+    var showsInbox = false
+    /// Compact width: the selected tab.
+    var tab: MainTab = .sessions
+    /// The Inbox's stack: at most the approval card on display (compact tab, or the split view's Inbox detail).
+    var inboxPath: [ApprovalRoute] = []
+    /// The approval card as a sheet (Review on a session row, or the terminal's banner): the terminal stays put.
+    var reviewSheet: ApprovalRoute?
     /// The open terminal of `selected`, kept across layout changes.
     private(set) var screen: TerminalScreenState?
     @ObservationIgnored private var screenRoute: SessionRoute?
@@ -38,12 +46,41 @@ final class WindowNavigation {
 
     func select(_ route: SessionRoute) {
         showsSettings = false
+        showsInbox = false
+        inboxPath = []
+        tab = .sessions
         if path != [route] { path = [route] }
     }
 
     func selectSettings() {
         showsSettings = true
+        showsInbox = false
         if !path.isEmpty { path = [] }
+    }
+
+    private var isSplit: Bool { shownLayout.shell == .split && !shownLayout.tabletop }
+
+    /// ⌘I, the sidebar's Inbox or the Inbox tab.
+    func openInbox() {
+        inboxPath = []
+        if isSplit {
+            showsSettings = false
+            showsInbox = true
+            if !path.isEmpty { path = [] }
+        } else {
+            tab = .inbox
+        }
+    }
+
+    /// One approval's card in the Inbox (⌘⇧A, an Inbox row).
+    func openApproval(_ route: ApprovalRoute) {
+        openInbox()
+        inboxPath = [route]
+    }
+
+    /// Review on a row or the banner: the card as a sheet over whatever the window shows.
+    func review(_ route: ApprovalRoute) {
+        reviewSheet = route
     }
 
     /// The window's terminal follows `path`: a new route opens a new screen, a route gone closes it (Detach).
@@ -83,7 +120,11 @@ final class WindowNavigation {
         case .fontReset: screen?.changeFont { _ in TerminalFontSize.phoneDefault }
         case .clear: screen?.surface?.clearLocalView()
         case .escape: screen?.surface?.send(key: .escape)
-        case .oldestApproval: break // Placeholder: approvals arrive with E03/E04 (story 2.6 Boundaries).
+        case .inbox: openInbox()
+        case .oldestApproval:
+            if let oldest = hosts.inbox(now: Date()).oldest {
+                openApproval(ApprovalRoute(hostID: oldest.hostID, requestID: oldest.id))
+            }
         }
     }
 
@@ -94,6 +135,11 @@ final class WindowNavigation {
     isolated deinit {
         screen?.close()
     }
+}
+
+/// The compact-width tabs (EXPERIENCE.md, iPhone): Sessions, Inbox, Settings.
+enum MainTab: Hashable {
+    case sessions, inbox, settings
 }
 
 /// What a shortcut asks of the focused window.
@@ -108,7 +154,9 @@ enum WindowCommand: Equatable {
     case clear
     /// ⌘.: Esc for keyboards without one.
     case escape
-    /// ⌘⇧A: listed, disabled until approvals exist (E03/E04).
+    /// ⌘I: the Inbox.
+    case inbox
+    /// ⌘⇧A: the oldest pending approval's card.
     case oldestApproval
 
     /// The DEBUG command file's words (e2e), e.g. `session 2`, `next`, `font+`.
@@ -123,6 +171,8 @@ enum WindowCommand: Equatable {
         case "font0": self = .fontReset
         case "clear": self = .clear
         case "escape": self = .escape
+        case "inbox": self = .inbox
+        case "oldest-approval": self = .oldestApproval
         default: return nil
         }
     }
@@ -150,9 +200,11 @@ struct TetherCommands: Commands {
             Button("Previous Session") { run(.previous) }.keyboardShortcut("[", modifiers: .command)
             Button("Next Session") { run(.next) }.keyboardShortcut("]", modifiers: .command)
             Divider()
+            Button("Inbox") { run(.inbox) }
+                .keyboardShortcut("i", modifiers: .command)
             Button("Open Oldest Approval") { run(.oldestApproval) }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
-                .disabled(true)
+                .disabled((app.hosts?.inbox(now: Date()).badge ?? 0) == 0)
         }
         CommandMenu("Terminal") {
             Button("Bigger") { run(.fontBigger) }.keyboardShortcut("+", modifiers: .command)

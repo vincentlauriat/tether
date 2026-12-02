@@ -10,6 +10,11 @@ struct TetheriOSApp: App {
     /// links while another is still on screen.
     @Environment(\.scenePhase) private var scenePhase
 
+    init() {
+        // DESIGN.md `inbox-badge`: the Inbox count is approval orange, not the system red.
+        UITabBarItem.appearance().badgeColor = UIColor(SessionStatus.Tone.approval.color)
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView(app: app)

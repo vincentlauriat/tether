@@ -58,9 +58,18 @@ struct TerminalScreen: View {
             // The last cached screen shows dimmed until the link is live (EXPERIENCE.md, Connecting).
             .opacity(terminal.showsCachedScreen ? 0.5 : 1)
             .overlay(alignment: .top) {
-                if let text = terminal.capsuleText {
-                    capsule(terminal, text: text).padding(.top, 8).padding(.horizontal, 12)
+                VStack(spacing: 8) {
+                    if let text = terminal.capsuleText {
+                        capsule(terminal, text: text)
+                    }
+                    // The session's pending approval (EXPERIENCE.md, iPad; also on iPhone): Review opens the card.
+                    if let card = link.pendingApproval(for: route.session.sessionID) {
+                        ApprovalBanner(model: card) {
+                            navigation.review(ApprovalRoute(hostID: link.hostID, requestID: card.id))
+                        }
+                    }
                 }
+                .padding(.top, 8).padding(.horizontal, 12)
             }
             .overlay(alignment: .bottom) {
                 if terminal.newOutputBelow {

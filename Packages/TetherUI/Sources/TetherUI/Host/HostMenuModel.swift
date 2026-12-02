@@ -59,7 +59,8 @@ public final class HostMenuModel {
     public private(set) var hostName: String?
     /// When this client last saw each session change status, or the host's time of its last agent event; seeded with
     /// `created_at`. Kept across reconnects for sessions the host still lists.
-    public private(set) var activity: [WireID: Date] = [:]
+    public var activity: [WireID: Date] { tracker.dates }
+    private var tracker = SessionActivity()
     /// Finished sessions the owner dismissed (this app run only).
     public private(set) var dismissed: Set<WireID> = []
     /// Called when a session moves into Needs approval, Waiting for input or Error, with the text to announce.
@@ -87,7 +88,7 @@ public final class HostMenuModel {
     }
 
     public func lastActivity(of session: SessionInfo) -> Date {
-        activity[session.sessionID] ?? Date(timeIntervalSince1970: Double(session.createdAt) / 1000)
+        tracker.last(of: session)
     }
 
     /// Removes a Finished session from the cockpit and the menu.
@@ -164,33 +165,30 @@ public final class HostMenuModel {
 
     private func replace(_ list: [SessionInfo]) {
         let ids = Set(list.map(\.sessionID))
-        activity = activity.filter { ids.contains($0.key) }
+        tracker.retain(ids)
         dismissed = dismissed.intersection(ids)
         sessions = attentionOrdered(list)
     }
 
     private func upsert(_ session: SessionInfo) {
         sessions.removeAll { $0.sessionID == session.sessionID }
-        activity[session.sessionID] = now()
+        tracker.touch(session.sessionID, at: now())
         sessions = attentionOrdered(sessions + [session])
     }
 
     private func apply(_ update: SessionUpdate) {
         if update.removed == true {
             sessions.removeAll { $0.sessionID == update.sessionID }
-            activity[update.sessionID] = nil
+            tracker.remove(update.sessionID)
             dismissed.remove(update.sessionID)
             return
         }
         guard let index = sessions.firstIndex(where: { $0.sessionID == update.sessionID }) else { return }
         let old = sessions[index]
         let new = old.applying(update)
-        let oldStatus = SessionStatus.of(old), newStatus = SessionStatus.of(new)
-        if oldStatus != newStatus || old.state != new.state {
-            activity[update.sessionID] = now()
-            if let text = SessionRowText.announcement(from: oldStatus, to: newStatus, session: new) {
-                announce?(text)
-            }
+        if let change = tracker.noteUpdate(from: old, to: new, at: now()),
+           let text = SessionRowText.announcement(from: change.old, to: change.new, session: new) {
+            announce?(text)
         }
         sessions[index] = new
         sessions = attentionOrdered(sessions)
@@ -198,28 +196,13 @@ public final class HostMenuModel {
 
     /// An agent event is activity at the host's time (both apps then order a group the same way).
     private func noteEvent(_ event: EventMessage) {
-        guard let id = event.sessionID, let session = sessions.first(where: { $0.sessionID == id }) else { return }
-        let at = Date(timeIntervalSince1970: Double(event.at) / 1000)
-        if at > lastActivity(of: session) {
-            activity[id] = at
+        if tracker.noteEvent(event, in: sessions) {
             sessions = attentionOrdered(sessions)
         }
     }
 
     private func attentionOrdered(_ list: [SessionInfo]) -> [SessionInfo] {
-        CockpitLists.arrange(list, activity: activity, now: .distantPast).all
-    }
-
-    /// Live first, newest first: the iOS session list's order until its cockpit (epic-multi-agent-cockpit story 3)
-    /// moves it to `CockpitLists`.
-    static func ordered(_ list: [SessionInfo]) -> [SessionInfo] {
-        list.sorted { lhs, rhs in
-            let lhsLive = lhs.state != .exited
-            let rhsLive = rhs.state != .exited
-            if lhsLive != rhsLive { return lhsLive }
-            if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
-            return lhs.sessionID.string < rhs.sessionID.string
-        }
+        tracker.ordered(list)
     }
 }
 

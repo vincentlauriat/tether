@@ -4,6 +4,7 @@ import TetherUI
 
 /// A sidebar row of the split view.
 enum SidebarItem: Hashable {
+    case inbox
     case session(SessionRoute)
     case settings
 }
@@ -32,6 +33,17 @@ struct AdaptiveShell: View {
         }
         .background { HingeObserver { navigation.hinge = $0 } }
         .onChange(of: navigation.hinge) { _, _ in app.noteDisplayTransition() }
+        // Review on a row or the terminal's banner: the full card over whatever the window shows.
+        .sheet(item: Binding(get: { navigation.reviewSheet }, set: { navigation.reviewSheet = $0 })) { route in
+            NavigationStack {
+                ApprovalDetail(hosts: hosts, route: route)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { navigation.reviewSheet = nil }
+                        }
+                    }
+            }
+        }
     }
 
     @ViewBuilder private func shell(_ layout: WindowLayout) -> some View {
@@ -75,8 +87,8 @@ struct AdaptiveShell: View {
     }
 }
 
-/// iPad regular width (EXPERIENCE.md#ipad-regular-width): sessions grouped by host, then Settings, in the sidebar;
-/// the selected session's terminal (or Settings) as detail.
+/// iPad regular width (EXPERIENCE.md#ipad-regular-width): Inbox with its count, sessions grouped by host, then
+/// Settings, in the sidebar; the selected session's terminal, the Inbox (and an approval's card) or Settings as detail.
 struct SplitShell: View {
     let app: AppModel
     let hosts: PairedHostsModel
@@ -87,9 +99,14 @@ struct SplitShell: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $columns) {
             List(selection: selection) {
+                Section {
+                    Label("Inbox", systemImage: "tray")
+                        .badge(hosts.inbox(now: Date()).badge)
+                        .tag(SidebarItem.inbox)
+                }
                 ForEach(hosts.rows) { row in
                     if let link = hosts.link(row.id) {
-                        HostSection(row: row, link: link, selectable: true)
+                        HostSection(row: row, link: link, navigation: navigation, selectable: true)
                     }
                 }
                 Section {
@@ -101,6 +118,21 @@ struct SplitShell: View {
         } detail: {
             if navigation.showsSettings {
                 SettingsView(app: app, hosts: hosts)
+            } else if navigation.showsInbox {
+                // No path-bound stack here: a split column whose bound path changes while the detail swaps to a
+                // terminal traps in SwiftUI (NavigationColumnState.boundPathChange).
+                NavigationStack {
+                    if let route = navigation.inboxPath.last {
+                        ApprovalDetail(hosts: hosts, route: route)
+                            .toolbar {
+                                ToolbarItem(placement: .topBarLeading) {
+                                    Button("Inbox", systemImage: "chevron.backward") { navigation.inboxPath = [] }
+                                }
+                            }
+                    } else {
+                        InboxList(hosts: hosts) { navigation.inboxPath = [$0] }
+                    }
+                }
             } else if let route = navigation.selected, let link = hosts.link(route.hostID),
                       let screen = navigation.screen {
                 NavigationStack {
@@ -116,9 +148,13 @@ struct SplitShell: View {
 
     private var selection: Binding<SidebarItem?> {
         Binding(
-            get: { navigation.showsSettings ? .settings : navigation.selected.map(SidebarItem.session) },
+            get: {
+                navigation.showsSettings ? .settings
+                    : navigation.showsInbox ? .inbox : navigation.selected.map(SidebarItem.session)
+            },
             set: { item in
                 switch item {
+                case .inbox: navigation.openInbox()
                 case .settings: navigation.selectSettings()
                 case .session(let route): navigation.select(route)
                 case nil: break

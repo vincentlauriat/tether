@@ -278,6 +278,39 @@ struct HostConnectionTests {
         await client.disconnect()
     }
 
+    /// The Inbox history (epic-multi-agent-cockpit story 3): a resume asks the host for the events after the last one
+    /// seen; before any event it asks from 0.
+    @Test func reconnectAsksForTheEventsAfterTheLastOneSeen() async throws {
+        let host = try FakeHost()
+        defer { host.stop() }
+        let client = HostConnection()
+        let events = client.events
+        #expect(await client.eventAck == 0)
+        async let first = client.connect(socketPath: host.path)
+        try await host.accept()
+        _ = try await host.receive()
+        try await host.send(host.welcome())
+        _ = try await first
+        let event = AgentEvent(eventID: WireID.makeV7(), sessionID: nil, agentKind: .claudeCode, kind: .other, at: 1)
+        try await host.send(.event(EventMessage(evSeq: 41, event: event)))
+        _ = try await next(events) { if case .event(let e) = $0, e.evSeq == 41 { true } else { nil } }
+        #expect(await client.lastEventSeq == 41)
+        #expect(await client.eventAck == 42)
+        await client.disconnect()
+        while try await host.receive() != nil {}
+
+        async let second = client.reconnect()
+        try await host.accept()
+        guard case .hello(let hello) = try await host.receive() else {
+            Issue.record("first frame after reconnect is not Hello")
+            return
+        }
+        #expect(hello.evAck == 42)
+        try await host.send(host.welcome())
+        _ = try await second
+        await client.disconnect()
+    }
+
     @Test func malformedFrameClosesTheConnection() async throws {
         let host = try FakeHost()
         defer { host.stop() }

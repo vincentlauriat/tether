@@ -3,8 +3,9 @@ import TetherClient
 import TetherCore
 import TetherUI
 
-/// Sessions (tab 1): every paired Mac as a section, with its sessions (name, cwd, Running/Exited) kept current by
-/// the host. Tapping a row pushes the live terminal. Nothing here creates a session (UXD-10).
+/// Sessions (tab 1): every paired Mac as a section, its sessions sorted by attention with their display status, kept
+/// current by the host (epic-multi-agent-cockpit story 3). Tapping a row pushes the live terminal; Review opens the
+/// session's approval card. Nothing here creates a session (UXD-10).
 struct SessionsView: View {
     let app: AppModel
     let hosts: PairedHostsModel
@@ -15,7 +16,7 @@ struct SessionsView: View {
             List {
                 ForEach(hosts.rows) { row in
                     if let link = hosts.link(row.id) {
-                        HostSection(row: row, link: link)
+                        HostSection(row: row, link: link, navigation: navigation)
                     }
                 }
             }
@@ -45,73 +46,83 @@ struct SessionRoute: Hashable {
     }
 }
 
-/// One host: its header (name, and the capsule while not connected) and its sessions or the empty state.
+/// One host: its header (name, and its state while not connected: "Connecting to {host}…", "Updated {age}", or
+/// `moon.zzz` "Last seen {age}") and its sessions by attention, or the empty state. Rows keep their last known status,
+/// greyed, while the host is not live.
 struct HostSection: View {
     let row: PairedHostsModel.Row
     let link: RemoteHostLink
+    let navigation: WindowNavigation
     /// Split view sidebar: rows are tagged for the list's selection instead of pushing (story 2.6).
     var selectable = false
 
     var body: some View {
-        Section {
-            if link.isLive, link.sessions.isEmpty {
-                ContentUnavailableView {
-                    Label(link.emptyTitle, systemImage: "terminal")
-                } description: {
-                    Text(RemoteHostLink.emptyMessage)
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            Section {
+                if link.isLive, link.sessions.isEmpty {
+                    ContentUnavailableView {
+                        Label(link.emptyTitle, systemImage: "terminal")
+                    } description: {
+                        Text(RemoteHostLink.emptyMessage)
+                    }
+                } else {
+                    ForEach(link.sessions, id: \.sessionID) { session in
+                        sessionRow(session, now: context.date)
+                    }
                 }
-            } else {
-                ForEach(link.sessions, id: \.sessionID) { session in
-                    let route = SessionRoute(hostID: row.id, session: session)
-                    if selectable {
-                        SessionRow(session: session).tag(SidebarItem.session(route))
-                    } else {
-                        NavigationLink(value: route) {
-                            SessionRow(session: session)
-                        }
+            } header: {
+                HStack(spacing: 8) {
+                    Text(link.name)
+                    Spacer()
+                    if let header = link.header(row.status, now: context.date) {
+                        ConnectionCapsule(text: header.text, symbol: header.symbol)
                     }
                 }
             }
-        } header: {
-            HStack(spacing: 8) {
-                Text(link.name)
-                Spacer()
-                if let text = Self.headerStatus(row.status, link: link) {
-                    ConnectionCapsule(text: text, symbol: row.status == .connecting ? nil : "moon.zzz")
-                }
-            }
         }
     }
 
-    static func headerStatus(_ status: HostStatus, link: RemoteHostLink) -> String? {
-        switch status {
-        case .connecting: link.connectingText
-        case .connected: nil
-        case .offline: "\(link.name) is asleep or offline."
-        case .revoked: "Removed this device"
-        }
+    private func copyLastOutput(_ session: SessionInfo) {
+        if let text = link.lastOutput(of: session.sessionID) { Copier.copy(text) }
     }
-}
 
-/// Name, cwd basename and running or exited state (epic boundary: no agent status here).
-struct SessionRow: View {
-    let session: SessionInfo
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(session.displayTitle).font(.headline).lineLimit(1)
-            HStack(spacing: 6) {
-                Label(session.state == .exited ? "Exited" : "Running",
-                      systemImage: session.state == .exited ? "stop.circle" : "waveform")
-                    .labelStyle(.titleAndIcon)
-                if let cwd = session.cwdBasename, session.name != nil {
-                    Text("·")
-                    Text(cwd).lineLimit(1)
-                }
+    @ViewBuilder private func sessionRow(_ session: SessionInfo, now: Date) -> some View {
+        let route = SessionRoute(hostID: row.id, session: session)
+        let hostID = row.id
+        let cockpitRow = CockpitSessionRow(
+            session: session, hostName: link.name,
+            elapsed: SessionRowText.elapsed(since: link.lastActivity(of: session), now: now),
+            stale: !link.isLive,
+            review: link.pendingApproval(for: session.sessionID).map { card in
+                { navigation.review(ApprovalRoute(hostID: hostID, requestID: card.id)) }
+            },
+            open: { navigation.select(route) },
+            copyLastOutput: link.holdsTerminal(session.sessionID) ? { copyLastOutput(session) } : nil)
+        Group {
+            if selectable {
+                cockpitRow.tag(SidebarItem.session(route))
+            } else {
+                NavigationLink(value: route) { cockpitRow }
             }
-            .font(.subheadline).foregroundStyle(.secondary)
         }
-        .accessibilityElement(children: .combine)
+        // EXPERIENCE.md: the swipe offers Detach and Copy last output only, never Approve or Deny.
+        .swipeActions(edge: .trailing) {
+            if navigation.selected == route {
+                Button("Detach", systemImage: "eject") { navigation.path = [] }
+            }
+            if link.holdsTerminal(session.sessionID) {
+                Button("Copy last output", systemImage: "doc.on.doc") { copyLastOutput(session) }
+                    .tint(.gray)
+            }
+        }
+        .contextMenu {
+            if UIApplication.shared.supportsMultipleScenes {
+                Button("Open in New Window", systemImage: "macwindow.badge.plus") { SessionWindowActivity.open(route) }
+            }
+            if let cwd = session.cwd {
+                Button("Copy cwd", systemImage: "folder") { Copier.copy(cwd) }
+            }
+        }
     }
 }
 

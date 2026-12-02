@@ -181,6 +181,11 @@ public final class PairedHostsModel {
     public private(set) var links: [String: RemoteHostLink] = [:]
     /// The app is in the foreground: reconnect loops may run.
     public private(set) var isForeground = false
+    /// VoiceOver announcements of every host's cockpit (a session moving into Needs approval, Waiting for input or
+    /// Error), handed to each link.
+    @ObservationIgnored public var announce: (@MainActor (String) -> Void)? {
+        didSet { for link in links.values { link.announce = announce } }
+    }
 
     /// Failed attempts after which the host shows as asleep or offline.
     public static let offlineAfter = 2
@@ -230,6 +235,7 @@ public final class PairedHostsModel {
                 } else {
                     let link = RemoteHostLink(hostID: host.hostID, name: host.name, metrics: metrics)
                     link.onDisconnected = { [weak self] hostID in self?.connectionEnded(hostID) }
+                    link.announce = announce
                     links[host.hostID] = link
                 }
             }
@@ -447,7 +453,8 @@ public actor RemoteHostConnector: HostConnector {
             if await connection.hasEndpoint {
                 welcome = try await connection.reconnect(host: host, services: services)
             } else {
-                welcome = try await connection.connect(to: host, pin: pin, identity: identity, services: services)
+                welcome = try await connection.connect(to: host, pin: pin, identity: identity, services: services,
+                                                       evAck: await connection.eventAck)
             }
             // The host's current display name wins over the one stored at pairing (a renamed Mac).
             if let name = welcome.hostName { _ = try? pins.rename(host.hostID, to: name) }

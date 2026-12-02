@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+@testable import TetheriOS
 import TetherUI
 import UIKit
 
@@ -39,5 +40,34 @@ import UIKit
         input.unmarkText()
         try await Task.sleep(for: .milliseconds(200))
         #expect(sent == Array("日本".utf8))
+    }
+}
+
+/// epic-multi-agent-cockpit story 3: ⌘I and ⌘⇧A reach the Inbox on both shells; "Open in New Window" can carry its
+/// session in a user activity.
+@MainActor @Suite struct CockpitNavigationTests {
+    @Test func theInboxShortcutsHaveTheirCommands() {
+        #expect(WindowCommand(debugName: "inbox") == .inbox)
+        #expect(WindowCommand(debugName: "oldest-approval") == .oldestApproval)
+    }
+
+    @Test func theInboxOpensAsATabOnTheStackAndInTheSidebarOnTheSplitView() {
+        let route = ApprovalRoute(hostID: "h1", requestID: .makeV7())
+        let stack = WindowNavigation()
+        stack.openApproval(route)
+        #expect(stack.tab == .inbox && stack.inboxPath == [route] && !stack.showsInbox)
+
+        let split = WindowNavigation()
+        split.shownLayout = WindowLayout(shell: .split)
+        split.showsSettings = true
+        split.openApproval(route)
+        #expect(split.showsInbox && !split.showsSettings && split.inboxPath == [route] && split.path.isEmpty)
+        split.review(route)
+        #expect(split.reviewSheet == route, "Review: the card as a sheet")
+    }
+
+    @Test func openInNewWindowIsADeclaredActivity() {
+        let types = Bundle.main.object(forInfoDictionaryKey: "NSUserActivityTypes") as? [String]
+        #expect(types?.contains(SessionWindowActivity.type) == true)
     }
 }

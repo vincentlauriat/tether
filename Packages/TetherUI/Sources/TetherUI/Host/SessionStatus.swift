@@ -165,6 +165,57 @@ public struct CockpitLists: Sendable, Equatable {
     }
 }
 
+/// When a client last saw each session change status (or the host's time of its last agent event), seeded with
+/// `created_at`: the "most recent activity first" of the attention order, shared by the Mac's `HostMenuModel` and the
+/// iOS `RemoteHostLink` so both cockpits order a group alike.
+public struct SessionActivity: Sendable, Equatable {
+    public private(set) var dates: [WireID: Date] = [:]
+
+    public init() {}
+
+    public func last(of session: SessionInfo) -> Date {
+        dates[session.sessionID] ?? Date(timeIntervalSince1970: Double(session.createdAt) / 1000)
+    }
+
+    /// Keeps the sessions the host still lists.
+    public mutating func retain(_ ids: Set<WireID>) {
+        dates = dates.filter { ids.contains($0.key) }
+    }
+
+    public mutating func touch(_ id: WireID, at date: Date) {
+        dates[id] = date
+    }
+
+    public mutating func remove(_ id: WireID) {
+        dates[id] = nil
+    }
+
+    /// A `SessionUpdate` turned `old` into `new`: a change of display status or session state is activity at `date`.
+    /// Returns the display status change, when there is one (for the announcement).
+    @discardableResult
+    public mutating func noteUpdate(from old: SessionInfo, to new: SessionInfo,
+                                    at date: Date) -> (old: SessionStatus, new: SessionStatus)? {
+        let oldStatus = SessionStatus.of(old), newStatus = SessionStatus.of(new)
+        guard oldStatus != newStatus || old.state != new.state else { return nil }
+        dates[new.sessionID] = date
+        return oldStatus != newStatus ? (oldStatus, newStatus) : nil
+    }
+
+    /// An agent event is activity at the host's time; true when it moved the session's last activity.
+    public mutating func noteEvent(_ event: EventMessage, in sessions: [SessionInfo]) -> Bool {
+        guard let id = event.sessionID, let session = sessions.first(where: { $0.sessionID == id }) else { return false }
+        let at = Date(timeIntervalSince1970: Double(event.at) / 1000)
+        guard at > last(of: session) else { return false }
+        dates[id] = at
+        return true
+    }
+
+    /// Every session in attention order (Finished ones not split off).
+    public func ordered(_ sessions: [SessionInfo]) -> [SessionInfo] {
+        CockpitLists.arrange(sessions, activity: dates, now: .distantPast).all
+    }
+}
+
 /// Text of a session row for VoiceOver and the elapsed column.
 public enum SessionRowText {
     /// "5 s", "3 min", "2 h", "4 d" (`monospacedDigit` in the view).

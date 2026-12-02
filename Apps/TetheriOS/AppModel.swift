@@ -24,6 +24,8 @@ final class AppModel {
     /// The open terminal's last screen, read at launch (the app was killed while a terminal was open, AC7).
     private(set) var cachedScreen: TerminalScreenCache?
     let cacheURL = TerminalScreenCache.defaultURL()
+    /// Each host's last session list, for the cockpit while it connects or is offline (App Group container).
+    let sessionCacheURL = HostSessionCache.defaultURL(directory: PairedHostStore.defaultDirectory())
     private let logger = Logger(subsystem: "fr.lauriat.tether", category: "app")
     /// The pairing flow is on screen as a sheet (Settings → Add Mac, or Pair again).
     var isAddingHost = false
@@ -61,6 +63,11 @@ final class AppModel {
             self.hosts = hosts
             // The new host joins the list on "Continue" (`finishPairing`), so "Paired with {host}" stays on screen.
             hosts.reload()
+            hosts.announce = { text in UIAccessibility.post(notification: .announcement, argument: text) }
+            let sessionCache = HostSessionCache.load(from: sessionCacheURL)
+            for (hostID, entry) in sessionCache.hosts {
+                hosts.link(hostID)?.seed(sessions: entry.sessions, seenAt: entry.seenDate)
+            }
             restoreTerminal(hosts: hosts)
         case .failure:
             startupError = "Tether couldn't create its identity in the Keychain on this device."
@@ -142,7 +149,22 @@ final class AppModel {
         await hosts.enterBackground()
         // After the close: the cache holds the screen as it stands once nothing more arrives.
         saveOpenTerminal()
+        saveSessionCache(hosts)
         logger.notice("left the foreground: every link closed")
+    }
+
+    /// Every host's last sessions and when they were true, for the next launch's cockpit.
+    private func saveSessionCache(_ hosts: PairedHostsModel) {
+        var cache = HostSessionCache.load(from: sessionCacheURL)
+        for (hostID, link) in hosts.links {
+            if let snapshot = link.cacheSnapshot { cache.record(hostID, sessions: snapshot.sessions, seenAt: snapshot.seenAt) }
+        }
+        cache.retain(Set(hosts.rows.map(\.id)))
+        do {
+            try cache.save(to: sessionCacheURL)
+        } catch {
+            logger.error("could not save the session cache")
+        }
     }
 
     /// The terminal on display, if any, is cached for a relaunch; none open clears the cache.

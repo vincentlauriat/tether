@@ -116,6 +116,9 @@ targets:
         NSLocalNetworkUsageDescription: Tether connects to the Macs you have paired on your local network.
         NSBonjourServices:
           - _tether._tcp
+        # "Open in New Window" carries the session in this activity (epic-multi-agent-cockpit story 3).
+        NSUserActivityTypes:
+          - fr.lauriat.tether.session
         NSCameraUsageDescription: Tether uses the camera to scan the pairing QR code shown on your Mac.
         NSFaceIDUsageDescription: Tether can ask for Face ID before showing your sessions.
     # Non-secret host and session cache in the App Group container (spine: client storage). Secrets stay in the Keychain.

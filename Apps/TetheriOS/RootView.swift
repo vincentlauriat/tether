@@ -2,6 +2,7 @@ import CryptoKit
 import SwiftUI
 import UIKit
 import TetherClient
+import TetherCore
 import TetherUI
 
 /// Not paired → the pairing welcome; a host that removed this device → the revoked state; otherwise the paired
@@ -26,6 +27,11 @@ struct RootView: View {
             app.openRequest = nil
             navigation.select(request)
         }
+        // "Open in New Window" (iPad context menu): this window was opened for one session.
+        .onContinueUserActivity(SessionWindowActivity.type) { activity in
+            guard let target = SessionWindowActivity.target(activity) else { return }
+            Task { await openWhenListed(target) }
+        }
         #if DEBUG
         .task { await DebugPairing.injectIfRequested(app) }
         .task {
@@ -34,6 +40,17 @@ struct RootView: View {
         }
         .task { await DebugWindow.run(app, navigation: navigation) }
         #endif
+    }
+
+    /// Selects the session once its host lists it (the new window may open before the link is live), up to 30 s.
+    private func openWhenListed(_ target: (hostID: String, sessionID: WireID)) async {
+        for _ in 0..<120 {
+            if let session = app.hosts?.link(target.hostID)?.session(target.sessionID) {
+                navigation.select(SessionRoute(hostID: target.hostID, session: session))
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -57,19 +74,26 @@ struct RootView: View {
     }
 }
 
-/// The tab shell (EXPERIENCE.md, iPhone, and any window at compact width): Sessions and Settings. The Inbox tab
-/// arrives with approvals (E03).
+/// The tab shell (EXPERIENCE.md, iPhone, and any window at compact width): Sessions, Inbox (orange count of pending
+/// approvals only) and Settings.
 struct MainTabs: View {
     let app: AppModel
     let hosts: PairedHostsModel
-    let navigation: WindowNavigation
+    @Bindable var navigation: WindowNavigation
 
     var body: some View {
-        TabView {
-            Tab("Sessions", systemImage: "terminal") {
+        TabView(selection: $navigation.tab) {
+            Tab("Sessions", systemImage: "terminal", value: MainTab.sessions) {
                 SessionsView(app: app, hosts: hosts, navigation: navigation)
             }
-            Tab("Settings", systemImage: "gearshape") {
+            Tab("Inbox", systemImage: "tray", value: MainTab.inbox) {
+                NavigationStack(path: $navigation.inboxPath) {
+                    InboxList(hosts: hosts)
+                        .navigationDestination(for: ApprovalRoute.self) { ApprovalDetail(hosts: hosts, route: $0) }
+                }
+            }
+            .badge(hosts.inbox(now: Date()).badge)
+            Tab("Settings", systemImage: "gearshape", value: MainTab.settings) {
                 SettingsView(app: app, hosts: hosts)
             }
         }
@@ -235,11 +259,50 @@ enum DebugWindow {
                 "chars": surface.map { $0.text().filter { !$0.isWhitespace }.count } ?? 0,
             ]
             if let terminal = screen?.terminal { state["terminal"] = "\(ObjectIdentifier(terminal).hashValue)" }
+            if let hosts = app.hosts { state.merge(cockpitState(hosts, navigation: navigation)) { _, new in new } }
             if let data = try? JSONSerialization.data(withJSONObject: state) {
                 try? data.write(to: stateFile, options: [.atomic])
             }
             try? await Task.sleep(for: .milliseconds(250))
         }
+    }
+
+    /// `oldest` or a `request_id`: the card it names, on any host.
+    @MainActor private static func card(_ word: String?, hosts: PairedHostsModel) -> ApprovalCardModel? {
+        let inbox = hosts.inbox(now: Date())
+        if word == "oldest" { return inbox.oldest?.card }
+        guard let id = word.flatMap(WireID.init(string:)) else { return nil }
+        return hosts.links.values.lazy.compactMap { $0.inbox.card(id) }.first
+    }
+
+    /// The cockpit as this window shows it: rows in order with their status and Review, the Inbox (badge, pending
+    /// cards with their status line and buttons, history lines), the sheet and the selected tab or sidebar item.
+    @MainActor private static func cockpitState(_ hosts: PairedHostsModel,
+                                                navigation: WindowNavigation) -> [String: Any] {
+        let inbox = hosts.inbox(now: Date())
+        let rows: [String] = WindowNavigation.order(hosts).map { route in
+            let link = hosts.link(route.hostID)
+            let review = link?.pendingApproval(for: route.session.sessionID) != nil
+            return "\(route.session.name ?? "")|\(SessionStatus.of(route.session).label)|\(review ? "review" : "-")"
+        }
+        var cards: [[String: Any]] = []
+        for link in hosts.links.values {
+            for card in link.inbox.cards {
+                cards.append(["request_id": card.id.string, "tool": card.card.request.tool,
+                              "status": card.statusText() ?? "", "open": card.card.isOpen,
+                              "buttons": card.card.buttons.visible])
+            }
+        }
+        let selected = navigation.selected.flatMap { hosts.link($0.hostID)?.pendingApproval(for: $0.session.sessionID) }
+        return [
+            "rows": rows, "badge": inbox.badge, "pending": inbox.pending.map(\.id.string), "cards": cards,
+            "history": inbox.history.map { $0.record.statusText(time: InboxHistoryRow.time) },
+            "sheet": navigation.reviewSheet?.requestID.string ?? NSNull(),
+            "inbox_open": navigation.showsInbox || navigation.tab == .inbox,
+            "inbox_card": navigation.inboxPath.last?.requestID.string ?? NSNull(),
+            "banner": selected?.id.string ?? NSNull(),
+            "headers": hosts.rows.compactMap { row in hosts.link(row.id)?.header(row.status, now: Date())?.text },
+        ]
     }
 
     @MainActor private static func perform(_ line: String, app: AppModel, navigation: WindowNavigation) async {
@@ -281,6 +344,33 @@ enum DebugWindow {
         case "new-window":
             UIApplication.shared.activateSceneSession(for: UISceneSessionActivationRequest(role: .windowApplication),
                                                       errorHandler: nil)
+        case "approve", "deny":
+            // The card's buttons call `tap`; this is that path (a headless simulator cannot tap).
+            guard let hosts = app.hosts, let card = card(words.dropFirst().first, hosts: hosts) else { return }
+            await card.tap(words.first == "approve" ? .approve : .deny)
+        case "review", "open-new-window", "copy-cwd", "copy-output", "detach":
+            // A row's Review button, its context menu and swipe actions, by session name.
+            guard let hosts = app.hosts, let name = words.dropFirst().first,
+                  let route = WindowNavigation.order(hosts).first(where: { $0.session.name == name }),
+                  let link = hosts.link(route.hostID) else { return }
+            switch words.first {
+            case "review":
+                if let card = link.pendingApproval(for: route.session.sessionID) {
+                    navigation.review(ApprovalRoute(hostID: route.hostID, requestID: card.id))
+                }
+            case "open-new-window": SessionWindowActivity.open(route)
+            case "copy-cwd": if let cwd = route.session.cwd { Copier.copy(cwd) }
+            case "copy-output": if let text = link.lastOutput(of: route.session.sessionID) { Copier.copy(text) }
+            default: if navigation.selected == route { navigation.path = [] }
+            }
+        case "close-sheet":
+            navigation.reviewSheet = nil
+        case "tab":
+            navigation.tab = switch words.dropFirst().first {
+            case "inbox": .inbox
+            case "settings": .settings
+            default: .sessions
+            }
         default:
             if let command = WindowCommand(debugName: line), let hosts = app.hosts {
                 navigation.perform(command, hosts: hosts)
