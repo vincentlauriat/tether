@@ -11,3 +11,12 @@ import Testing
         #expect(services == ["_tether._tcp"])
     }
 }
+
+@Suite struct TetheriOSPrivacyKeysTests {
+    @Test func cameraAndFaceIDPromptsAreExplained() {
+        for key in ["NSCameraUsageDescription", "NSFaceIDUsageDescription", "NSLocalNetworkUsageDescription"] {
+            let text = Bundle.main.object(forInfoDictionaryKey: key) as? String
+            #expect(text?.isEmpty == false, "\(key) missing")
+        }
+    }
+}

@@ -26,6 +26,8 @@
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Tether uses the camera to scan the pairing QR code shown on your Mac.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Tether can ask for Face ID before showing your sessions.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Tether connects to the Macs you have paired on your local network.</string>
 	<key>UILaunchScreen</key>

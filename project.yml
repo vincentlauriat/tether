@@ -114,6 +114,13 @@ targets:
         NSBonjourServices:
           - _tether._tcp
         NSCameraUsageDescription: Tether uses the camera to scan the pairing QR code shown on your Mac.
+        NSFaceIDUsageDescription: Tether can ask for Face ID before showing your sessions.
+    # Non-secret host and session cache in the App Group container (spine: client storage). Secrets stay in the Keychain.
+    entitlements:
+      path: Apps/TetheriOS/TetheriOS.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.fr.lauriat.tether
     settings:
       base:
         PRODUCT_NAME: TetheriOS
