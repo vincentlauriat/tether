@@ -79,3 +79,16 @@ hitl = false
 risk = "low"
 references = ["design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/DESIGN.md", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#ipad-regular-width", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#terminal-interaction", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#responsive--platform"]
 refine = true
+
+[[entry]]
+id = 7
+type = "story"
+title = "The iPhone Duo folds and unfolds without losing the session and uses its hinge"
+description = "On iPhone Duo, folding and unfolding keeps the live session (no re-dial, scrollback and input queue kept, one debounced Resize), the inner display uses the story 6 split view when its size class allows, and a half-open hinge held laptop-style gives a tabletop layout (terminal above the hinge, keyboard area below); every other device keeps the normal layout."
+verify = "swift test --package-path Packages/TetherUI passes the layout-policy and resize-debounce tests; Scripts/e2e-ios-duo.sh on the iPhone Duo simulator (iOS 27.1) keeps the session byte-exact across display and hinge changes with one Resize per transition and writes docs/screenshots/ios-duo-*.png; real folding and the tabletop posture are checked by a person on a real iPhone Duo."
+covers = ["R6"]
+after = [6]
+hitl = true
+risk = "medium"
+references = ["design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/DESIGN.md", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#iphone-duo", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#ipad-regular-width", "architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md (AD-8)", "sdk — iPhoneSimulator27.1.sdk UIKit headers UIHinge.h and UIHingeInteraction.h"]
+refine = true
