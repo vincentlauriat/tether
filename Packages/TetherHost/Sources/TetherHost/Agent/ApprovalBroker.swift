@@ -141,6 +141,16 @@ public actor ApprovalBroker {
         if isFocused { focused.insert(sessionID) } else { focused.remove(sessionID) }
     }
 
+    /// The Mac's local link closed: no session window is focused any more.
+    public func clearFocus() {
+        focused.removeAll()
+    }
+
+    /// Whether a session's Mac window is focused (tests).
+    func isFocused(_ sessionID: WireID) -> Bool {
+        focused.contains(sessionID)
+    }
+
     // MARK: - Hook side
 
     /// Handles one `PermissionRequest` for a live hosted session. Returns the hook's answer body: the decision JSON,

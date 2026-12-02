@@ -298,7 +298,10 @@ public actor TSPServer {
     }
 
     private func deviceName(_ deviceID: String) async -> String? {
-        if deviceID == ConnectionKind.local.deviceID { return Host.current().localizedName ?? "Mac" }
+        // The Mac's own socket is the host machine: devices read "Approved on {host}" with the name Welcome gives.
+        if deviceID == ConnectionKind.local.deviceID {
+            return configuration.hostName ?? Host.current().localizedName ?? "Mac"
+        }
         return await remoteConfiguration?.pairing?.devices().first { $0.deviceID == deviceID }?.name
     }
 
@@ -492,8 +495,14 @@ public actor TSPServer {
         await push?.register(deviceID: deviceID, registration)
     }
 
-    private func remove(_ id: UInt64) {
+    private func remove(_ id: UInt64) async {
+        let wasLocal = connections[id]?.kind == .local
         connections[id] = nil
+        // The Mac reports window focus over its socket; when its last link drops (quit, crash) nothing can say
+        // "unfocused" any more, so no session stays local-only for good (AD-10).
+        if wasLocal, !connections.values.contains(where: { $0.kind == .local }) {
+            await approvals?.clearFocus()
+        }
     }
 
     private func sessionsChanged() async {

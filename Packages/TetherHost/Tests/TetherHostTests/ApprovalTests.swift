@@ -361,6 +361,44 @@ let allowBody = #"{"hookSpecificOutput":{"decision":{"behavior":"allow"},"hookEv
             #expect(String(decoding: try await post.value.body, as: UTF8.self) == allowBody)
         }
     }
+
+    /// epic-multi-agent-cockpit story 2: the Mac answers over its socket as the device `local` (the host sent it the
+    /// request), and a Mac link that drops while a terminal window was focused leaves no session local-only.
+    @Test func theMacAnswersOverItsSocketAndADroppedLinkClearsFocus() async throws {
+        try await withApprovalRig { rig in
+            let session = try await rig.host.catSession()
+            let phone = try await rig.connect(0)
+            defer { phone.close() }
+            let mac = try RawClient(rig.host.server.socketPath)
+            _ = try await mac.hello()
+
+            let post = rig.permission(session.id)
+            let seen = try await mac.receive { if case .approvalRequest = $0 { true } else { false } }
+            guard case .approvalRequest(let request)? = seen.last else { throw TimedOut(description: "no request") }
+            mac.send(.approvalAnswer(ApprovalAnswer(requestID: request.requestID, nonce: request.nonce,
+                                                    decision: .approve, sessionID: request.sessionID)))
+            #expect(String(decoding: try await post.value.body, as: UTF8.self) == allowBody)
+            let resolved = try await phone.approvalResolved()
+            #expect(resolved.outcome == .approved && resolved.resolvedBy == "local")
+            try await phone.answer(request, .deny)
+            _ = try await phone.notPending()
+
+            let focusID = WireID.makeV7()
+            mac.send(.hostSessionFocus(HostSessionFocus(requestID: focusID, sessionID: session.id, focused: true)))
+            _ = try await mac.receive { if case .hostOK = $0 { true } else { false } }
+            try await expectNoDecision(rig, session.id, "focused on the Mac")
+            mac.close()
+            let broker = try await rig.broker
+            for _ in 0..<100 where await broker.isFocused(session.id) {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(await !broker.isFocused(session.id), "the Mac's link closed: focus cleared")
+            let again = rig.permission(session.id)
+            let second = try await phone.approvalRequest()
+            try await phone.answer(second, .approve)
+            #expect(String(decoding: try await again.value.body, as: UTF8.self) == allowBody)
+        }
+    }
 }
 
 // MARK: - Expiry and cancellation
