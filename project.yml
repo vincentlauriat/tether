@@ -1,0 +1,152 @@
+name: Tether
+
+options:
+  bundleIdPrefix: fr.lauriat.tether
+  deploymentTarget:
+    macOS: "27.0"
+    iOS: "27.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: false
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
+    MACOSX_DEPLOYMENT_TARGET: "27.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "27.0"
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ""
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+  configs:
+    Debug:
+      ENABLE_HARDENED_RUNTIME: NO
+
+packages:
+  TetherCore:
+    path: Packages/TetherCore
+  TetherHost:
+    path: Packages/TetherHost
+  TetherClient:
+    path: Packages/TetherClient
+  TetherUI:
+    path: Packages/TetherUI
+
+targets:
+  TetherMac:
+    type: application
+    platform: macOS
+    sources:
+      - path: Apps/TetherMac
+        excludes:
+          - LaunchAgents
+      # SMAppService.agent(plistName:) looks in Contents/Library/LaunchAgents (story 1.6).
+      - path: Apps/TetherMac/LaunchAgents/fr.lauriat.tether.daemon.plist
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Library/LaunchAgents
+    info:
+      path: Apps/TetherMac/Info.plist
+      properties:
+        CFBundleDisplayName: Tether
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        LSApplicationCategoryType: public.app-category.developer-tools
+    settings:
+      base:
+        PRODUCT_NAME: TetherMac
+        PRODUCT_BUNDLE_IDENTIFIER: fr.lauriat.tether.mac
+    dependencies:
+      - package: TetherUI
+      - package: TetherClient
+      - target: tetherd
+        copy:
+          destination: executables
+    scheme:
+      testTargets:
+        - TetherMacTests
+
+  tetherd:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Apps/tetherd
+    settings:
+      base:
+        PRODUCT_NAME: tetherd
+        PRODUCT_BUNDLE_IDENTIFIER: fr.lauriat.tether.daemon
+    dependencies:
+      - package: TetherHost
+
+  TetherMacTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Apps/TetherMacTests
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: fr.lauriat.tether.mac.tests
+    dependencies:
+      - target: TetherMac
+
+  TetheriOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: Apps/TetheriOS
+    info:
+      path: Apps/TetheriOS/Info.plist
+      properties:
+        CFBundleDisplayName: Tether
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        # Stage Manager: one session per window (story 2.6).
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSLocalNetworkUsageDescription: Tether connects to the Macs you have paired on your local network.
+        NSBonjourServices:
+          - _tether._tcp
+        # "Open in New Window" carries the session in this activity (epic-multi-agent-cockpit story 3).
+        NSUserActivityTypes:
+          - fr.lauriat.tether.session
+        NSCameraUsageDescription: Tether uses the camera to scan the pairing QR code shown on your Mac.
+        NSFaceIDUsageDescription: Tether can ask for Face ID before showing your sessions.
+    # Non-secret host and session cache in the App Group container (spine: client storage). Secrets stay in the Keychain.
+    entitlements:
+      path: Apps/TetheriOS/TetheriOS.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.fr.lauriat.tether
+    settings:
+      base:
+        PRODUCT_NAME: TetheriOS
+        PRODUCT_BUNDLE_IDENTIFIER: fr.lauriat.tether.ios
+        TARGETED_DEVICE_FAMILY: "1,2"
+    dependencies:
+      - package: TetherUI
+      - package: TetherClient
+    scheme:
+      testTargets:
+        - TetheriOSTests
+
+  TetheriOSTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Apps/TetheriOSTests
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: fr.lauriat.tether.ios.tests
+    dependencies:
+      - target: TetheriOS

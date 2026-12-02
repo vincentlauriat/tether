@@ -52,14 +52,14 @@ Dependencies point one way: apps → `TetherUI` / `TetherClient` / `TetherHost` 
 | AD-3 | A single daemon owns all state. The Mac UI is a TSP client over a Unix socket (uid check), not XPC. |
 | AD-4 | **v1 PTYs do not survive a daemon restart.** Sessions survive client disconnect, sleep and network change. App updates never restart the daemon while sessions are running. A per-session holder process with fd passing comes later. |
 | AD-5 | Transport: one TCP + TLS 1.3 connection per device. Bonjour `_tether._tcp`, plus stored LAN, Tailscale and MagicDNS addresses tried in a race. No QUIC, mosh or SSH. |
-| AD-6 | TSP v1 framing: `u32 length · u16 type · payload`. Control frames are JSON; data frames are binary (`sessionID · u64 seq · bytes`, at most 64 KiB). `Hello`/`Welcome` negotiate the version, unknown fields are ignored, and the host supports versions N and N−1. The send queue has three priority lanes: control/approvals, input, bulk. |
+| AD-6 | TSP v1 framing: `u32 length · u16 type · payload`. Control frames are JSON; data frames are binary (`sessionID · u64 seq · bytes`, at most 64 KiB). `Hello`/`Welcome` negotiate the version, unknown fields are ignored, and the host supports versions N and N−1. The send queue has three priority lanes: control/approvals, input, bulk. Canonical spec (type codes, fields, error codes): [`docs/protocol/tsp-v1.md`](docs/protocol/tsp-v1.md). |
 | AD-7 | Resume works the way Eternal Terminal does: a u64 byte offset per session, an 8 MiB ring, a fallback snapshot from a headless terminal, and per-device deduplication of keystrokes. |
 | AD-8 | Terminal size belongs to the client that was active most recently. |
 | AD-9 | Self-signed P-256 identities with mutual SPKI pinning. The pairing QR code carries the SPKI, the addresses and a one-time code valid 5 minutes. The HMAC proof is bound to both SPKIs. Devices are revocable from the Mac. Fallback is TLS-PSK. |
 | AD-10 | Claude Code `PermissionRequest` http hook to `127.0.0.1` (swift-nio), authenticated with a bearer token and `X-Tether-Session`. The daemon answers "no decision" immediately when the session is unknown or no device can answer. It never fails closed. |
 | AD-11 | Push goes from the Mac straight to APNs; the `.p8` key stays in the Keychain. v1 sends content-free alerts **without Approve/Deny actions**, and the decision is made in the app. Encrypted payloads, the NSE and notification actions come later. |
 | AD-12 | Agent state is derived only on the host, from one normalized `AgentEvent` model. |
-| AD-13 | Persistence uses JSON files and a scrollback journal in `~/Library/Application Support/Tether/`. Secrets live only in the Keychain. No database. |
+| AD-13 | Persistence uses JSON files and a scrollback journal in `~/Library/Application Support/Tether/`. Secrets live only in the Keychain. No database. Layout contract: [`docs/contracts/host-storage.md`](docs/contracts/host-storage.md). |
 | AD-14 | Actors: one per session, one per connection, one approval broker (first valid answer wins), a push service, a pairing store. The UI runs on `@MainActor`. |
 | AD-15 | SwiftTerm 1.99.4 pinned exactly, behind `TerminalSurface` (client side) and `ScreenModel` (host side). |
 | AD-16 | MIT licence. A CI gate allows only MIT, Apache-2.0 and BSD-family dependencies. |

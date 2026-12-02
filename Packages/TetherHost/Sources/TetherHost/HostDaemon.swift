@@ -1,0 +1,358 @@
+import Darwin
+import Dispatch
+import Foundation
+import NIOHTTP1
+import os
+import SystemConfiguration
+import TetherCore
+import TetherTransport
+
+/// Entry point of the host daemon (`tetherd`, story 1.6): composes every host piece in one process (AD-3).
+///
+/// Boot order: settings → host identity → hook token → idle-sleep policy → session registry → local socket →
+/// pairing store → remote mTLS listener → hook bridge (events, approvals) → push. `RunningHost.stop()` undoes it.
+public enum HostDaemon {
+    /// `os.Logger` category used by the host module.
+    public static let logCategory = "host"
+
+    /// HTTP version the loopback hook listener speaks.
+    public static let hookHTTPVersion: HTTPVersion = .http1_1
+
+    /// `sysexits.h` `EX_USAGE`: bad command line.
+    public static let usageExitCode: Int32 = 64
+
+    private static let logger = Logger(subsystem: TetherConstants.logSubsystem, category: logCategory)
+
+    /// Where the host keeps its secrets (AD-13, INV-8).
+    public enum KeyStoreChoice: String, Sendable, Equatable {
+        /// The login keychain (generic passwords, no access group, no data-protection keychain): works for an
+        /// ad-hoc or Developer ID signed, non-sandboxed `tetherd` without entitlements.
+        case keychain
+        /// In memory, gone at exit (tests and the headless smoke run; nothing touches the Keychain).
+        case memory
+    }
+
+    /// What `tetherd` runs with. Every field has the production default; flags exist for tests and the smoke run.
+    public struct Options: Sendable, Equatable {
+        /// The host root; `~/Library/Application Support/Tether/` by default.
+        public var dataDirectory: URL
+        /// The local socket; `<data dir>/tetherd.sock` when `nil`.
+        public var socketPath: String?
+        /// Overrides `host.json` `tsp_port`.
+        public var tspPort: UInt16?
+        /// Overrides `host.json` `hook_port`.
+        public var hookPort: UInt16?
+        public var keyStore: KeyStoreChoice
+        /// Advertise `_tether._tcp` over Bonjour.
+        public var advertise: Bool
+        /// Bind the remote listener to loopback only.
+        public var loopbackOnly: Bool
+        /// `Welcome.host_version`: the app's `CFBundleVersion`, which the Mac app compares for update gating (AD-4).
+        public var hostVersion: String
+        /// The display name devices show (`Welcome.host_name`, the QR's `name`); the computer name when `nil`.
+        public var hostName: String?
+        /// Smoke runs and e2es: alerts are appended to this JSONL file instead of being sent to APNs.
+        public var pushRecordFile: URL?
+
+        public init(dataDirectory: URL = HostStorage.defaultRoot, socketPath: String? = nil, tspPort: UInt16? = nil,
+                    hookPort: UInt16? = nil, keyStore: KeyStoreChoice = .keychain, advertise: Bool = true,
+                    loopbackOnly: Bool = false, hostVersion: String = "0", hostName: String? = nil,
+                    pushRecordFile: URL? = nil) {
+            self.dataDirectory = dataDirectory
+            self.socketPath = socketPath
+            self.tspPort = tspPort
+            self.hookPort = hookPort
+            self.keyStore = keyStore
+            self.advertise = advertise
+            self.loopbackOnly = loopbackOnly
+            self.hostVersion = hostVersion
+            self.hostName = hostName
+            self.pushRecordFile = pushRecordFile
+        }
+
+        public static let usage = """
+            usage: tetherd [--data-dir DIR] [--socket PATH] [--tsp-port N] [--hook-port N]
+                           [--keystore keychain|memory] [--no-bonjour] [--loopback-only] [--host-version V]
+                           [--host-name NAME] [--push-record FILE]
+            """
+
+        /// Parses `tetherd`'s arguments (without `argv[0]`). `TETHER_DATA_DIR` sets the default data directory.
+        public static func parse(_ arguments: [String],
+                                 environment: [String: String] = ProcessInfo.processInfo.environment,
+                                 hostVersion: String = "0") throws(OptionsError) -> Options {
+            var options = Options(hostVersion: hostVersion)
+            if let dir = environment["TETHER_DATA_DIR"], !dir.isEmpty {
+                options.dataDirectory = URL(filePath: dir, directoryHint: .isDirectory)
+            }
+            var rest = arguments[...]
+            func value(_ flag: String) throws(OptionsError) -> String {
+                guard let next = rest.popFirst(), !next.isEmpty else { throw .missingValue(flag) }
+                return next
+            }
+            func port(_ flag: String) throws(OptionsError) -> UInt16 {
+                let text = try value(flag)
+                guard let port = UInt16(text) else { throw .invalidValue(flag, text) }
+                return port
+            }
+            while let flag = rest.popFirst() {
+                switch flag {
+                case "--data-dir": options.dataDirectory = URL(filePath: try value(flag), directoryHint: .isDirectory)
+                case "--socket": options.socketPath = try value(flag)
+                case "--tsp-port": options.tspPort = try port(flag)
+                case "--hook-port": options.hookPort = try port(flag)
+                case "--keystore":
+                    let text = try value(flag)
+                    guard let choice = KeyStoreChoice(rawValue: text) else { throw .invalidValue(flag, text) }
+                    options.keyStore = choice
+                case "--no-bonjour": options.advertise = false
+                case "--loopback-only": options.loopbackOnly = true
+                case "--host-version": options.hostVersion = try value(flag)
+                case "--host-name": options.hostName = try value(flag)
+                case "--push-record": options.pushRecordFile = URL(filePath: try value(flag))
+                default: throw .unknownArgument(flag)
+                }
+            }
+            return options
+        }
+    }
+
+    /// A command line `tetherd` refuses.
+    public enum OptionsError: Error, Sendable, Equatable {
+        case unknownArgument(String)
+        case missingValue(String)
+        case invalidValue(String, String)
+
+        public var message: String {
+            switch self {
+            case .unknownArgument(let flag): "unknown argument \(flag)"
+            case .missingValue(let flag): "\(flag) needs a value"
+            case .invalidValue(let flag, let value): "\(flag): invalid value \(value)"
+            }
+        }
+    }
+
+    /// A boot step that failed; everything started before it has been stopped.
+    public enum BootError: Error, Sendable {
+        case storage(HostSessionError)
+        case identity(TLSIdentityError)
+        case localSocket(UnixSocketError)
+        case pairing(PairingError)
+        case remoteListener(TLSTransportError)
+        case hookListener(HookListenerError)
+
+        public var message: String {
+            switch self {
+            case .storage(let error): "host storage: \(error)"
+            case .identity(let error): "host identity or hook token: \(error)"
+            case .localSocket(let error): "local socket: \(error)"
+            case .pairing(let error): "paired devices: \(error.message)"
+            case .remoteListener(let error): "remote listener: \(error)"
+            case .hookListener(let error): "hook listener: \(error)"
+            }
+        }
+    }
+
+    /// The composed host. Keep it alive for the daemon's lifetime and call `stop()` once.
+    public final class RunningHost: Sendable {
+        public let storage: HostStorage
+        public let settings: HostSettings
+        public let identity: TLSIdentity
+        public let registry: SessionRegistry
+        public let server: TSPServer
+        public let pairing: PairingStore
+        public let bridge: AgentBridge
+        public let push: PushService
+        public let idleSleep: IdleSleepPolicy?
+        /// Bound TCP port of the remote listener.
+        public let tspPort: UInt16
+        /// Bound loopback port of the hook listener.
+        public let hookPort: UInt16
+
+        init(storage: HostStorage, settings: HostSettings, identity: TLSIdentity, registry: SessionRegistry,
+             server: TSPServer, pairing: PairingStore, bridge: AgentBridge, push: PushService,
+             idleSleep: IdleSleepPolicy?, tspPort: UInt16, hookPort: UInt16) {
+            self.storage = storage
+            self.settings = settings
+            self.identity = identity
+            self.registry = registry
+            self.server = server
+            self.pairing = pairing
+            self.bridge = bridge
+            self.push = push
+            self.idleSleep = idleSleep
+            self.tspPort = tspPort
+            self.hookPort = hookPort
+        }
+
+        public var socketPath: String { server.socketPath }
+
+        /// Stops the hook bridge, every listener (the socket file is removed), the power assertion and the sessions
+        /// (AD-4: PTYs do not outlive the daemon).
+        public func stop() async {
+            await bridge.stop()
+            await server.stop()
+            idleSleep?.releaseNow()
+            await registry.shutdown()
+            HostDaemon.logger.info("tetherd stopped")
+        }
+    }
+
+    /// The three secret stores of one key-store choice.
+    struct KeyStores {
+        var identity: any HostKeyStore
+        var hookToken: any HostKeyStore
+        var apns: any HostKeyStore
+
+        init(_ choice: KeyStoreChoice) {
+            switch choice {
+            case .keychain:
+                identity = KeychainKeyStore()
+                hookToken = KeychainKeyStore(service: HookToken.keychainService)
+                apns = KeychainKeyStore(service: APNsCredentialStore.keychainService)
+            case .memory:
+                identity = InMemoryKeyStore()
+                hookToken = InMemoryKeyStore()
+                apns = InMemoryKeyStore()
+            }
+        }
+    }
+
+    /// Boots every host piece. On failure, the pieces already started are stopped before the error is thrown.
+    public static func start(_ options: Options,
+                             idleSleepAssertion: @autoclosure () -> any IdleSleepAssertion = IOPMIdleSleepAssertion())
+        async throws(BootError) -> RunningHost {
+        let storage = HostStorage(root: options.dataDirectory)
+        do {
+            try storage.prepare()
+        } catch {
+            throw .storage(error)
+        }
+        var settings = storage.readSettings()
+        if let port = options.tspPort { settings.tspPort = port }
+        if let port = options.hookPort { settings.hookPort = port }
+
+        let stores = KeyStores(options.keyStore)
+        let identity: TLSIdentity
+        let token: HookToken
+        do {
+            identity = try TLSIdentity.loadOrCreate(store: stores.identity, account: KeychainKeyStore.hostAccount)
+            token = try HookToken.loadOrCreate(store: stores.hookToken)
+        } catch {
+            throw .identity(error)
+        }
+        let policy = settings.preventIdleSleep ? IdleSleepPolicy(assertion: idleSleepAssertion()) : nil
+        let registry: SessionRegistry
+        do {
+            registry = try SessionRegistry(storage: storage, settings: settings, hookToken: token, idleSleep: policy)
+        } catch {
+            throw .storage(error)
+        }
+        let server = TSPServer(registry: registry, configuration: TSPServerConfiguration(
+            socketPath: options.socketPath, hostID: identity.id, hostVersion: options.hostVersion,
+            hostName: options.hostName ?? computerName()))
+
+        func unwind(_ bridge: AgentBridge? = nil) async {
+            await bridge?.stop()
+            await server.stop()
+            policy?.releaseNow()
+            await registry.shutdown()
+        }
+
+        do {
+            try await server.start()
+        } catch {
+            await unwind()
+            throw .localSocket(error)
+        }
+        let pairing = PairingStore(storage: storage, hostID: identity.id, hostSPKI: identity.spkiHash)
+        do {
+            try await pairing.load()
+        } catch {
+            await unwind()
+            throw .pairing(error)
+        }
+        let tspPort: UInt16
+        do {
+            tspPort = try await server.startRemote(RemoteListenerConfiguration(
+                identity: identity, pairing: pairing, port: settings.tspPort, advertise: options.advertise,
+                loopbackOnly: options.loopbackOnly))
+        } catch {
+            await unwind()
+            throw .remoteListener(error)
+        }
+        let bridge: AgentBridge
+        do {
+            bridge = try await AgentBridge.start(registry: registry, server: server, token: token)
+        } catch {
+            await unwind()
+            throw .hookListener(error)
+        }
+        let push = PushService(hostID: identity.id, devices: pairing,
+                               credentials: APNsCredentialStore(store: stores.apns),
+                               transport: options.pushRecordFile.map { RecordingPushTransport(file: $0) as any PushTransport }
+                                   ?? DirectAPNsTransport(credentials: nil))
+        await push.start()
+        await server.servePush(push)
+        let hookPort = await bridge.port ?? settings.hookPort
+        logger.info("tetherd booted: host \(identity.id, privacy: .public), TSP \(tspPort), hooks 127.0.0.1:\(hookPort)")
+        return RunningHost(storage: storage, settings: settings, identity: identity, registry: registry,
+                           server: server, pairing: pairing, bridge: bridge, push: push, idleSleep: policy,
+                           tspPort: tspPort, hookPort: hookPort)
+    }
+
+    /// The Mac's computer name (System Settings → General → Sharing), read from the dynamic store: no DNS lookup,
+    /// unlike `Host.current()`. `nil` when it is unset.
+    public static func computerName() -> String? {
+        SCDynamicStoreCopyComputerName(nil, nil) as String?
+    }
+
+    /// `tetherd`'s main: boots, serves until SIGTERM or SIGINT (launchd sends SIGTERM on unregister), stops, and
+    /// returns the process exit status (0 after a clean stop, 1 when boot fails).
+    public static func run(_ options: Options) async -> Int32 {
+        // Handlers go in first, so a SIGTERM that lands during boot still gets a clean stop.
+        let termination = TerminationSignals()
+        let host: RunningHost
+        do {
+            host = try await start(options)
+        } catch {
+            logger.error("tetherd failed to boot: \(error.message, privacy: .public)")
+            FileHandle.standardError.write(Data("tetherd: \(error.message)\n".utf8))
+            return 1
+        }
+        let signal = await termination.next()
+        logger.info("tetherd received signal \(signal); stopping")
+        await host.stop()
+        return 0
+    }
+
+    /// SIGTERM and SIGINT, delivered through dispatch sources instead of killing the process.
+    final class TerminationSignals: Sendable {
+        private let stream: AsyncStream<Int32>
+        private let sources: [any DispatchSourceSignal]
+
+        init() {
+            let signals: [Int32] = [SIGTERM, SIGINT]
+            for number in signals { Darwin.signal(number, SIG_IGN) }
+            let (stream, continuation) = AsyncStream.makeStream(of: Int32.self, bufferingPolicy: .bufferingNewest(1))
+            self.stream = stream
+            sources = signals.map { number in
+                let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
+                source.setEventHandler { continuation.yield(number) }
+                source.resume()
+                return source
+            }
+        }
+
+        /// Suspends until one of the signals arrives; returns its number.
+        func next() async -> Int32 {
+            for await number in stream {
+                return number
+            }
+            return SIGTERM
+        }
+
+        deinit {
+            for source in sources { source.cancel() }
+        }
+    }
+}

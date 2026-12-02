@@ -1,0 +1,25 @@
+{
+  "originHash" : "fixture",
+  "pins" : [
+    {
+      "identity" : "swiftterm",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/migueldeicaza/SwiftTerm.git",
+      "state" : {
+        "revision" : "0000000000000000000000000000000000000000",
+        "version" : "1.99.4"
+      }
+    }
+    ,
+    {
+      "identity" : "gpl-terminal",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/example/gpl-terminal.git",
+      "state" : {
+        "revision" : "0000000000000000000000000000000000000000",
+        "version" : "2.0.0"
+      }
+    }
+  ],
+  "version" : 3
+}

@@ -1,0 +1,413 @@
+import AppKit
+import Foundation
+import Observation
+import TetherClient
+import TetherCore
+import TetherUI
+
+/// Composition of the Mac app (story 1.6): the daemon registration, the link to tetherd and the menu model.
+/// The app holds no session state; tetherd does (AD-3).
+@MainActor @Observable
+final class AppController {
+    static let isHostedByTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+
+    /// `CFBundleVersion` of this app, compared with `Welcome.host_version` (AD-4).
+    static var appBuild: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+    }
+
+    let model = HostMenuModel()
+    @ObservationIgnored let options: LaunchOptions
+    @ObservationIgnored let daemon: any DaemonControlling
+    @ObservationIgnored private(set) var link: HostLink?
+    /// Open terminal windows, one per session (story 1.7).
+    @ObservationIgnored private(set) lazy var terminals = TerminalWindows(controller: self)
+    /// Settings → Devices and the pairing panel (story 1.9); `nil` until the link exists.
+    private(set) var devices: DevicesListModel?
+    /// Settings → Notifications, iPhone push (E03 story 4); `nil` until the link exists.
+    private(set) var pushKey: PushKeyModel?
+    @ObservationIgnored private(set) var pairingWindow: PairingWindowController?
+    /// argv of the sessions this app started, for Restart (`SessionInfo` carries no argv).
+    @ObservationIgnored private var startedArgv: [WireID: [String]] = [:]
+    @ObservationIgnored private var openedOnLaunch = false
+    /// Set when this app's build differs from the daemon's while sessions run.
+    private(set) var pendingUpdate: HostUpdateDecision = .upToDate
+    /// The last registration or quit failure, shown in the menu.
+    var lastError: String?
+    /// One silent re-registration per launch at most, so a version that never matches cannot loop.
+    @ObservationIgnored private var restartedSilently = false
+    /// SwiftUI's `openWindow`, captured by the menu bar label (always alive) for Dock reopen and launch flags.
+    @ObservationIgnored var openWindowAction: (@MainActor (String) -> Void)?
+    /// Asks the owner (title, message, action button); tests replace it.
+    @ObservationIgnored var confirmer: @MainActor (String, String, String) -> Bool = AppController.runAlert
+    /// Writes a string to the pasteboard (Copy cwd); tests replace it.
+    @ObservationIgnored var copyToPasteboard: @MainActor (String) -> Void = { text in
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+    /// Sends `SessionKill`; tests replace it.
+    @ObservationIgnored lazy var sendKill: @MainActor (WireID) -> Void = { [weak self] id in self?.link?.killSession(id) }
+    /// This Mac's name, when the host did not send `host_name`.
+    @ObservationIgnored private lazy var localHostName = Host.current().localizedName ?? "this Mac"
+    /// The Mac notification for approvals while the cockpit is closed (epic-multi-agent-cockpit story 2).
+    let notifier: ApprovalNotifier
+    /// Whether the cockpit window is on screen (no notification while it is).
+    var cockpitOpen = false
+    /// An approval the cockpit should select (a notification click, Review).
+    var requestedApproval: WireID?
+    /// Settings → Agents: Tether's Claude Code hooks (E03 story 2), through the bundled `tetherd hooks`.
+    let hooks: ClaudeHooksModel
+    /// The Settings window's selected tab.
+    var settingsTab: SettingsTab = .devices
+    /// SwiftUI's `openSettings`, captured by the menu bar label (the DEBUG driver opens Settings with it).
+    @ObservationIgnored var openSettingsAction: (@MainActor () -> Void)?
+    #if DEBUG
+    /// The e2e's approval driver (`-TetherScriptDir`), kept alive for the app's run.
+    @ObservationIgnored private var approvalScript: ApprovalScript?
+    #endif
+
+    init(daemon: (any DaemonControlling)? = nil, options: LaunchOptions = LaunchOptions(),
+         notificationCenter: (any ApprovalNotificationCenter)? = nil) {
+        self.options = options
+        self.daemon = daemon ?? (Self.isHostedByTests || !options.manageHost ? InertDaemon() : LaunchAgentDaemon())
+        let center = notificationCenter
+            ?? (Self.isHostedByTests || !options.notifications ? InertNotificationCenter() : SystemNotificationCenter())
+        notifier = ApprovalNotifier(center: center)
+        let runner: any HookCommandRunning = if Self.isHostedByTests {
+            UnavailableHookRunner(reason: "The hook installer does not run while tests host the app.")
+        } else {
+            BundledHookRunner.bundled()
+                ?? UnavailableHookRunner(reason: "tetherd is missing from Tether.app. Reinstall Tether.")
+        }
+        hooks = ClaudeHooksModel(runner: runner, settingsPath: options.hookSettingsPath, port: options.hookPort)
+        notifier.onOpen = { [weak self] requestID in self?.openApproval(requestID) }
+    }
+
+    /// Opens the Settings window on `tab`.
+    func openSettings(_ tab: SettingsTab) {
+        settingsTab = tab
+        NSApp.activate()
+        openSettingsAction?()
+    }
+
+    /// The host's approvals (`nil` before the link exists).
+    var inbox: ApprovalInboxModel? { link?.inbox }
+
+    /// First launch registers the agent; then the link dials the socket and retries while the host is down.
+    func launch() {
+        guard !Self.isHostedByTests, link == nil else { return }
+        if options.manageHost, daemon.registration == .notRegistered {
+            registerHost()
+        }
+        let link = HostLink(model: model, socketPath: options.socketPath ?? HostLink.defaultSocketPath,
+                            appVersion: Self.appBuild, hostName: localHostName) { [weak self] in
+            self?.options.manageHost == false ? "Started with -TetherManageHost NO." : self?.daemon.registration.reason
+        }
+        link.onConnected = { [weak self] model in self?.connected(model) }
+        link.onApprovalRaised = { [weak self] card in
+            guard let self else { return }
+            let open = cockpitOpen
+            Task { await self.notifier.approvalRaised(card.card, cockpitOpen: open) }
+        }
+        link.onApprovalEnded = { [weak self] requestID in self?.notifier.approvalEnded(requestID) }
+        if options.openOnLaunch.contains("cockpit") {
+            // At once, not on connect: the cockpit also shows the host-down and connecting states.
+            openCockpit()
+        }
+        model.announce = { text in
+            NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                                 userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+        }
+        self.link = link
+        devices = DevicesListModel(control: HostLinkPairingControl(link: link))
+        pushKey = PushKeyModel(control: HostLinkPushKeyControl(link: link))
+        link.start()
+        Task { await notifier.refresh() }
+        // History older than 24 h leaves the Inbox even when no window redraws.
+        Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(600))
+                self?.link?.inbox.prune(now: Date())
+            }
+        }
+        #if DEBUG
+        if let directory = options.scriptDirectory {
+            let script = ApprovalScript(controller: self, directory: directory)
+            approvalScript = script
+            script.start()
+        }
+        #endif
+    }
+
+    // MARK: - Approvals (epic-multi-agent-cockpit story 2)
+
+    /// Opens the cockpit on an approval (notification click, Review).
+    func openApproval(_ requestID: WireID) {
+        requestedApproval = requestID
+        openCockpit()
+    }
+
+    private func connected(_ model: HostMenuModel) {
+        openOnLaunchIfAsked()
+        Task { await pushKey?.refresh() }
+        let decision = model.updateDecision(appVersion: Self.appBuild)
+        switch decision {
+        case .upToDate:
+            pendingUpdate = .upToDate
+        case .reregisterSilently:
+            pendingUpdate = .upToDate
+            guard !restartedSilently else { return }
+            restartedSilently = true
+            Task { await restartHost() }
+        case .offerRestart:
+            pendingUpdate = decision
+        }
+    }
+
+    // MARK: - Actions
+
+    /// Start host: registers the agent, or sends the owner to Login Items when approval is pending.
+    func registerHost() {
+        do {
+            try daemon.register()
+            lastError = nil
+        } catch {
+            lastError = "Couldn't start the host: \(error.localizedDescription)"
+        }
+        if daemon.registration == .requiresApproval {
+            daemon.openLoginItemsSettings()
+        }
+        link?.reconnect()
+    }
+
+    /// Unregister → register: the new build's tetherd replaces the old one (sessions end, AD-4).
+    func restartHost() async {
+        do {
+            try await daemon.unregister()
+            try daemon.register()
+            pendingUpdate = .upToDate
+            lastError = nil
+        } catch {
+            lastError = "Couldn't restart the host: \(error.localizedDescription)"
+        }
+        link?.reconnect()
+    }
+
+    /// Quit Host: unregisters the agent so KeepAlive does not bring it back.
+    func quitHost() async {
+        do {
+            try await daemon.unregister()
+            lastError = nil
+        } catch {
+            lastError = "Couldn't quit the host: \(error.localizedDescription)"
+        }
+        link?.reconnect()
+    }
+
+    /// New Session: starts it, then opens its window (R7 AC1).
+    func createSession(_ preset: SessionPreset, customCommand: String, directory: URL?) async throws {
+        guard let argv = preset.argv(customCommand: customCommand) else { return }
+        let session = try await startSession(argv: argv, cwd: directory?.path(percentEncoded: false),
+                                             name: preset.sessionName(customCommand: customCommand))
+        terminals.open(session)
+    }
+
+    @discardableResult
+    func startSession(argv: [String], cwd: String?, name: String?) async throws -> SessionInfo {
+        guard let link else { throw HostConnectionError.notConnected }
+        let session = try await link.createSession(argv: argv, cwd: cwd, name: name)
+        startedArgv[session.sessionID] = argv
+        return session
+    }
+
+    // MARK: - Cockpit (epic-multi-agent-cockpit story 1)
+
+    /// `{host}` in rows and empty states.
+    var hostDisplayName: String { model.hostName ?? localHostName }
+
+    func openCockpit() {
+        NSApp.activate()
+        openWindowAction?("cockpit")
+    }
+
+    /// The inspector's Command: the argv this app started the session with, else its title.
+    func command(for session: SessionInfo) -> String {
+        guard let argv = startedArgv[session.sessionID] else { return session.name ?? "—" }
+        if argv.isEmpty { return "Login shell" }
+        if argv.count == 3, argv[0] == "/bin/sh", argv[1] == "-c" { return argv[2] }
+        return argv.joined(separator: " ")
+    }
+
+    func copyWorkingDirectory(of session: SessionInfo) {
+        guard let cwd = session.cwd else { return }
+        copyToPasteboard(cwd)
+    }
+
+    /// Terminate session: asks first, then `SessionKill` (SIGHUP, SIGKILL after 5 s).
+    func terminate(_ session: SessionInfo) {
+        guard session.state != .exited else { return }
+        guard confirmer("Terminate \(session.rowTitle)?",
+                        "Its process and everything it started stop. Open terminal windows keep the output.",
+                        "Terminate") else { return }
+        sendKill(session.sessionID)
+    }
+
+    // MARK: - Terminal windows (story 1.7)
+
+    /// Opens the session's window, or brings it to the front.
+    func openTerminal(_ session: SessionInfo) {
+        NSApp.activate()
+        terminals.open(session)
+    }
+
+    /// ⌘T: a new shell session in the key window's directory, as a tab of that window.
+    func newSessionTab() {
+        let anchor = terminals.key
+        let cwd = anchor?.model.session.cwd
+        Task {
+            do {
+                let session = try await startSession(argv: SessionPreset.shell.argv() ?? [], cwd: cwd,
+                                                     name: SessionPreset.shell.title)
+                terminals.open(session, tabbedWith: anchor)
+            } catch {
+                lastError = "Couldn't start the session: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// Restart (exited footer): the same command in the same directory, in the same window position.
+    func restart(_ terminal: TerminalWindowController) {
+        let old = terminal.model.session
+        let argv = startedArgv[old.sessionID] ?? SessionPreset.shell.argv() ?? []
+        Task {
+            do {
+                let session = try await startSession(argv: argv, cwd: old.cwd, name: old.name)
+                terminals.open(session, tabbedWith: terminal)
+                terminal.close()
+            } catch {
+                lastError = "Couldn't restart the session: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    // MARK: - Pairing (story 1.9)
+
+    /// Pair Device (menu bar, Settings → Devices): the QR panel.
+    func openPairing() {
+        guard let link else { return }
+        NSApp.activate()
+        if let pairingWindow {
+            pairingWindow.showWindow(nil)
+            return
+        }
+        let window = PairingWindowController(model: PairingPanelModel(control: HostLinkPairingControl(link: link)))
+        window.onClose = { [weak self] in
+            self?.pairingWindow = nil
+            Task { await self?.devices?.reload() }
+        }
+        pairingWindow = window
+        window.showWindow(nil)
+    }
+
+    /// `-TetherOpenOnLaunch sessions,pairing`: opens those windows once connected (screenshots, manual checks).
+    private func openOnLaunchIfAsked() {
+        guard !openedOnLaunch, !options.openOnLaunch.isEmpty else { return }
+        openedOnLaunch = true
+        if options.openOnLaunch.contains("sessions") {
+            for session in model.sessions where session.state == .running {
+                terminals.open(session)
+            }
+        }
+        if options.openOnLaunch.contains("pairing") {
+            openPairing()
+        }
+        if let directory = options.snapshotDirectory {
+            let times = options.snapshotTimes
+            Task {
+                var elapsed = 0.0
+                for (index, time) in times.enumerated() {
+                    try? await Task.sleep(for: .seconds(max(time - elapsed, 0)))
+                    elapsed = time
+                    let suffix = index == 0 ? "" : "-\(index + 1)"
+                    DevSnapshots.write(to: directory, suffix: suffix)
+                    DevSnapshots.writeCockpitOrder(model.lists(at: Date()), menu: model.menuSessions, to: directory,
+                                                   suffix: suffix)
+                }
+            }
+        }
+    }
+
+    // MARK: - Confirmations
+
+    /// Quit Host confirms when live sessions exist (EXPERIENCE.md#mac); returns whether to go ahead.
+    func confirmQuit() -> Bool {
+        guard let message = model.quitConfirmation else { return true }
+        return confirm(title: "Quit the Tether host?", message: message, action: "Quit Host")
+    }
+
+    func confirmRestart() -> Bool {
+        guard let title = pendingUpdate.restartTitle else { return true }
+        return confirm(title: title + "?", message: "A newer Tether is installed. Restarting the host ends them.",
+                       action: "Restart Host")
+    }
+
+    private func confirm(title: String, message: String, action: String) -> Bool {
+        confirmer(title, message, action)
+    }
+
+    private static func runAlert(title: String, message: String, action: String) -> Bool {
+        NSApp.activate()
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: action)
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+}
+
+/// Test and development flags, read only from the launch arguments (`UserDefaults`' volatile argument domain),
+/// never from persisted defaults: `-TetherSocketPath PATH` dials another tetherd, `-TetherManageHost NO` never
+/// registers or unregisters the LaunchAgent, `-TetherOpenOnLaunch sessions,pairing,cockpit` opens those windows,
+/// `-TetherSnapshotDir DIR` writes a PNG of each of them (`DevSnapshots`), `-TetherSnapshotAt 3,20` at those
+/// seconds after connecting (default 3; later ones get a `-2`, `-3` suffix), `-TetherNotifications off` never asks
+/// for or posts notifications, `-TetherScriptDir DIR` (DEBUG) drives the approval cards from command files,
+/// `-TetherHookSettingsPath PATH` and `-TetherHookPort N` point Settings → Agents at another Claude Code settings
+/// file and hook port (the e2e's temp file; the default is the installer's: `$CLAUDE_CONFIG_DIR`, else `~/.claude`).
+struct LaunchOptions {
+    var socketPath: String?
+    var manageHost = true
+    var openOnLaunch: Set<String> = []
+    var snapshotDirectory: String?
+    var snapshotTimes: [Double] = [3]
+    /// `-TetherNotifications off`: never ask for or post notifications (e2e runs).
+    var notifications = true
+    /// `-TetherScriptDir DIR` (DEBUG builds): the e2e's approval driver (`ApprovalScript`).
+    var scriptDirectory: String?
+    /// `-TetherHookSettingsPath PATH`: the Claude Code settings file Settings → Agents reads and edits.
+    var hookSettingsPath: String?
+    /// `-TetherHookPort N`: the hook listener port written into the hooks (default 7342).
+    var hookPort: UInt16?
+
+    init(arguments: [String: Any] = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)) {
+        socketPath = (arguments["TetherSocketPath"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        if let manage = arguments["TetherManageHost"] as? String {
+            manageHost = !["NO", "no", "false", "0"].contains(manage)
+        }
+        snapshotDirectory = arguments["TetherSnapshotDir"] as? String
+        scriptDirectory = (arguments["TetherScriptDir"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        hookSettingsPath = (arguments["TetherHookSettingsPath"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        hookPort = (arguments["TetherHookPort"] as? String).flatMap { UInt16($0) }
+        if let value = arguments["TetherNotifications"] as? String {
+            notifications = !["off", "NO", "no", "false", "0"].contains(value)
+        }
+        if let times = arguments["TetherSnapshotAt"] as? String {
+            let parsed = times.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+            if !parsed.isEmpty { snapshotTimes = parsed.sorted() }
+        }
+        if let open = arguments["TetherOpenOnLaunch"] as? String {
+            openOnLaunch = Set(open.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
+        }
+    }
+}

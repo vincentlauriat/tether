@@ -30,4 +30,4 @@ slug = "epic-multi-agent-cockpit"
 title = "Multi-agent cockpit (macOS and iOS)"
 description = "Both apps list every session on a host with its agent state, pending approvals and a one-tap jump into the session. (PRD E04)"
 covers = ["R4"]
-after = [{ epic = 1, needs = "the session list and SessionUpdate stream" }] # entries add per-entry after on E03 (AgentEvent contract) and E02 (iOS shell); see the epic Notes
+after = [{ epic = 1, needs = "the session list, SessionUpdate stream and Mac app shell" }, { epic = 2, needs = "the iOS app shell, iPad split view and terminal" }, { epic = 3, needs = "agent states, the AgentEvent contract, approvals and the shared approval card" }] # pinned per entry; see the epic Notes

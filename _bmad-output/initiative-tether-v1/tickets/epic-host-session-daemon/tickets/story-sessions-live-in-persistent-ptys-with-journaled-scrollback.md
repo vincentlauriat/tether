@@ -77,3 +77,4 @@ This is the core of "sessions never die" without tmux (INV-1). It also writes th
 
 - Verify commands: `swift test --package-path Packages/TetherHost`.
 - Risk high: data loss here breaks OKR-1. Extra check beyond the criteria: run criterion 3 with a 100 MiB burst and confirm the checksum still matches.
+- Story 1.3 built TetherCore OutputRing (out_seq ring, ReplayDecision) and DataChunker: reuse them for the 8 MiB session ring instead of a new ring; spec docs/protocol/tsp-v1.md.

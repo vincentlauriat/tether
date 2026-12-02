@@ -52,6 +52,16 @@ System-level UX contract for the v1 slice: E01 (host daemon), E02 (iOS/iPadOS cl
 - Stage Manager and multiple windows: one session per window is allowed. Each window keeps its own selection.
 - Compact width (Slide Over, narrow split) falls back to the iPhone stack.
 
+### iPhone Duo
+
+iPhone Duo folds: a 5.4" outer display and a 7.6" inner folding display, with a hinge the app can read (iOS 27.1).
+
+- **Outer display:** the iPhone layout (tab bar + stack).
+- **Inner display:** the iPad split view (sessions sidebar + terminal) whenever its size class is regular width; the iPhone layout otherwise.
+- **Fold and unfold keep the session.** The link is not dropped or dialled again, the scrollback position and any queued keys stay, and the terminal sends one resize once the fold settles, not one per animation frame. The size goes to the Mac only if this device already owns it (last active client); otherwise it waits for the next keystroke.
+- **Tabletop.** Half open and held laptop-style (fold horizontal): the terminal takes the top half above the hinge, the keyboard and accessory bar the bottom half. Nothing is drawn across the fold. Opening it flat or closing it returns to the normal layout. With Reduce Motion on, the change is immediate, without animation.
+- Every other device, and iOS 27.0 without the hinge API, keeps the normal layout.
+
 ### Mac
 
 | Surface | Reached from | Purpose |
@@ -374,7 +384,7 @@ The cryptographic ceremony and code format are OQ-8 (architect). This flow fixes
 
 | Behaviour | iPhone | iPad | Mac |
 |---|---|---|---|
-| Navigation | Tab bar + stack | Split view (sidebar + detail); stack in compact width | Menu bar extra + cockpit split view + terminal windows |
+| Navigation | Tab bar + stack (iPhone Duo inner display: split view; tabletop when half open) | Split view (sidebar + detail); stack in compact width | Menu bar extra + cockpit split view + terminal windows |
 | Terminal input | Software keyboard + accessory bar, gestures | Hardware keyboard first; accessory bar only with the software keyboard | Native keyboard |
 | Approvals | Notification actions, Inbox tab | Same, plus a banner on the selected session | macOS notification actions, menu bar panel, cockpit Inbox |
 | Start a session | — (extension point) | — (extension point) | New Session sheet |
