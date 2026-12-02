@@ -2,8 +2,8 @@ import SwiftUI
 import TetherCore
 import TetherUI
 
-/// The menu bar extra's panel (EXPERIENCE.md#mac): host line, up to 8 sessions (click opens the terminal window),
-/// New Session, Open Cockpit, Pair Device, Quit Host.
+/// The menu bar extra's panel (EXPERIENCE.md#mac): host line, up to 8 sessions in the cockpit's attention order
+/// (click opens the terminal window), New Session, Open Cockpit, Pair Device, Quit Host.
 struct MenuBarPanel: View {
     let controller: AppController
     @Environment(\.openWindow) private var openWindow
@@ -95,36 +95,22 @@ private struct HostLineStyle: LabelStyle {
     }
 }
 
+/// A session in the menu bar panel and the Open Session window: status badge, title and cwd.
 struct SessionRow: View {
     let session: SessionInfo
 
     var body: some View {
-        let badge = SessionBadge.of(session)
         HStack(spacing: 8) {
-            Image(systemName: badge.symbol)
-                .foregroundStyle(badge.tone.color)
-                .frame(width: 16)
+            StatusBadge(status: SessionStatus.of(session), showsLabel: false)
             VStack(alignment: .leading, spacing: 0) {
-                Text(session.name ?? "Session").lineLimit(1)
+                Text(session.rowTitle).lineLimit(1)
                 if let cwd = session.cwd {
                     Text(cwd).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
                 }
             }
             Spacer()
-            Text(badge.label).font(.caption).foregroundStyle(.secondary)
+            Text(SessionStatus.of(session).label).font(.caption).foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .combine)
-    }
-}
-
-extension SessionBadge.Tone {
-    var color: Color {
-        switch self {
-        case .approval: .orange
-        case .error: .red
-        case .running: .green
-        case .idle: .secondary
-        case .done: .blue
-        }
     }
 }

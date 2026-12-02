@@ -43,16 +43,16 @@ import TetherCore
     }
 
     @Test func badgesFollowTheStatusVocabulary() {
-        #expect(SessionBadge.of(session(1)) == .shell)
-        #expect(SessionBadge.of(session(1, agent: .unknown)) == .shell)
-        #expect(SessionBadge.of(session(1, agent: .working)) == .running)
-        #expect(SessionBadge.of(session(1, agent: .waitingForApproval)) == .needsApproval)
-        #expect(SessionBadge.of(session(1, agent: .waitingForInput)) == .waitingForInput)
-        #expect(SessionBadge.of(session(1, agent: .idle)) == .idle)
-        #expect(SessionBadge.of(session(1, agent: .working, hookSilent: true)) == .error)
-        #expect(SessionBadge.of(session(1, state: .exited, exitCode: 0)) == .done)
-        #expect(SessionBadge.of(session(1, state: .exited, exitCode: 2)) == .error)
-        #expect(SessionBadge.of(session(1, state: .exited)) == .error, "host_restarted has no exit code")
+        #expect(SessionStatus.of(session(1)) == .shell)
+        #expect(SessionStatus.of(session(1, agent: .unknown)) == .shell)
+        #expect(SessionStatus.of(session(1, agent: .working)) == .running)
+        #expect(SessionStatus.of(session(1, agent: .waitingForApproval)) == .needsApproval)
+        #expect(SessionStatus.of(session(1, agent: .waitingForInput)) == .waitingForInput)
+        #expect(SessionStatus.of(session(1, agent: .idle)) == .idle)
+        #expect(SessionStatus.of(session(1, agent: .working, hookSilent: true)) == .error)
+        #expect(SessionStatus.of(session(1, state: .exited, exitCode: 0)) == .done)
+        #expect(SessionStatus.of(session(1, state: .exited, exitCode: 2)) == .error)
+        #expect(SessionStatus.of(session(1, state: .exited)) == .error, "host_restarted has no exit code")
     }
 
     @Test func aPendingApprovalLightsTheGlyph() {
@@ -71,7 +71,7 @@ import TetherCore
         model.receive(.sessionCreated(SessionCreated(requestID: WireID.makeV7(), session: new)))
         #expect(model.menuSessions.map(\.sessionID) == [new.sessionID])
         model.receive(.sessionUpdate(SessionUpdate(sessionID: new.sessionID, state: .exited, exitCode: 0)))
-        #expect(SessionBadge.of(model.sessions[0]) == .done)
+        #expect(SessionStatus.of(model.sessions[0]) == .done)
         model.receive(.sessionUpdate(SessionUpdate(sessionID: new.sessionID, removed: true)))
         #expect(model.sessions.isEmpty)
     }

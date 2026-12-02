@@ -73,26 +73,3 @@ struct NewSessionView: View {
         }
     }
 }
-
-/// The cockpit window. Its content (agent statuses, Inbox) belongs to epic-multi-agent-cockpit.
-struct CockpitView: View {
-    let controller: AppController
-
-    var body: some View {
-        Group {
-            if case .notRunning(let reason) = controller.model.state {
-                ContentUnavailableView {
-                    Label(HostMenuModel.notRunningTitle, systemImage: "bolt.horizontal.circle")
-                } description: {
-                    Text(reason ?? "")
-                } actions: {
-                    Button("Start host") { controller.registerHost() }
-                }
-            } else {
-                ContentUnavailableView("Cockpit", systemImage: "rectangle.split.2x1",
-                                       description: Text("Sessions and approvals arrive here in a later version."))
-            }
-        }
-        .frame(minWidth: 480, minHeight: 320)
-    }
-}

@@ -34,10 +34,13 @@ struct PairingE2EHelperTests {
                                                          name: Self.environment["TETHER_E2E_NAME"])
             try Data(session.sessionID.string.utf8).write(to: out, options: [.atomic])
         case "info":
-            // Story 2.5: the size as the host lists it, read without acting (no Input, no Resize, no claim).
+            // Story 2.5: the size as the host lists it, read without acting (no Input, no Resize, no claim); the cockpit
+            // e2e (epic-multi-agent-cockpit story 1) reads the host-side states from the same record.
             let sessions = welcome.sessions.map { session -> [String: Any] in
                 ["session_id": session.sessionID.string, "cols": Int(session.cols), "rows": Int(session.rows),
-                 "size_owner": session.sizeOwner ?? ""]
+                 "size_owner": session.sizeOwner ?? "", "name": session.name ?? "", "state": session.state.rawValue,
+                 "agent_state": session.agentState?.rawValue ?? "", "hook_silent": session.hookSilent ?? false,
+                 "exit_code": session.exitCode.map { Int($0) } ?? -1]
             }
             try JSONSerialization.data(withJSONObject: sessions).write(to: out, options: [.atomic])
         case "drive":

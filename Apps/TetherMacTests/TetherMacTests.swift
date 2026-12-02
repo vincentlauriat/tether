@@ -182,3 +182,67 @@ import TetherUI
         #expect(controller.daemon is InertDaemon)
     }
 }
+
+// MARK: - epic-multi-agent-cockpit story 1: the cockpit
+
+@MainActor @Suite struct CockpitTests {
+    let session = SessionInfo(sessionID: WireID.makeV7(), state: .running, cols: 80, rows: 24, outSeq: 0,
+                              createdAt: 1, name: "Claude Code", cwd: "/work/billing-svc", agentKind: .claudeCode,
+                              agentState: .working)
+
+    @Test func terminateAsksBeforeSendingSessionKill() {
+        let controller = AppController()
+        var asked: [String] = []
+        var killed: [WireID] = []
+        controller.sendKill = { killed.append($0) }
+        controller.confirmer = { title, _, action in
+            asked.append("\(title) [\(action)]")
+            return false
+        }
+        controller.terminate(session)
+        #expect(asked == ["Terminate Claude Code, billing-svc? [Terminate]"])
+        #expect(killed.isEmpty, "declined: nothing is sent")
+        controller.confirmer = { _, _, _ in true }
+        controller.terminate(session)
+        #expect(killed == [session.sessionID])
+        var exited = session
+        exited.state = .exited
+        controller.terminate(exited)
+        #expect(killed.count == 1, "an exited session is not killed again")
+    }
+
+    @Test func copyCwdWritesThePathThroughTheInjectedPasteboard() {
+        let controller = AppController()
+        var copied: [String] = []
+        controller.copyToPasteboard = { copied.append($0) }
+        controller.copyWorkingDirectory(of: session)
+        var noCwd = session
+        noCwd.cwd = nil
+        controller.copyWorkingDirectory(of: noCwd)
+        #expect(copied == ["/work/billing-svc"])
+    }
+
+    @Test func inspectorCommandFallsBackToTheTitle() {
+        let controller = AppController()
+        #expect(controller.command(for: session) == "Claude Code")
+        #expect(!controller.hostDisplayName.isEmpty)
+    }
+
+    @Test func statusColoursResolvePerAppearance() throws {
+        let color = SessionStatus.Tone.approval.nsColor
+        var light: NSColor?
+        var dark: NSColor?
+        NSAppearance(named: .aqua)?.performAsCurrentDrawingAppearance { light = color.usingColorSpace(.sRGB) }
+        NSAppearance(named: .darkAqua)?.performAsCurrentDrawingAppearance { dark = color.usingColorSpace(.sRGB) }
+        let l = try #require(light), d = try #require(dark)
+        #expect(Int((l.redComponent * 255).rounded()) == 0xB3 && Int((l.greenComponent * 255).rounded()) == 0x3A)
+        #expect(Int((d.redComponent * 255).rounded()) == 0xFF && Int((d.greenComponent * 255).rounded()) == 0x9F)
+    }
+
+    @Test func cockpitAndSnapshotLaunchFlags() {
+        let options = LaunchOptions(arguments: ["TetherOpenOnLaunch": "cockpit", "TetherSnapshotAt": "20, 3"])
+        #expect(options.openOnLaunch == ["cockpit"])
+        #expect(options.snapshotTimes == [3, 20])
+        #expect(LaunchOptions(arguments: [:]).snapshotTimes == [3])
+    }
+}

@@ -3,45 +3,6 @@ import Observation
 import TetherClient
 import TetherCore
 
-/// The status badge of one session in the menu bar extra (EXPERIENCE.md, status vocabulary).
-///
-/// Minimal mapping for story 1.6: session states plus the agent states E03 story 1 already reports. The shared
-/// display-status mapping and attention sort belong to epic-multi-agent-cockpit story 1, which replaces this.
-public struct SessionBadge: Sendable, Equatable {
-    public enum Tone: Sendable, Equatable {
-        case approval, error, running, idle, done
-    }
-
-    public var label: String
-    /// SF Symbol name.
-    public var symbol: String
-    public var tone: Tone
-
-    public static let needsApproval = SessionBadge(label: "Needs approval", symbol: "hand.raised.fill", tone: .approval)
-    public static let waitingForInput = SessionBadge(label: "Waiting for input", symbol: "questionmark.bubble.fill",
-                                                     tone: .approval)
-    public static let error = SessionBadge(label: "Error", symbol: "exclamationmark.triangle.fill", tone: .error)
-    public static let running = SessionBadge(label: "Running", symbol: "waveform", tone: .running)
-    public static let idle = SessionBadge(label: "Idle", symbol: "pause.circle", tone: .idle)
-    public static let done = SessionBadge(label: "Done", symbol: "checkmark.circle.fill", tone: .done)
-    public static let shell = SessionBadge(label: "Shell", symbol: "terminal", tone: .idle)
-
-    public static func of(_ session: SessionInfo) -> SessionBadge {
-        if session.state == .exited {
-            return session.exitCode == 0 ? .done : .error
-        }
-        if session.hookSilent == true { return .error }
-        switch session.agentState {
-        case .working?: return .running
-        case .waitingForApproval?: return .needsApproval
-        case .waitingForInput?: return .waitingForInput
-        case .idle?: return .idle
-        case .done?: return .done
-        default: return .shell
-        }
-    }
-}
-
 /// The menu bar glyph variants of DESIGN.md (`menu-bar-glyph`).
 public enum MenuBarGlyphVariant: Sendable, Equatable {
     case normal
@@ -80,8 +41,9 @@ public enum HostState: Sendable, Equatable {
     case notRunning(reason: String?)
 }
 
-/// The menu bar extra (story 1.6, EXPERIENCE.md#mac): host line, up to 8 sessions with their badges, then New
-/// Session, Open Cockpit and Quit Host. Fed by `HostConnection` events; holds no session state of its own (AD-3).
+/// The menu bar extra (story 1.6) and the Mac cockpit (epic-multi-agent-cockpit story 1): host line, the sessions
+/// with their display status sorted by attention, the "Finished" section. Fed by `HostConnection` events; the host
+/// owns the sessions (AD-3), this model only keeps what the client observed (last activity, dismissed rows).
 @MainActor @Observable
 public final class HostMenuModel {
     /// Most sessions listed in the menu; the cockpit shows the rest.
@@ -89,18 +51,44 @@ public final class HostMenuModel {
     public static let notRunningTitle = "The Tether host isn't running."
 
     public private(set) var state: HostState = .connecting
-    /// Every session the host reported, live ones first, newest first.
+    /// Every session the host reported, sorted by attention (`CockpitLists`), Finished ones included.
     public private(set) var sessions: [SessionInfo] = []
     /// `nil` until `host.device_list` answers.
     public var pairedDeviceCount: Int?
+    /// `Welcome.host_name`, when the host sent one.
+    public private(set) var hostName: String?
+    /// When this client last saw each session change status, or the host's time of its last agent event; seeded with
+    /// `created_at`. Kept across reconnects for sessions the host still lists.
+    public private(set) var activity: [WireID: Date] = [:]
+    /// Finished sessions the owner dismissed (this app run only).
+    public private(set) var dismissed: Set<WireID> = []
+    /// Called when a session moves into Needs approval, Waiting for input or Error, with the text to announce.
+    @ObservationIgnored public var announce: (@MainActor (String) -> Void)?
+    @ObservationIgnored private let now: @MainActor () -> Date
 
-    public init() {}
+    public init(now: @escaping @MainActor () -> Date = { Date() }) {
+        self.now = now
+    }
 
     // MARK: - Derived
 
     public var glyph: MenuBarGlyphVariant {
         guard case .running = state else { return .notRunning }
-        return sessions.contains { $0.state != .exited && $0.agentState == .waitingForApproval } ? .attention : .normal
+        return sessions.contains { SessionStatus.of($0) == .needsApproval } ? .attention : .normal
+    }
+
+    /// The cockpit's Sessions and Finished sections at `now`.
+    public func lists(at date: Date) -> CockpitLists {
+        CockpitLists.arrange(sessions, activity: activity, dismissed: dismissed, now: date)
+    }
+
+    public func lastActivity(of session: SessionInfo) -> Date {
+        activity[session.sessionID] ?? Date(timeIntervalSince1970: Double(session.createdAt) / 1000)
+    }
+
+    /// Removes a Finished session from the cockpit and the menu.
+    public func dismiss(_ id: WireID) {
+        dismissed.insert(id)
     }
 
     public var hostLine: String {
@@ -118,8 +106,10 @@ public final class HostMenuModel {
         return nil
     }
 
-    public var menuSessions: [SessionInfo] { Array(sessions.prefix(Self.menuLimit)) }
-    public var hiddenSessionCount: Int { max(sessions.count - Self.menuLimit, 0) }
+    /// The menu's sessions: the cockpit's order (Sessions, then Finished), at most `menuLimit`.
+    public var menuSessions: [SessionInfo] { Array(lists(at: now()).all.prefix(Self.menuLimit)) }
+    /// Listed sessions beyond the menu's limit ("Show all in Cockpit").
+    public var hiddenSessionCount: Int { max(lists(at: now()).all.count - Self.menuLimit, 0) }
     /// Sessions whose PTY is alive.
     public var runningSessionCount: Int { sessions.count { $0.state != .exited } }
 
@@ -151,6 +141,7 @@ public final class HostMenuModel {
         switch event {
         case .welcome(let welcome):
             state = .running(hostID: welcome.hostID, hostVersion: welcome.hostVersion)
+            if let name = welcome.hostName { hostName = name }
             replace(welcome.sessions)
         case .sessionList(let list):
             replace(list)
@@ -158,6 +149,8 @@ public final class HostMenuModel {
             upsert(created.session)
         case .sessionUpdate(let update):
             apply(update)
+        case .event(let event):
+            noteEvent(event)
         case .disconnected:
             if case .running = state { state = .connecting }
         default:
@@ -166,24 +159,55 @@ public final class HostMenuModel {
     }
 
     private func replace(_ list: [SessionInfo]) {
-        sessions = Self.ordered(list)
+        let ids = Set(list.map(\.sessionID))
+        activity = activity.filter { ids.contains($0.key) }
+        dismissed = dismissed.intersection(ids)
+        sessions = attentionOrdered(list)
     }
 
     private func upsert(_ session: SessionInfo) {
         sessions.removeAll { $0.sessionID == session.sessionID }
-        sessions = Self.ordered(sessions + [session])
+        activity[session.sessionID] = now()
+        sessions = attentionOrdered(sessions + [session])
     }
 
     private func apply(_ update: SessionUpdate) {
         if update.removed == true {
             sessions.removeAll { $0.sessionID == update.sessionID }
+            activity[update.sessionID] = nil
+            dismissed.remove(update.sessionID)
             return
         }
         guard let index = sessions.firstIndex(where: { $0.sessionID == update.sessionID }) else { return }
-        sessions[index] = sessions[index].applying(update)
-        sessions = Self.ordered(sessions)
+        let old = sessions[index]
+        let new = old.applying(update)
+        let oldStatus = SessionStatus.of(old), newStatus = SessionStatus.of(new)
+        if oldStatus != newStatus || old.state != new.state {
+            activity[update.sessionID] = now()
+            if let text = SessionRowText.announcement(from: oldStatus, to: newStatus, session: new) {
+                announce?(text)
+            }
+        }
+        sessions[index] = new
+        sessions = attentionOrdered(sessions)
     }
 
+    /// An agent event is activity at the host's time (both apps then order a group the same way).
+    private func noteEvent(_ event: EventMessage) {
+        guard let id = event.sessionID, let session = sessions.first(where: { $0.sessionID == id }) else { return }
+        let at = Date(timeIntervalSince1970: Double(event.at) / 1000)
+        if at > lastActivity(of: session) {
+            activity[id] = at
+            sessions = attentionOrdered(sessions)
+        }
+    }
+
+    private func attentionOrdered(_ list: [SessionInfo]) -> [SessionInfo] {
+        CockpitLists.arrange(list, activity: activity, now: .distantPast).all
+    }
+
+    /// Live first, newest first: the iOS session list's order until its cockpit (epic-multi-agent-cockpit story 3)
+    /// moves it to `CockpitLists`.
     static func ordered(_ list: [SessionInfo]) -> [SessionInfo] {
         list.sorted { lhs, rhs in
             let lhsLive = lhs.state != .exited

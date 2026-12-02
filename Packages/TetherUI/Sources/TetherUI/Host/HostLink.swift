@@ -84,6 +84,11 @@ public final class HostLink {
         return try await connection.createSession(argv: argv, cwd: cwd, name: name)
     }
 
+    /// `SessionKill` (cockpit Terminate session, after the owner confirmed).
+    public func killSession(_ sessionID: WireID) {
+        enqueue { try? await $0.kill(sessionID) }
+    }
+
     // MARK: - Pairing (story 1.9)
 
     public func issuePairingCode() async throws -> PairingCode {

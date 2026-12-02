@@ -34,6 +34,19 @@ final class AppController {
     var lastError: String?
     /// One silent re-registration per launch at most, so a version that never matches cannot loop.
     @ObservationIgnored private var restartedSilently = false
+    /// SwiftUI's `openWindow`, captured by the menu bar label (always alive) for Dock reopen and launch flags.
+    @ObservationIgnored var openWindowAction: (@MainActor (String) -> Void)?
+    /// Asks the owner (title, message, action button); tests replace it.
+    @ObservationIgnored var confirmer: @MainActor (String, String, String) -> Bool = AppController.runAlert
+    /// Writes a string to the pasteboard (Copy cwd); tests replace it.
+    @ObservationIgnored var copyToPasteboard: @MainActor (String) -> Void = { text in
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+    /// Sends `SessionKill`; tests replace it.
+    @ObservationIgnored lazy var sendKill: @MainActor (WireID) -> Void = { [weak self] id in self?.link?.killSession(id) }
+    /// This Mac's name, when the host did not send `host_name`.
+    @ObservationIgnored private lazy var localHostName = Host.current().localizedName ?? "this Mac"
 
     init(daemon: (any DaemonControlling)? = nil, options: LaunchOptions = LaunchOptions()) {
         self.options = options
@@ -51,6 +64,14 @@ final class AppController {
             self?.options.manageHost == false ? "Started with -TetherManageHost NO." : self?.daemon.registration.reason
         }
         link.onConnected = { [weak self] model in self?.connected(model) }
+        if options.openOnLaunch.contains("cockpit") {
+            // At once, not on connect: the cockpit also shows the host-down and connecting states.
+            openCockpit()
+        }
+        model.announce = { text in
+            NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                                 userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+        }
         self.link = link
         devices = DevicesListModel(control: HostLinkPairingControl(link: link))
         link.start()
@@ -128,6 +149,38 @@ final class AppController {
         return session
     }
 
+    // MARK: - Cockpit (epic-multi-agent-cockpit story 1)
+
+    /// `{host}` in rows and empty states.
+    var hostDisplayName: String { model.hostName ?? localHostName }
+
+    func openCockpit() {
+        NSApp.activate()
+        openWindowAction?("cockpit")
+    }
+
+    /// The inspector's Command: the argv this app started the session with, else its title.
+    func command(for session: SessionInfo) -> String {
+        guard let argv = startedArgv[session.sessionID] else { return session.name ?? "—" }
+        if argv.isEmpty { return "Login shell" }
+        if argv.count == 3, argv[0] == "/bin/sh", argv[1] == "-c" { return argv[2] }
+        return argv.joined(separator: " ")
+    }
+
+    func copyWorkingDirectory(of session: SessionInfo) {
+        guard let cwd = session.cwd else { return }
+        copyToPasteboard(cwd)
+    }
+
+    /// Terminate session: asks first, then `SessionKill` (SIGHUP, SIGKILL after 5 s).
+    func terminate(_ session: SessionInfo) {
+        guard session.state != .exited else { return }
+        guard confirmer("Terminate \(session.rowTitle)?",
+                        "Its process and everything it started stop. Open terminal windows keep the output.",
+                        "Terminate") else { return }
+        sendKill(session.sessionID)
+    }
+
     // MARK: - Terminal windows (story 1.7)
 
     /// Opens the session's window, or brings it to the front.
@@ -198,9 +251,16 @@ final class AppController {
             openPairing()
         }
         if let directory = options.snapshotDirectory {
+            let times = options.snapshotTimes
             Task {
-                try? await Task.sleep(for: .seconds(3))
-                DevSnapshots.write(to: directory)
+                var elapsed = 0.0
+                for (index, time) in times.enumerated() {
+                    try? await Task.sleep(for: .seconds(max(time - elapsed, 0)))
+                    elapsed = time
+                    let suffix = index == 0 ? "" : "-\(index + 1)"
+                    DevSnapshots.write(to: directory, suffix: suffix)
+                    DevSnapshots.writeCockpitOrder(model.lists(at: Date()), to: directory, suffix: suffix)
+                }
             }
         }
     }
@@ -220,6 +280,10 @@ final class AppController {
     }
 
     private func confirm(title: String, message: String, action: String) -> Bool {
+        confirmer(title, message, action)
+    }
+
+    private static func runAlert(title: String, message: String, action: String) -> Bool {
         NSApp.activate()
         let alert = NSAlert()
         alert.alertStyle = .warning
@@ -233,13 +297,15 @@ final class AppController {
 
 /// Test and development flags, read only from the launch arguments (`UserDefaults`' volatile argument domain),
 /// never from persisted defaults: `-TetherSocketPath PATH` dials another tetherd, `-TetherManageHost NO` never
-/// registers or unregisters the LaunchAgent, `-TetherOpenOnLaunch sessions,pairing` opens those windows,
-/// `-TetherSnapshotDir DIR` writes a PNG of each of them (`DevSnapshots`).
+/// registers or unregisters the LaunchAgent, `-TetherOpenOnLaunch sessions,pairing,cockpit` opens those windows,
+/// `-TetherSnapshotDir DIR` writes a PNG of each of them (`DevSnapshots`), `-TetherSnapshotAt 3,20` at those
+/// seconds after connecting (default 3; later ones get a `-2`, `-3` suffix).
 struct LaunchOptions {
     var socketPath: String?
     var manageHost = true
     var openOnLaunch: Set<String> = []
     var snapshotDirectory: String?
+    var snapshotTimes: [Double] = [3]
 
     init(arguments: [String: Any] = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)) {
         socketPath = (arguments["TetherSocketPath"] as? String).flatMap { $0.isEmpty ? nil : $0 }
@@ -247,6 +313,10 @@ struct LaunchOptions {
             manageHost = !["NO", "no", "false", "0"].contains(manage)
         }
         snapshotDirectory = arguments["TetherSnapshotDir"] as? String
+        if let times = arguments["TetherSnapshotAt"] as? String {
+            let parsed = times.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+            if !parsed.isEmpty { snapshotTimes = parsed.sorted() }
+        }
         if let open = arguments["TetherOpenOnLaunch"] as? String {
             openOnLaunch = Set(open.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
         }

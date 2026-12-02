@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import TetherClient
+import TetherCore
 import TetherUI
 
 /// Tether.app (story 1.6): a menu bar extra over tetherd, which it registers as a LaunchAgent. Quitting the app
@@ -8,13 +9,13 @@ import TetherUI
 @main
 struct TetherMacApp: App {
     @State private var controller = AppController()
+    @NSApplicationDelegateAdaptor private var delegate: AppDelegate
 
     var body: some Scene {
         MenuBarExtra {
             MenuBarPanel(controller: controller)
         } label: {
-            Image(nsImage: MenuBarGlyph.image(controller.model.glyph))
-                .task { controller.launch() }
+            MenuBarLabel(controller: controller, delegate: delegate)
         }
         .menuBarExtraStyle(.window)
 
@@ -29,7 +30,7 @@ struct TetherMacApp: App {
                 Button("New Tab") { controller.newSessionTab() }
                     .keyboardShortcut("t")
                     .disabled(controller.link == nil)
-                OpenSessionCommand()
+                OpenSessionCommand(controller: controller)
             }
             TerminalCommands(windows: controller.terminals)
         }
@@ -47,6 +48,7 @@ struct TetherMacApp: App {
         Window("Cockpit", id: "cockpit") {
             CockpitView(controller: controller)
         }
+        .defaultSize(width: 920, height: 640)
         .defaultLaunchBehavior(.suppressed)
         .keyboardShortcut("0")
     }
@@ -61,15 +63,49 @@ private struct NewSessionCommand: View {
     }
 }
 
+/// ⌘O: the cockpit's selected session opens in its terminal window; elsewhere, the Open Session picker.
 private struct OpenSessionCommand: View {
+    let controller: AppController
+    @Environment(\.openWindow) private var openWindow
+    @FocusedValue(\.cockpitSession) private var cockpitSession
+
+    var body: some View {
+        Button(cockpitSession == nil ? "Open Session…" : "Open Terminal") {
+            if let cockpitSession {
+                controller.openTerminal(cockpitSession)
+            } else {
+                NSApp.activate()
+                openWindow(id: "open-session")
+            }
+        }
+        .keyboardShortcut("o")
+    }
+}
+
+/// The menu bar glyph. Always alive, so it launches the controller and lends it SwiftUI's `openWindow` (Dock
+/// reopen and `-TetherOpenOnLaunch cockpit` open the cockpit through it).
+private struct MenuBarLabel: View {
+    let controller: AppController
+    let delegate: AppDelegate
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Button("Open Session…") {
-            NSApp.activate()
-            openWindow(id: "open-session")
-        }
-        .keyboardShortcut("o")
+        Image(nsImage: MenuBarGlyph.image(controller.model.glyph))
+            .task {
+                controller.openWindowAction = { openWindow(id: $0) }
+                delegate.onReopen = { [controller] in controller.openCockpit() }
+                controller.launch()
+            }
+    }
+}
+
+/// Clicking the Dock icon with no window open shows the cockpit (EXPERIENCE.md#mac).
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    @MainActor var onReopen: (@MainActor () -> Void)?
+
+    @MainActor func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { onReopen?() }
+        return true
     }
 }
 
