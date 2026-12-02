@@ -73,3 +73,4 @@ Turns the plain session list of epic-ios-live-terminal story 2 and the iPad side
 - Verify: `swift test --package-path Packages/TetherClient` (multi-host cache) and `swift test --package-path Packages/TetherUI`; `xcodegen generate`, then `xcodebuild -scheme TetheriOS -destination 'generic/platform=iOS Simulator' build`, then the iOS tests on a concrete iPad simulator (iOS 27.2) picked from `xcrun simctl list devices available`; then five test sessions by hand on the iPad simulator.
 - Every `xcodebuild` check waits on SwiftTerm's build-tool plugin being trusted once in Xcode (story 1.1 is blocked on it).
 - Risk medium: the surface OKR-6 is timed on.
+- From story 1: the iOS list (RemoteHostLink) still sorts with HostMenuModel.ordered (live first, newest first); switch it to SessionStatus.of and CockpitLists.arrange in TetherUI/Host/SessionStatus.swift, which the Mac cockpit uses, and drop HostMenuModel.ordered.
