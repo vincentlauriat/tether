@@ -129,10 +129,16 @@ public enum HostStatus: Sendable, Equatable {
     case revoked
 }
 
-/// Connects to a paired host and reports the outcome; keeps the live connection for later stories.
+/// Connects to a paired host and reports the outcome; keeps the live connection.
 public protocol HostConnector: Sendable {
     func connect(_ host: PairedHost) async -> HostStatus
     func disconnect(_ hostID: String) async
+    /// The connection `connect` left open for `hostID`, for the host's session list and terminal.
+    func liveConnection(_ hostID: String) async -> HostConnection?
+}
+
+extension HostConnector {
+    public func liveConnection(_ hostID: String) async -> HostConnection? { nil }
 }
 
 /// What the host list needs from the device's stores.
@@ -160,6 +166,8 @@ public final class PairedHostsModel {
     public private(set) var rows: [Row] = []
     /// The last store failure, as a sentence.
     public private(set) var errorMessage: String?
+    /// One link per paired host: its sessions and terminal (story 2.2).
+    public private(set) var links: [String: RemoteHostLink] = [:]
 
     private let directory: any PairedHostDirectory
     private let connector: any HostConnector
@@ -170,6 +178,11 @@ public final class PairedHostsModel {
     }
 
     public var isEmpty: Bool { rows.isEmpty }
+
+    /// The link of `hostID` (created on first use, renamed with the host).
+    public func link(_ hostID: String) -> RemoteHostLink? {
+        links[hostID]
+    }
 
     /// The first host that removed this device: the app shows the full-screen revoked state for it.
     public var revokedHost: PairedHost? {
@@ -188,6 +201,19 @@ public final class PairedHostsModel {
             rows = hosts.map { host in
                 let previous = rows.first { $0.id == host.hostID }?.status
                 return Row(host: host, status: host.revoked ? .revoked : (previous ?? .connecting))
+            }
+            for host in hosts {
+                if let link = links[host.hostID] {
+                    link.name = host.name
+                } else {
+                    let link = RemoteHostLink(hostID: host.hostID, name: host.name)
+                    link.onDisconnected = { [weak self] hostID in self?.connectionEnded(hostID) }
+                    links[host.hostID] = link
+                }
+            }
+            for hostID in links.keys where !hosts.contains(where: { $0.hostID == hostID }) {
+                links[hostID]?.dropped()
+                links[hostID] = nil
             }
             errorMessage = nil
         } catch {
@@ -211,6 +237,9 @@ public final class PairedHostsModel {
                     try? directory.markRevoked(hostID, true)
                 }
                 set(hostID, status)
+                if case .connected = status, let connection = await connector.liveConnection(hostID) {
+                    links[hostID]?.adopt(connection)
+                }
             }
         }
         // Picks up names the hosts' `Welcome` changed; statuses are kept.
@@ -220,12 +249,20 @@ public final class PairedHostsModel {
     /// The app went to the background: AD-5, a backgrounded client holds no connection and does not retry.
     public func disconnectAll() async {
         for row in rows {
+            links[row.id]?.dropped()
             await connector.disconnect(row.id)
         }
     }
 
+    /// A live connection ended on its own: the host is offline until the next connect (reconnect is story 2.3).
+    private func connectionEnded(_ hostID: String) {
+        guard let row = rows.first(where: { $0.id == hostID }), case .connected = row.status else { return }
+        set(hostID, .offline)
+    }
+
     /// Settings → Remove (or "Pair again" on the revoked screen): deletes only this host's pin and cache.
     public func remove(_ hostID: String) async {
+        links[hostID]?.dropped()
         await connector.disconnect(hostID)
         do {
             try directory.removeHost(hostID)
@@ -247,12 +284,15 @@ public actor RemoteHostConnector: HostConnector {
     private let identity: TLSIdentity
     private let pins: PairedHostStore
     private let appVersion: String
+    private let discovery: HostDiscovery?
     private var connections: [String: HostConnection] = [:]
 
-    public init(identity: TLSIdentity, pins: PairedHostStore, appVersion: String) {
+    /// - Parameter discovery: Bonjour services of paired hosts, added to each host's address race.
+    public init(identity: TLSIdentity, pins: PairedHostStore, appVersion: String, discovery: HostDiscovery? = nil) {
         self.identity = identity
         self.pins = pins
         self.appVersion = appVersion
+        self.discovery = discovery
     }
 
     public func connect(_ host: PairedHost) async -> HostStatus {
@@ -263,7 +303,8 @@ public actor RemoteHostConnector: HostConnector {
         guard let pin = try? pins.pin(for: host.hostID) else { return .offline }
         let connection = HostConnection(deviceID: identity.id, appVersion: appVersion)
         do {
-            let welcome = try await connection.connect(to: host, pin: pin, identity: identity)
+            let services = discovery?.endpoint(for: host.hostID).map { [$0] } ?? []
+            let welcome = try await connection.connect(to: host, pin: pin, identity: identity, services: services)
             connections[host.hostID] = connection
             // The host's current display name wins over the one stored at pairing (a renamed Mac).
             if let name = welcome.hostName { _ = try? pins.rename(host.hostID, to: name) }
@@ -277,6 +318,11 @@ public actor RemoteHostConnector: HostConnector {
 
     public func disconnect(_ hostID: String) async {
         await connections.removeValue(forKey: hostID)?.disconnect()
+    }
+
+    public func liveConnection(_ hostID: String) async -> HostConnection? {
+        guard let connection = connections[hostID], await connection.isConnected else { return nil }
+        return connection
     }
 }
 

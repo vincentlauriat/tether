@@ -111,3 +111,13 @@ import Testing
         #expect(PairingProof.randomBytes() != PairingProof.randomBytes())
     }
 }
+
+@Suite struct HostServiceTXTTests {
+    @Test func theRecordNamesTheHostAndOnlyPairedHostsMatch() {
+        let record = HostServiceTXT.record(hostID: "abcdefghijklmnopqrstuvwx23")
+        #expect(record == ["id": "abcdefghijklmnopqrstuvwx23"])
+        #expect(HostServiceTXT.pairedHostID(in: record, paired: ["abcdefghijklmnopqrstuvwx23"]) == "abcdefghijklmnopqrstuvwx23")
+        #expect(HostServiceTXT.pairedHostID(in: record, paired: ["other"]) == nil, "an unpaired host is never dialled")
+        #expect(HostServiceTXT.pairedHostID(in: [:], paired: ["abcdefghijklmnopqrstuvwx23"]) == nil, "no id, no dial")
+    }
+}

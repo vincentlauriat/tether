@@ -25,6 +25,11 @@ When this document and the code disagree, that is a bug in one of them; `Message
   completes the handshake with an unknown device certificate. Such a connection skips `Hello`: its first and only
   client frame is `PairComplete`, answered by `PairAccepted` or `Error(pair.failed)`, after which the host closes it.
   Any other frame gets `Error(auth.unauthorized, fatal)`; so does `PairComplete` on any other connection.
+- Discovery and address racing (E02 story 2.2): the host advertises `_tether._tcp` over Bonjour with the TXT record
+  `id=<host_id>` (keys not listed here are ignored). A client dials a discovered service only when its `id` is a
+  paired host, and pins that host's SPKI like any stored address; services of other hosts are never contacted
+  (AD-19). A client browses only while in the foreground (AD-5). It races its stored addresses, then the matching
+  service, 250 ms apart; the first pinned handshake wins and the attempts still in flight are cancelled.
 
 ## 2. Framing
 

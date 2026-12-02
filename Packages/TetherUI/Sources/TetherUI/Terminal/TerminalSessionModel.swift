@@ -39,7 +39,13 @@ public final class TerminalSessionModel {
         }
     }
 
+    /// Most bytes held while the link is not live (EXPERIENCE.md, connection states: input is held). Story 2.3 shows
+    /// the queue and refuses over the cap with a haptic; here the excess is dropped.
+    public static let heldInputLimit = 256
+
     public let sessionID: WireID
+    /// The host's display name, for "Connecting to {host}…".
+    public let hostName: String
     public private(set) var session: SessionInfo
     public private(set) var link: LinkState = .connecting
     public private(set) var exit: Exit?
@@ -50,10 +56,13 @@ public final class TerminalSessionModel {
     @ObservationIgnored private var isOpen = false
     /// The size the host last got from this window, to skip repeats of the same size.
     @ObservationIgnored private var sentSize: (columns: Int, rows: Int)?
+    /// Typed while the link was not live; sent, in order, once it is.
+    @ObservationIgnored private var heldInput: [UInt8] = []
 
     public init(session: SessionInfo, surface: any TerminalSurface, control: any TerminalSessionControl,
-                now: @escaping @MainActor () -> Date = { Date() }) {
+                hostName: String = "the host", now: @escaping @MainActor () -> Date = { Date() }) {
         sessionID = session.sessionID
+        self.hostName = hostName
         self.session = session
         self.surface = surface
         self.control = control
@@ -65,7 +74,7 @@ public final class TerminalSessionModel {
 
     /// The window title: the session's name, else its working directory.
     public var title: String {
-        session.name ?? session.cwd.map { ($0 as NSString).lastPathComponent } ?? "Session"
+        session.displayTitle
     }
 
     /// "Exited with status 1 at 14:02" once the session has ended.
@@ -83,7 +92,7 @@ public final class TerminalSessionModel {
     public var capsuleText: String? {
         switch link {
         case .live: nil
-        case .connecting: "Connecting to the host…"
+        case .connecting: "Connecting to \(hostName)…"
         case .reconnecting: "Reconnecting…"
         }
     }
@@ -103,6 +112,7 @@ public final class TerminalSessionModel {
     public func close() {
         guard isOpen else { return }
         isOpen = false
+        heldInput = []
         surface.onInput = nil
         surface.onResize = nil
         control?.detach(self)
@@ -181,10 +191,20 @@ public final class TerminalSessionModel {
         link = .live
         let size = surface.size
         sendSize(columns: size.columns, rows: size.rows, force: true)
+        if !heldInput.isEmpty {
+            let held = heldInput
+            heldInput = []
+            control?.sendInput(held, to: sessionID)
+        }
     }
 
     private func typed(_ bytes: [UInt8]) {
         guard exit == nil, !bytes.isEmpty else { return }
+        guard link == .live else {
+            // Held until the link is live, so nothing typed during Connecting/Reconnecting reorders or is lost.
+            heldInput += bytes.prefix(max(Self.heldInputLimit - heldInput.count, 0))
+            return
+        }
         control?.sendInput(bytes, to: sessionID)
     }
 
@@ -200,13 +220,7 @@ public final class TerminalSessionModel {
             refresh(nil)
             return
         }
-        if let state = update.state { session.state = state }
-        if let name = update.name { session.name = name }
-        if let cwd = update.cwd { session.cwd = cwd }
-        if let cols = update.cols { session.cols = cols }
-        if let rows = update.rows { session.rows = rows }
-        if let reason = update.exitReason { session.exitReason = reason }
-        if let code = update.exitCode { session.exitCode = code }
+        session = session.applying(update)
         guard session.state == .exited else { return }
         if exit == nil {
             exit = Exit(code: session.exitCode, at: now())

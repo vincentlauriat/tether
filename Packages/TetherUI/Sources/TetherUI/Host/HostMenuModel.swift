@@ -180,20 +180,11 @@ public final class HostMenuModel {
             return
         }
         guard let index = sessions.firstIndex(where: { $0.sessionID == update.sessionID }) else { return }
-        var session = sessions[index]
-        if let state = update.state { session.state = state }
-        if let name = update.name { session.name = name }
-        if let cwd = update.cwd { session.cwd = cwd }
-        if let kind = update.agentKind { session.agentKind = kind }
-        if let agentState = update.agentState { session.agentState = agentState }
-        if let exitReason = update.exitReason { session.exitReason = exitReason }
-        if let exitCode = update.exitCode { session.exitCode = exitCode }
-        if let hookSilent = update.hookSilent { session.hookSilent = hookSilent }
-        sessions[index] = session
+        sessions[index] = sessions[index].applying(update)
         sessions = Self.ordered(sessions)
     }
 
-    private static func ordered(_ list: [SessionInfo]) -> [SessionInfo] {
+    static func ordered(_ list: [SessionInfo]) -> [SessionInfo] {
         list.sorted { lhs, rhs in
             let lhsLive = lhs.state != .exited
             let rhsLive = rhs.state != .exited

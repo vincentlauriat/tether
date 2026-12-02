@@ -28,6 +28,8 @@ import TetherCore
     func reset() { resets += 1 }
     func clearLocalView() { clears += 1 }
     func text() -> String { "screen text" }
+    var keys: [TerminalKey] = []
+    func send(key: TerminalKey) { keys.append(key) }
 }
 
 @MainActor final class FakeTerminalControl: TerminalSessionControl {
@@ -89,9 +91,21 @@ import TetherCore
         surface.onResize?(120, 40)
         surface.onResize?(120, 40)
         model.focused()
-        #expect(control.calls == [.attach(info.sessionID), .input(Array("x".utf8)), .resize(80, 24),
+        #expect(control.calls == [.attach(info.sessionID), .resize(80, 24), .input(Array("x".utf8)),
                                   .input(Array("ls\r".utf8)), .resize(120, 40), .resize(80, 24)],
-                "input goes out at once; resize waits for live, repeats are skipped, focus always re-sends")
+                "input is held until live, then sent in order; resize waits for live, repeats are skipped, focus re-sends")
+    }
+
+    @Test func heldInputIsCappedAndNamesTheHost() {
+        let model = TerminalSessionModel(session: info, surface: surface, control: control, hostName: "Smoke Mac",
+                                         now: { [clock] in clock })
+        model.open()
+        #expect(model.capsuleText == "Connecting to Smoke Mac…")
+        surface.onInput?(Array(repeating: 0x61, count: 200))
+        surface.onInput?(Array(repeating: 0x62, count: 100))
+        #expect(control.calls == [.attach(info.sessionID)], "nothing leaves while connecting")
+        model.receive(.replay(sessionID: info.sessionID, seq: 0, bytes: Data()))
+        #expect(control.calls.last == .input(Array(repeating: 0x61, count: 200) + Array(repeating: 0x62, count: 56)))
     }
 
     @Test func closeDetachesAndStopsForwarding() {

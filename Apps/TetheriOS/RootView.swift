@@ -37,7 +37,7 @@ struct RootView: View {
             } else if hosts.isEmpty {
                 PairingFlowView(model: pairing) { Task { await app.finishPairing() } }
             } else {
-                HostsView(app: app, hosts: hosts)
+                MainTabs(app: app, hosts: hosts)
                     .sheet(isPresented: Binding(get: { app.isAddingHost }, set: { app.isAddingHost = $0 })) {
                         PairingFlowView(model: pairing, onCancel: { app.isAddingHost = false }) {
                             Task { await app.finishPairing() }
@@ -45,6 +45,31 @@ struct RootView: View {
                     }
             }
         }
+    }
+}
+
+/// The tab shell (EXPERIENCE.md, iPhone): Sessions and Settings. The Inbox tab arrives with approvals (E03).
+struct MainTabs: View {
+    let app: AppModel
+    let hosts: PairedHostsModel
+
+    var body: some View {
+        TabView {
+            Tab("Sessions", systemImage: "terminal") {
+                SessionsView(app: app, hosts: hosts, path: Binding(get: { app.sessionsPath },
+                                                                    set: { app.sessionsPath = $0 }))
+            }
+            Tab("Settings", systemImage: "gearshape") {
+                SettingsView(app: app, hosts: hosts)
+            }
+        }
+        .tabBarMinimizeBehavior(.onScrollDown)
+        #if DEBUG
+        .task {
+            DebugTerminal.loadIfRequested(app)
+            await DebugTerminal.openIfRequested(app)
+        }
+        #endif
     }
 }
 
@@ -94,6 +119,52 @@ struct LockCover: View {
 }
 
 #if DEBUG
+/// Simulator-only path (DEBUG builds), for the terminal e2e: a one-shot file `tmp/tether-debug-terminal.json` in
+/// the app's container names a session and the text to type, `{"session": "<name>", "type": "<text>"}`. The app
+/// opens that session like a row tap, and once the terminal is live types the text through the surface, the path
+/// a keystroke takes (surface → `TerminalSessionModel` → host link). Not compiled into Release builds.
+enum DebugTerminal {
+    static let fileName = "tether-debug-terminal.json"
+
+    struct Script: Decodable, Sendable {
+        var session: String
+        var type: String
+    }
+
+    @MainActor static func loadIfRequested(_ app: AppModel) {
+        let file = FileManager.default.temporaryDirectory.appending(path: fileName)
+        guard let data = try? Data(contentsOf: file) else { return }
+        try? FileManager.default.removeItem(at: file)
+        app.debugScript = try? JSONDecoder().decode(Script.self, from: data)
+    }
+
+    /// Waits (up to 60 s) for the named session to be listed, then pushes its terminal.
+    @MainActor static func openIfRequested(_ app: AppModel) async {
+        for _ in 0..<240 {
+            guard let script = app.debugScript, let hosts = app.hosts else { return }
+            for row in hosts.rows {
+                if let link = hosts.link(row.id), link.isLive,
+                   let session = link.sessions.first(where: { $0.name == script.session }) {
+                    app.sessionsPath = [SessionRoute(hostID: row.id, session: session)]
+                    return
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+    }
+
+    /// The terminal went live: type the script's text once. It waits a moment, as a person would: input sent while
+    /// the surface is still drawing the replay counts as a replayed answer and is dropped (`feedHistory`).
+    @MainActor static func typeIfRequested(_ app: AppModel, into surface: (any TerminalSurface)?) {
+        guard let text = app.debugScript?.type, let surface else { return }
+        app.debugScript = nil
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(500))
+            surface.send(key: .text(text))
+        }
+    }
+}
+
 /// Simulator-only path (DEBUG builds): the simulator has no camera, so a harness drops the scanned text in a one-shot
 /// file, `tmp/tether-debug-pairing-uri` in the app's container; the app reads it, deletes it, and pairs with it.
 /// (Not the launch environment: the simulator's launch services log the child environment, code included.)

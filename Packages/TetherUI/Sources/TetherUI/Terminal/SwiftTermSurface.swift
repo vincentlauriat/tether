@@ -2,12 +2,13 @@ import Foundation
 import SwiftTerm
 #if os(macOS)
 import AppKit
+#elseif os(iOS)
+import UIKit
 #endif
 
 /// `TerminalSurface` over SwiftTerm. This is the only client file allowed to import SwiftTerm (AD-15).
 ///
-/// On macOS it wraps SwiftTerm's `TerminalView`, so the grid takes its size from the view's frame. On iOS it is
-/// still headless until E02 builds the iOS terminal view.
+/// On macOS and iOS it wraps SwiftTerm's `TerminalView`, so the grid takes its size from the view's frame.
 @MainActor
 public final class SwiftTermSurface: TerminalSurface {
     public var onInput: (@MainActor ([UInt8]) -> Void)?
@@ -82,6 +83,10 @@ public final class SwiftTermSurface: TerminalSurface {
         set { terminalView.optionAsMetaKey = newValue }
     }
 
+    public func send(key: TerminalKey) {
+        Self.send(key, to: terminalView)
+    }
+
     private func apply(_ theme: TerminalTheme) {
         terminalView.installColors(theme.ansi.map(Self.color))
         terminalView.nativeBackgroundColor = Self.nsColor(theme.background)
@@ -104,45 +109,159 @@ public final class SwiftTermSurface: TerminalSurface {
         SwiftTerm.Color(red: UInt16(rgb.red) * 257, green: UInt16(rgb.green) * 257, blue: UInt16(rgb.blue) * 257)
     }
     #else
-    private let terminal: Terminal
-    private let delegate = HeadlessDelegate()
+    private let terminalView: TerminalView
+    private let delegate = ViewDelegate()
+    fileprivate var historyDepth = 0
+    private var modifierObservers: [any NSObjectProtocol] = []
 
-    public init(columns: Int = 80, rows: Int = 24, fontSize: Double = TerminalFontSize.macDefault) {
+    public init(columns: Int = 80, rows: Int = 24, fontSize: Double = TerminalFontSize.phoneDefault) {
         self.fontSize = TerminalFontSize.clamped(fontSize)
-        terminal = Terminal(delegate: delegate, options: TerminalOptions(cols: columns, rows: rows))
+        terminalView = TerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 480),
+                                    font: Self.font(size: self.fontSize),
+                                    options: TerminalOptions(cols: columns, rows: rows))
+        delegate.surface = self
+        terminalView.terminalDelegate = delegate
+        terminalView.optionAsMetaKey = true
+        // The accessory bar is the app's (EXPERIENCE.md); none until the app installs it.
+        terminalView.inputAccessoryView = nil
+        let center = NotificationCenter.default
+        for name in [Notification.Name.terminalViewControlModifierReset, .terminalViewMetaModifierReset] {
+            modifierObservers.append(center.addObserver(forName: name, object: terminalView, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.onModifierReset?() }
+            })
+        }
+        apply(theme)
     }
 
+    isolated deinit {
+        for observer in modifierObservers { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    public var view: UIView { terminalView }
+
     public var size: (columns: Int, rows: Int) {
-        (terminal.cols, terminal.rows)
+        let dimensions = terminalView.terminalDimensions
+        return (dimensions.cols, dimensions.rows)
     }
 
     public func feed(_ bytes: [UInt8]) {
-        terminal.feed(byteArray: bytes)
+        terminalView.feed(byteArray: bytes[...])
     }
 
     public func feedHistory(_ bytes: [UInt8]) {
-        terminal.feed(byteArray: bytes)
+        historyDepth += 1
+        terminalView.feed(byteArray: bytes[...])
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.historyDepth -= 1 }
+        }
     }
 
     public func reset() {
-        terminal.resetToInitialState()
+        terminalView.resetToInitialState()
+        terminalView.clearScrollback()
     }
 
     public func clearLocalView() {
-        terminal.feed(text: "\u{1b}[H\u{1b}[2J")
+        terminalView.feed(text: "\u{1b}[H\u{1b}[2J")
+        terminalView.clearScrollback()
     }
 
     public func text() -> String {
-        String(decoding: terminal.getBufferAsData(kind: .normal), as: UTF8.self)
+        String(decoding: terminalView.getBufferAsData(kind: .normal), as: UTF8.self)
     }
 
-    public var theme: TerminalTheme = .day
-    public var fontSize: Double
-    public var optionAsMeta = true
+    public var theme: TerminalTheme = .day {
+        didSet { apply(theme) }
+    }
+
+    public var fontSize: Double {
+        didSet {
+            let clamped = TerminalFontSize.clamped(fontSize)
+            if clamped != fontSize { fontSize = clamped; return }
+            terminalView.font = Self.font(size: fontSize)
+        }
+    }
+
+    public var optionAsMeta: Bool {
+        get { terminalView.optionAsMetaKey }
+        set { terminalView.optionAsMetaKey = newValue }
+    }
+
+    public func send(key: TerminalKey) {
+        Self.send(key, to: terminalView)
+    }
+
+    public var inputAccessory: UIView? {
+        get { terminalView.inputAccessoryView }
+        set {
+            terminalView.inputAccessoryView = newValue
+            if terminalView.isFirstResponder { terminalView.reloadInputViews() }
+        }
+    }
+
+    public var controlModifier: Bool {
+        get { terminalView.controlModifier }
+        set { terminalView.controlModifier = newValue }
+    }
+
+    public var metaModifier: Bool {
+        get { terminalView.metaModifier }
+        set { terminalView.metaModifier = newValue }
+    }
+
+    public var onModifierReset: (@MainActor () -> Void)?
+
+    public func paste() {
+        terminalView.paste(nil)
+    }
+
+    public func setKeyboardVisible(_ visible: Bool) {
+        if visible {
+            _ = terminalView.becomeFirstResponder()
+        } else {
+            _ = terminalView.resignFirstResponder()
+        }
+    }
+
+    private func apply(_ theme: TerminalTheme) {
+        terminalView.installColors(theme.ansi.map(Self.color))
+        // SwiftTerm paints the default background through the layer (the view itself stays non-opaque); the canvas
+        // behind it is opaque in the same colour (DESIGN.md: the terminal canvas is always opaque).
+        terminalView.nativeBackgroundColor = Self.uiColor(theme.background)
+        terminalView.layer.backgroundColor = Self.uiColor(theme.background).cgColor
+        terminalView.nativeForegroundColor = Self.uiColor(theme.foreground)
+        terminalView.caretColor = Self.uiColor(theme.cursor)
+        terminalView.selectedTextBackgroundColor = Self.uiColor(theme.selection)
+    }
+
+    /// SF Mono through the system monospaced design: nothing bundled (UXD-5).
+    private static func font(size: Double) -> UIFont {
+        UIFont.monospacedSystemFont(ofSize: size, weight: .regular)
+    }
+
+    private static func uiColor(_ rgb: TerminalRGB) -> UIColor {
+        UIColor(red: CGFloat(rgb.red) / 255, green: CGFloat(rgb.green) / 255, blue: CGFloat(rgb.blue) / 255, alpha: 1)
+    }
+
+    private static func color(_ rgb: TerminalRGB) -> SwiftTerm.Color {
+        SwiftTerm.Color(red: UInt16(rgb.red) * 257, green: UInt16(rgb.green) * 257, blue: UInt16(rgb.blue) * 257)
+    }
     #endif
+
+    /// Arrows through SwiftTerm, so they follow the cursor-key mode the program set.
+    private static func send(_ key: TerminalKey, to view: TerminalView) {
+        switch key {
+        case .escape: view.send([0x1B])
+        case .tab: view.send([0x09])
+        case .up: view.sendKeyUp()
+        case .down: view.sendKeyDown()
+        case .left: view.sendKeyLeft()
+        case .right: view.sendKeyRight()
+        case .text(let text): view.send(txt: text)
+        }
+    }
 }
 
-#if os(macOS)
 @MainActor
 private final class ViewDelegate: TerminalViewDelegate {
     weak var surface: SwiftTermSurface?
@@ -165,8 +284,3 @@ private final class ViewDelegate: TerminalViewDelegate {
     func scrolled(source: TerminalView, position: Double) {}
     func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
 }
-#else
-private final class HeadlessDelegate: TerminalDelegate {
-    func send(source: Terminal, data: ArraySlice<UInt8>) {}
-}
-#endif

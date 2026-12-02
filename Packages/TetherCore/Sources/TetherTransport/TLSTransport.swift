@@ -223,9 +223,17 @@ public enum TLSClient {
     public static func connect(host: String, port: UInt16, identity: TLSIdentity, hostPin: Data,
                                timeout: Duration = .seconds(10)) async throws(TLSTransportError) -> TLSConnection {
         guard let nwPort = NWEndpoint.Port(rawValue: port) else { throw .handshake("invalid port \(port)") }
+        return try await connect(to: .hostPort(host: NWEndpoint.Host(host), port: nwPort), identity: identity,
+                                 hostPin: hostPin, timeout: timeout)
+    }
+
+    /// Connects to `endpoint` (an address, or a Bonjour service the caller already matched to a paired host),
+    /// pinning `hostPin` like `connect(host:port:)`. Cancelling the calling task cancels the attempt at once.
+    public static func connect(to endpoint: NWEndpoint, identity: TLSIdentity, hostPin: Data,
+                               timeout: Duration = .seconds(10)) async throws(TLSTransportError) -> TLSConnection {
         let queue = DispatchQueue(label: "fr.lauriat.tether.tls-client")
         let parameters = try MutualTLS.parameters(identity: identity, queue: queue) { $0 == hostPin }
-        let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: parameters)
+        let connection = NWConnection(to: endpoint, using: parameters)
         let waiter = ReadyWaiter()
         connection.stateUpdateHandler = { state in
             switch state {
@@ -238,10 +246,14 @@ public enum TLSClient {
         }
         let seconds = Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
         do {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                waiter.install(continuation)
-                connection.start(queue: queue)
-                queue.asyncAfter(deadline: .now() + seconds) { waiter.finish(.failure(.timeout)) }
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                    waiter.install(continuation)
+                    connection.start(queue: queue)
+                    queue.asyncAfter(deadline: .now() + seconds) { waiter.finish(.failure(.timeout)) }
+                }
+            } onCancel: {
+                connection.cancel()
             }
         } catch {
             connection.stateUpdateHandler = nil
@@ -249,6 +261,10 @@ public enum TLSClient {
             throw (error as? TLSTransportError) ?? .handshake("\(error)")
         }
         connection.stateUpdateHandler = nil
+        guard !Task.isCancelled else {
+            connection.cancel()
+            throw .handshake("cancelled")
+        }
         return TLSConnection(connection: connection, peerPin: hostPin)
     }
 }
@@ -274,14 +290,19 @@ public final class TLSListener: @unchecked Sendable {
         public var advertise: Bool
         /// A connection not established by then is cancelled.
         public var handshakeTimeout: Duration
+        /// The Bonjour TXT record (`id=<host_id>`, tsp-v1 §1), so a client dials only the services of hosts it is
+        /// paired with.
+        public var txtRecord: [String: String]
 
         public init(port: UInt16 = TetherConstants.tspPort, loopbackOnly: Bool = false, serviceName: String? = nil,
-                    advertise: Bool = true, handshakeTimeout: Duration = .seconds(10)) {
+                    advertise: Bool = true, handshakeTimeout: Duration = .seconds(10),
+                    txtRecord: [String: String] = [:]) {
             self.port = port
             self.loopbackOnly = loopbackOnly
             self.serviceName = serviceName
             self.advertise = advertise
             self.handshakeTimeout = handshakeTimeout
+            self.txtRecord = txtRecord
         }
     }
 
@@ -348,7 +369,8 @@ public final class TLSListener: @unchecked Sendable {
         }
         if configuration.advertise {
             listener.service = NWListener.Service(name: configuration.serviceName,
-                                                  type: TetherConstants.bonjourServiceType)
+                                                  type: TetherConstants.bonjourServiceType,
+                                                  txtRecord: NWTXTRecord(configuration.txtRecord))
         }
         let serviceContinuation = serviceContinuation
         listener.serviceRegistrationUpdateHandler = { change in

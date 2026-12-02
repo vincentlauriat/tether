@@ -59,6 +59,8 @@ public struct TerminalTheme: Sendable, Equatable {
 public enum TerminalFontSize {
     public static let range: ClosedRange<Double> = 9...28
     public static let macDefault: Double = 13
+    /// iPhone and iPad: 80 columns of 12 pt SF Mono do not fit a phone; the owner pinches to change it (story 2.4).
+    public static let phoneDefault: Double = 12
 
     public static func clamped(_ size: Double) -> Double {
         min(max(size, range.lowerBound), range.upperBound)

@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import os
 import TetherCore
 import TetherTransport
@@ -100,7 +101,7 @@ public actor HostConnection {
 
     private enum Endpoint {
         case unix(String)
-        case remote(PairedHost, pin: Data, identity: TLSIdentity)
+        case remote(PairedHost, pin: Data, identity: TLSIdentity, services: [NWEndpoint])
     }
 
     private enum Handshake {
@@ -155,7 +156,8 @@ public actor HostConnection {
         return try await start(socket, deviceID: deviceID, resume: resume)
     }
 
-    /// Dials a paired host over mutual TLS 1.3 (AD-5, AD-9): races its stored addresses pinning `pin`, presents
+    /// Dials a paired host over mutual TLS 1.3 (AD-5, AD-9): races its stored addresses (then `services`, the
+    /// Bonjour services `HostDiscovery` matched to this host) pinning `pin`, presents
     /// `identity`, sends `Hello` with `identity.id` and accepts only a `Welcome` whose `host_id` is `host.hostID`.
     ///
     /// - Throws: `unreachable` when no address completes the handshake; `refusedByHost` when the host ends the
@@ -163,17 +165,18 @@ public actor HostConnection {
     ///   `wrongHost` on another `host_id`.
     @discardableResult
     public func connect(to host: PairedHost, pin: Data, identity: TLSIdentity, resume: [ResumeCursor] = [],
-                        stagger: Duration = AddressRace.stagger,
+                        services: [NWEndpoint] = [], stagger: Duration = AddressRace.stagger,
                         timeout: Duration = .seconds(10)) async throws(HostConnectionError) -> Welcome {
         guard socket == nil else { throw .alreadyConnected }
         let connection: TLSConnection
         do {
-            connection = try await AddressRace.connect(addresses: host.addresses, port: host.port, identity: identity,
-                                                       hostPin: pin, stagger: stagger, timeout: timeout)
+            connection = try await AddressRace.connect(addresses: host.addresses, port: host.port, services: services,
+                                                       identity: identity, hostPin: pin, stagger: stagger,
+                                                       timeout: timeout)
         } catch {
             throw .unreachable
         }
-        endpoint = .remote(host, pin: pin, identity: identity)
+        endpoint = .remote(host, pin: pin, identity: identity, services: services)
         expectedHostID = host.hostID
         do {
             return try await start(connection, deviceID: identity.id, resume: resume)
@@ -219,8 +222,8 @@ public actor HostConnection {
         switch endpoint {
         case .unix(let socketPath):
             return try await connect(socketPath: socketPath, resume: resume)
-        case .remote(let host, let pin, let identity):
-            return try await connect(to: host, pin: pin, identity: identity, resume: resume)
+        case .remote(let host, let pin, let identity, let services):
+            return try await connect(to: host, pin: pin, identity: identity, resume: resume, services: services)
         }
     }
 

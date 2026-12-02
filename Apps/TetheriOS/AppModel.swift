@@ -16,13 +16,23 @@ final class AppModel {
     let pairing: DevicePairingModel?
     let hosts: PairedHostsModel?
     let lock: AppLockModel
+    /// Bonjour services of paired Macs (foreground only, AD-5).
+    let discovery: HostDiscovery
     /// The pairing flow is on screen as a sheet (Settings → Add Mac, or Pair again).
     var isAddingHost = false
+    /// The Sessions stack (the open terminal).
+    var sessionsPath: [SessionRoute] = []
+    #if DEBUG
+    /// The terminal e2e's script (DEBUG builds only; see `DebugTerminal`).
+    var debugScript: DebugTerminal.Script?
+    #endif
 
     /// "iPhone" or "iPad", for "This {device} was removed from {host}."
     let deviceKind = UIDevice.current.model
 
     init(identity: Result<TLSIdentity, TLSIdentityError>, store: PairedHostStore, defaults: UserDefaults) {
+        let discovery = HostDiscovery()
+        self.discovery = discovery
         lock = AppLockModel(defaults: defaults, authenticate: { await AppModel.authenticateOwner() })
         switch identity {
         case .success(let identity):
@@ -33,7 +43,7 @@ final class AppModel {
             let pairing = DevicePairingModel(service: service, camera: SystemCamera())
             let hosts = PairedHostsModel(directory: store,
                                          connector: RemoteHostConnector(identity: identity, pins: store,
-                                                                        appVersion: version))
+                                                                        appVersion: version, discovery: discovery))
             self.pairing = pairing
             self.hosts = hosts
             // The new host joins the list on "Continue" (`finishPairing`), so "Paired with {host}" stays on screen.
@@ -59,6 +69,9 @@ final class AppModel {
 
     /// Back in the foreground: Face ID first if required (connections run behind the cover), then dial the hosts.
     func becameActive() async {
+        if let hosts {
+            discovery.start(paired: Set(hosts.rows.filter { $0.status != .revoked }.map(\.id)))
+        }
         async let unlock: Void = lock.didBecomeActive()
         async let connect: Void = hosts?.connectAll() ?? ()
         _ = await (unlock, connect)
@@ -67,6 +80,7 @@ final class AppModel {
     /// AD-5: a backgrounded client holds no connection and does not reconnect.
     func enteredBackground() async {
         lock.didEnterBackground()
+        discovery.stop()
         await hosts?.disconnectAll()
     }
 

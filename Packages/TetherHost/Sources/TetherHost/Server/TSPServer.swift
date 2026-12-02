@@ -176,7 +176,8 @@ public actor TSPServer {
             pairingOpen: { window?.isOpen() ?? false },
             configuration: .init(port: remote.port, loopbackOnly: remote.loopbackOnly,
                                  serviceName: remote.serviceName, advertise: remote.advertise,
-                                 handshakeTimeout: remote.handshakeTimeout))
+                                 handshakeTimeout: remote.handshakeTimeout,
+                                 txtRecord: HostServiceTXT.record(hostID: remote.identity.id)))
         remoteListener = listener
         let port: UInt16
         do {

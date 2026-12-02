@@ -1,6 +1,14 @@
 #if os(macOS)
 import AppKit
+#elseif os(iOS)
+import UIKit
 #endif
+
+/// A key the app sends on the owner's behalf (iOS accessory bar). Arrows follow the terminal's cursor-key mode.
+public enum TerminalKey: Sendable, Equatable {
+    case escape, tab, up, down, left, right
+    case text(String)
+}
 
 /// Engine-neutral terminal view used by both clients (AD-15): feed bytes, reset, size, the input and resize
 /// callbacks, theme, font size and a clipboard (OSC 52) hook. Only `SwiftTermSurface` implements it.
@@ -38,8 +46,26 @@ public protocol TerminalSurface: AnyObject {
     /// Option sends Meta (Esc prefix) instead of composing characters.
     var optionAsMeta: Bool { get set }
 
+    /// Sends `key` as if typed: the bytes come back through `onInput`.
+    func send(key: TerminalKey)
+
     #if os(macOS)
     /// The view to put in a window.
     var view: NSView { get }
+    #elseif os(iOS)
+    /// The view to put on screen; it takes the software keyboard when it becomes first responder.
+    var view: UIView { get }
+    /// Shown above the software keyboard (the accessory bar); `nil` hides it (hardware keyboard).
+    var inputAccessory: UIView? { get set }
+    /// Ctrl applies to the next typed character only, then resets (`onModifierReset`).
+    var controlModifier: Bool { get set }
+    /// Alt (Meta, an Esc prefix) applies to the next typed character only, then resets.
+    var metaModifier: Bool { get set }
+    /// A one-shot modifier was consumed by a typed character.
+    var onModifierReset: (@MainActor () -> Void)? { get set }
+    /// Pastes the system clipboard (bracketed when the program asked for it).
+    func paste()
+    /// Shows (true) or dismisses (false) the software keyboard.
+    func setKeyboardVisible(_ visible: Bool)
     #endif
 }
