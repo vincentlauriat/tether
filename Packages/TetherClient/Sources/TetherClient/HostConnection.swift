@@ -43,9 +43,12 @@ public enum HostConnectionError: Error, Sendable, Equatable {
     case transport(UnixSocketError)
     /// Remote: no stored address completed a mutual-TLS handshake with the pinned host (offline, or another host).
     case unreachable
-    /// Remote: the pinned host completed the handshake, then refused this device before `Welcome` (closed the
-    /// connection, or answered `auth.unauthorized`): the device was removed on the Mac (pairing-v1 §7).
+    /// Remote: the pinned host refused this device's certificate (its TLS alert after the TLS 1.3 handshake, or an
+    /// `auth.unauthorized` answer): the device was removed on the Mac (pairing-v1 §7). A connection that merely
+    /// closes before `Welcome` (Mac asleep, tetherd restarting, network switch) is `connectionClosed`, not this.
     case refusedByHost
+    /// No `Welcome` arrived within the handshake deadline.
+    case timedOut
     /// Remote: `Welcome.host_id` is not the pinned host's id.
     case wrongHost
 }
@@ -53,10 +56,25 @@ public enum HostConnectionError: Error, Sendable, Equatable {
 /// A byte stream `HostConnection` can queue frames on without waiting (Unix socket or mutual TLS).
 protocol FrameChannel: TSPByteStream {
     func send(_ data: Data)
+    /// The peer refused this client's identity (a TLS alert), once `read()` has ended.
+    var refusedByPeer: Bool { get }
+    /// What kind of address the connection reached.
+    var addressKind: AddressKind { get }
 }
 
-extension UnixSocketConnection: FrameChannel {}
-extension TLSConnection: FrameChannel {}
+extension UnixSocketConnection: FrameChannel {
+    var refusedByPeer: Bool { false }
+    var addressKind: AddressKind { .loopback }
+}
+
+extension TLSConnection: FrameChannel {
+    var refusedByPeer: Bool {
+        if case .tlsAlert = end { return true }
+        return false
+    }
+
+    var addressKind: AddressKind { remoteEndpoint.map(AddressKind.init(endpoint:)) ?? .lan }
+}
 
 /// The client's connection to a host (AD-3): the local Unix socket (the Mac app) or mutual TLS 1.3 to a paired host
 /// (the iPhone, `connect(to:pin:identity:)`).
@@ -79,6 +97,25 @@ public actor HostConnection {
     public static let ackInterval: Duration = .milliseconds(250)
     public static let ackBytes: UInt64 = 256 * 1024
 
+    /// AD-5 liveness: a `Ping` every `ping`; a link that has received nothing for `dead` is closed (a half-open TCP
+    /// connection after a network change or a Mac gone to sleep never reports an error by itself).
+    public struct Liveness: Sendable {
+        public var ping: Duration
+        public var dead: Duration
+        /// Longest wait for `Welcome` after `Hello`.
+        public var handshake: Duration
+
+        public init(ping: Duration = .seconds(10), dead: Duration = .seconds(25), handshake: Duration = .seconds(10)) {
+            self.ping = ping
+            self.dead = dead
+            self.handshake = handshake
+        }
+
+        public static let standard = Liveness()
+    }
+
+    public nonisolated let liveness: Liveness
+
     private nonisolated let eventsContinuation: AsyncStream<ClientEvent>.Continuation
     private let logger = Logger(subsystem: TetherConstants.logSubsystem, category: "client")
 
@@ -98,6 +135,10 @@ public actor HostConnection {
     public private(set) var welcome: Welcome?
     /// Frames that started past the rendered offset (protocol errors); tests expect 0.
     public private(set) var gapCount = 0
+    /// The kind of address the current (or last) connection reached (OKR-2 metrics: LAN or Tailscale).
+    public private(set) var addressKind: AddressKind?
+    /// When the current connection last received a byte.
+    private var lastReceived: ContinuousClock.Instant = .now
 
     private enum Endpoint {
         case unix(String)
@@ -125,10 +166,12 @@ public actor HostConnection {
         var lowestUnacked: UInt64 { unacked.first?.seq ?? inSeq }
     }
 
-    public init(port: UInt16 = TetherConstants.tspPort, deviceID: String = "local", appVersion: String = "0.1.0") {
+    public init(port: UInt16 = TetherConstants.tspPort, deviceID: String = "local", appVersion: String = "0.1.0",
+                liveness: Liveness = .standard) {
         self.port = port
         self.deviceID = deviceID
         self.appVersion = appVersion
+        self.liveness = liveness
         (events, eventsContinuation) = AsyncStream.makeStream(of: ClientEvent.self)
     }
 
@@ -138,6 +181,9 @@ public actor HostConnection {
     }
 
     public var isConnected: Bool { socket != nil }
+
+    /// True once `connect` has succeeded at least once: `reconnect()` knows where to go.
+    public var hasEndpoint: Bool { endpoint != nil }
 
     // MARK: - Connection
 
@@ -180,8 +226,6 @@ public actor HostConnection {
         expectedHostID = host.hostID
         do {
             return try await start(connection, deviceID: identity.id, resume: resume)
-        } catch .connectionClosed {
-            throw .refusedByHost
         } catch .rejected(let error) where error.code == TetherError.unauthorized.wireCode {
             throw .refusedByHost
         }
@@ -193,7 +237,14 @@ public actor HostConnection {
         generation += 1
         let generation = generation
         handshake = .waiting(nil)
+        addressKind = socket.addressKind
+        lastReceived = .now
         tasks.append(Task { await self.readLoop(socket, generation: generation) })
+        let deadline = liveness.handshake
+        tasks.append(Task {
+            try? await Task.sleep(for: deadline)
+            self.handshakeDeadline(generation: generation)
+        })
         for cursor in resume {
             streams[cursor.sessionID, default: StreamState()].resendOnAck = true
         }
@@ -208,23 +259,62 @@ public actor HostConnection {
             throw .connectionClosed
         }
         tasks.append(Task { await self.ackLoop(generation: generation) })
+        tasks.append(Task { await self.livenessLoop(generation: generation) })
         return welcome
     }
 
-    /// Reconnects to the last socket path, resuming every session that was attached: `Hello.resume` carries each
-    /// one's rendered offset and lowest unacked `in_seq`.
-    @discardableResult
-    public func reconnect() async throws(HostConnectionError) -> Welcome {
-        guard let endpoint else { throw .notConnected }
-        let resume = streams.filter(\.value.attached).map { id, stream in
+    /// No `Welcome` within `liveness.handshake`: the attempt fails and the connection closes.
+    private func handshakeDeadline(generation: UInt64) {
+        guard generation == self.generation, case .waiting = handshake else { return }
+        logger.error("closing: no Welcome before the handshake deadline")
+        finishHandshake(.failure(.timedOut))
+        connectionEnded(generation: generation)
+    }
+
+    /// The cursors `Hello.resume` carries: every attached session's rendered offset and lowest unacked `in_seq`.
+    private var resumeCursors: [ResumeCursor] {
+        streams.filter(\.value.attached).map { id, stream in
             ResumeCursor(sessionID: id, outAck: stream.outNext, inNext: stream.lowestUnacked)
         }.sorted { $0.sessionID.string < $1.sessionID.string }
+    }
+
+    /// Reconnects to the last endpoint, resuming every session that was attached (TSP §8): `Hello.resume` stands for
+    /// their `Attach`, unacked input is resent after the host's `InputAck`. `host`/`services` replace the stored
+    /// addresses and Bonjour services (fresh browse results on each attempt).
+    @discardableResult
+    public func reconnect(host newHost: PairedHost? = nil,
+                          services newServices: [NWEndpoint]? = nil) async throws(HostConnectionError) -> Welcome {
+        guard let endpoint else { throw .notConnected }
+        let resume = resumeCursors
         switch endpoint {
         case .unix(let socketPath):
             return try await connect(socketPath: socketPath, resume: resume)
         case .remote(let host, let pin, let identity, let services):
-            return try await connect(to: host, pin: pin, identity: identity, resume: resume, services: services)
+            return try await connect(to: newHost ?? host, pin: pin, identity: identity, resume: resume,
+                                     services: newServices ?? services)
         }
+    }
+
+    /// Seeds a session's cursors from a cached screen (an app relaunch): bytes below `outNext` count as rendered and
+    /// new input is numbered from `inSeq` (the host's `InputAck` corrects it upward). Ignored once the session is
+    /// known on this connection.
+    public func restore(_ sessionID: WireID, outNext: UInt64, inSeq: UInt64 = 0) {
+        guard streams[sessionID] == nil else { return }
+        var stream = StreamState()
+        stream.outNext = outNext
+        stream.ackedOut = outNext
+        stream.inSeq = inSeq
+        streams[sessionID] = stream
+    }
+
+    /// True while `sessionID` is attached on this connection (or rides `Hello.resume` on the next one).
+    public func isAttached(_ sessionID: WireID) -> Bool {
+        streams[sessionID]?.attached ?? false
+    }
+
+    /// The next `in_seq` this client will assign for `sessionID`.
+    public func nextInputSeq(_ sessionID: WireID) -> UInt64 {
+        streams[sessionID]?.inSeq ?? 0
     }
 
     /// Closes the connection. Session state (offsets, unacked input, attachments) is kept for `reconnect()`.
@@ -263,6 +353,8 @@ public actor HostConnection {
     private func readLoop(_ socket: any FrameChannel, generation: UInt64) async {
         var decoder = FrameDecoder()
         reading: while let data = await socket.read() {
+            guard self.generation == generation else { return }
+            lastReceived = .now
             decoder.append(data)
             while true {
                 let message: TSPMessage?
@@ -284,12 +376,13 @@ public actor HostConnection {
 
     private func connectionEnded(generation: UInt64) {
         guard generation == self.generation, let socket else { return }
+        let refused = socket.refusedByPeer
         socket.close()
         self.socket = nil
         for task in tasks { task.cancel() }
         tasks.removeAll()
         if case .waiting = handshake {
-            finishHandshake(.failure(.connectionClosed))
+            finishHandshake(.failure(refused ? .refusedByHost : .connectionClosed))
         }
         let waiters = createWaiters.values
         createWaiters.removeAll()
@@ -384,8 +477,9 @@ public actor HostConnection {
 
     /// `Detach`. Frames already in flight are still rendered (deduplicated by offset).
     public func detach(_ sessionID: WireID) throws(HostConnectionError) {
-        guard socket != nil else { throw .notConnected }
+        // Off the next `Hello.resume` even while disconnected.
         streams[sessionID, default: StreamState()].attached = false
+        guard socket != nil else { throw .notConnected }
         send(.detach(Detach(sessionID: sessionID)))
     }
 
@@ -561,6 +655,22 @@ public actor HostConnection {
             for frame in kept {
                 send(.input(frame))
             }
+        }
+    }
+
+    /// AD-5: pings while connected; closes a link that has been silent past `liveness.dead`.
+    private func livenessLoop(generation: UInt64) async {
+        var pingID: UInt64 = 0
+        while !Task.isCancelled, generation == self.generation {
+            try? await Task.sleep(for: min(liveness.ping, liveness.dead))
+            guard !Task.isCancelled, generation == self.generation, socket != nil else { return }
+            if ContinuousClock.now - lastReceived >= liveness.dead {
+                logger.notice("closing: the host has been silent past the dead-peer timeout")
+                connectionEnded(generation: generation)
+                return
+            }
+            pingID += 1
+            send(.ping(Ping(id: pingID, sentAt: Self.nowMillis())))
         }
     }
 

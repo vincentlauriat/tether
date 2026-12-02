@@ -100,11 +100,14 @@ final class SilentListener: @unchecked Sendable {
         let paired = NWEndpoint.service(name: "Studio", type: "_tether._tcp", domain: "local.", interface: nil)
         let stranger = NWEndpoint.service(name: "Neighbour", type: "_tether._tcp", domain: "local.", interface: nil)
         let anonymous = NWEndpoint.service(name: "Old", type: "_tether._tcp", domain: "local.", interface: nil)
+        let second = NWEndpoint.service(name: "Studio (2)", type: "_tether._tcp", domain: "local.", interface: nil)
         let found = HostDiscovery.pairedServices([
             (endpoint: stranger, txt: ["id": "someoneelse"]),
             (endpoint: anonymous, txt: [:]),
             (endpoint: paired, txt: ["id": "h1"]),
+            (endpoint: second, txt: ["id": "h1"]),
+            (endpoint: paired, txt: ["id": "h1"]),
         ], paired: ["h1", "h2"])
-        #expect(found == ["h1": paired])
+        #expect(found == ["h1": [paired, second]], "every service of a paired host is dialled, once each")
     }
 }

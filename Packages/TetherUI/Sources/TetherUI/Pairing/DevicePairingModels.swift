@@ -303,7 +303,7 @@ public actor RemoteHostConnector: HostConnector {
         guard let pin = try? pins.pin(for: host.hostID) else { return .offline }
         let connection = HostConnection(deviceID: identity.id, appVersion: appVersion)
         do {
-            let services = discovery?.endpoint(for: host.hostID).map { [$0] } ?? []
+            let services = discovery?.endpoints(for: host.hostID) ?? []
             let welcome = try await connection.connect(to: host, pin: pin, identity: identity, services: services)
             connections[host.hostID] = connection
             // The host's current display name wins over the one stored at pairing (a renamed Mac).

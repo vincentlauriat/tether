@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import os
 import TetherCore
 import TetherTransport
@@ -116,8 +117,18 @@ public struct DevicePairing: Sendable {
     }
 
     /// The host's single answer: `PairAccepted`, or `Error(pair.failed)` mapped by the contract's messages (§5).
-    /// A connection that ends without a frame was refused in the handshake: no live code.
+    /// A connection that ends without a frame was refused in the handshake: no live code. A host that stays silent
+    /// past `timeout` is unreachable (the connection is closed, never left waiting).
     private func answer(on connection: TLSConnection) async throws(PairingFailure) -> PairAccepted {
+        let expired = Mutex(false)
+        let timeout = timeout
+        let timer = Task {
+            try? await Task.sleep(for: timeout)
+            guard !Task.isCancelled else { return }
+            expired.withLock { $0 = true }
+            connection.close()
+        }
+        defer { timer.cancel() }
         var decoder = FrameDecoder()
         while let data = await connection.read() {
             decoder.append(data)
@@ -137,6 +148,7 @@ public struct DevicePairing: Sendable {
                 throw .unexpectedAnswer
             }
         }
+        if expired.withLock({ $0 }) { throw .unreachable }
         throw .noLiveCode
     }
 

@@ -117,6 +117,7 @@ public final class TLSConnection: TSPByteStream, @unchecked Sendable {
     public let admission: TLSAdmission
     private let connection: NWConnection
     private let closed = Mutex(false)
+    private let ending = Mutex(TLSEnd.open)
 
     /// Bytes read per `read()` call at most.
     public static let readChunk = 256 * 1024
@@ -130,15 +131,25 @@ public final class TLSConnection: TSPByteStream, @unchecked Sendable {
     /// The peer's `device_id` or `host_id`.
     public var peerID: String { PeerID.of(spkiHash: peerPin) }
 
+    /// How the stream ended, once `read()` has returned `nil`.
+    public var end: TLSEnd { ending.withLock { $0 } }
+
+    /// The address the connection reached (the race winner), when Network.framework reports it.
+    public var remoteEndpoint: NWEndpoint? { connection.currentPath?.remoteEndpoint }
+
     public func read() async -> Data? {
         guard !closed.withLock({ $0 }) else { return nil }
         let connection = connection
         return await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
-            connection.receive(minimumIncompleteLength: 1, maximumLength: Self.readChunk) { data, _, _, _ in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: Self.readChunk) { data, _, isComplete, error in
                 // Bytes first; EOF or an error (including a peer's TLS alert, pitfall 1) ends the stream.
                 if let data, !data.isEmpty {
                     continuation.resume(returning: data)
                 } else {
+                    self.ending.withLock { end in
+                        guard case .open = end else { return }
+                        end = TLSEnd(error: error, isComplete: isComplete)
+                    }
                     continuation.resume(returning: nil)
                 }
             }
@@ -174,6 +185,25 @@ public final class TLSConnection: TSPByteStream, @unchecked Sendable {
         guard !wasClosed else { return }
         connection.stateUpdateHandler = nil
         connection.cancel()
+    }
+}
+
+/// How a `TLSConnection`'s stream ended.
+public enum TLSEnd: Sendable, Equatable {
+    /// Still open (or closed locally before any read ended).
+    case open
+    /// The peer closed cleanly, or the transport failed (reset, timeout, network gone): nothing says why.
+    case closed
+    /// The peer ended the session with a TLS alert. In TLS 1.3 this is how a host that no longer pins this device
+    /// refuses it: its verify block rejects the client certificate after the client is already `.ready` (pitfall 1).
+    case tlsAlert(Int32)
+
+    init(error: NWError?, isComplete: Bool) {
+        if case .tls(let status) = error {
+            self = .tlsAlert(status)
+        } else {
+            self = .closed
+        }
     }
 }
 
@@ -238,8 +268,16 @@ public enum TLSClient {
         connection.stateUpdateHandler = { state in
             switch state {
             case .ready: waiter.finish(.success(()))
-            // TLS errors land in `.waiting` as well as `.failed` (pitfall 2).
-            case .waiting(let error), .failed(let error): waiter.finish(.failure(.handshake("\(error)")))
+            // TLS errors land in `.waiting` as well as `.failed` (pitfall 2): fail at once on those, and on a
+            // refusal over a usable path. A path that is not usable yet (the Local Network prompt still up, policy
+            // denied, no route) keeps waiting until `timeout`: it may become usable.
+            case .waiting(let error):
+                if case .tls = error {
+                    waiter.finish(.failure(.handshake("\(error)")))
+                } else if connection.currentPath?.status == .satisfied {
+                    waiter.finish(.failure(.handshake("\(error)")))
+                }
+            case .failed(let error): waiter.finish(.failure(.handshake("\(error)")))
             case .cancelled: waiter.finish(.failure(.handshake("cancelled")))
             default: break
             }
