@@ -182,6 +182,94 @@ private struct RenamingConnector: HostConnector {
     }
 }
 
+/// Answers each dial from a script; the last outcome repeats. `gate` holds dial number `holdAt` until opened.
+private actor ScriptedConnector: HostConnector {
+    let script: [HostStatus]
+    private(set) var dials = 0
+    private(set) var disconnectedAll = 0
+    private var held: CheckedContinuation<Void, Never>?
+    let holdAt: Int?
+
+    init(_ script: [HostStatus], holdAt: Int? = nil) {
+        self.script = script
+        self.holdAt = holdAt
+    }
+
+    func connect(_ host: PairedHost) async -> HostStatus {
+        dials += 1
+        let index = dials
+        if index == holdAt { await withCheckedContinuation { held = $0 } }
+        return script[min(index, script.count) - 1]
+    }
+
+    func release() {
+        held?.resume()
+        held = nil
+    }
+
+    func disconnect(_ hostID: String) async {}
+    func disconnectAll() async { disconnectedAll += 1 }
+}
+
+@MainActor func waitFor(_ what: String, _ condition: @MainActor () async -> Bool) async throws {
+    for _ in 0..<200 {
+        if await condition() { return }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    Issue.record("timed out waiting for \(what)")
+}
+
+@MainActor @Suite struct ReconnectLoopTests {
+    let backoff = ReconnectBackoff(initial: .milliseconds(5), cap: .milliseconds(20), random: { 0.5 })
+
+    @Test func theBackoffStartsAt100msDoublesTo5sWithJitter() {
+        let exact = ReconnectBackoff(random: { 0.5 })
+        #expect(exact.delay(beforeAttempt: 0) == .zero, "the first attempt runs at once")
+        #expect(exact.delay(beforeAttempt: 1) == .milliseconds(100))
+        #expect(exact.delay(beforeAttempt: 2) == .milliseconds(200))
+        #expect(exact.delay(beforeAttempt: 7) == .seconds(5), "capped at 5 s")
+        #expect(exact.delay(beforeAttempt: 30) == .seconds(5))
+        #expect(ReconnectBackoff(random: { 0 }).delay(beforeAttempt: 1) == .milliseconds(80), "-20 %")
+        #expect(ReconnectBackoff(random: { 1 }).delay(beforeAttempt: 7) == .seconds(6), "+20 %")
+    }
+
+    @Test func theForegroundDialsUntilTheHostAnswersAndShowsItOfflineMeanwhile() async throws {
+        let connector = ScriptedConnector([.offline, .offline, .connected(sessions: 1)], holdAt: 3)
+        let model = PairedHostsModel(directory: FakeDirectory([studio]), connector: connector, backoff: backoff)
+        model.enterForeground()
+        try await waitFor("the third dial") { await connector.dials == 3 }
+        #expect(model.rows.first?.status == .offline, "two failed attempts: asleep or offline")
+        #expect(model.link("h1")?.isUnreachable == true)
+        await connector.release()
+        try await waitFor("connected") { model.rows.first?.status == .connected(sessions: 1) }
+    }
+
+    @Test func theBackgroundStopsEveryAttemptAndClosesTheLinks() async throws {
+        let connector = ScriptedConnector([.offline])
+        let model = PairedHostsModel(directory: FakeDirectory([studio]), connector: connector, backoff: backoff)
+        model.enterForeground()
+        try await waitFor("a few dials") { await connector.dials >= 3 }
+        await model.enterBackground()
+        let dials = await connector.dials
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(await connector.dials == dials, "no attempt and no timer in the background (AD-5)")
+        #expect(await connector.disconnectedAll == 1)
+        #expect(!model.isForeground)
+    }
+
+    @Test func aNetworkChangeOrRetryDialsAtOnce() async throws {
+        let connector = ScriptedConnector([.offline, .offline, .connected(sessions: 0)])
+        let slow = ReconnectBackoff(initial: .seconds(30), cap: .seconds(30), random: { 0.5 })
+        let model = PairedHostsModel(directory: FakeDirectory([studio]), connector: connector, backoff: slow)
+        model.enterForeground()
+        try await waitFor("the first dial") { await connector.dials == 1 }
+        model.networkChanged()
+        try await waitFor("an immediate dial on the path change") { await connector.dials == 2 }
+        model.retry("h1")
+        try await waitFor("connected through Retry") { model.rows.first?.status == .connected(sessions: 0) }
+    }
+}
+
 @MainActor @Suite struct AppLockModelTests {
     func defaults() -> UserDefaults {
         let name = "tether-lock-\(UUID().uuidString)"

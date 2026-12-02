@@ -1,5 +1,7 @@
 import Foundation
 import Testing
+import TetherClient
+import TetherCore
 @testable import TetherUI
 
 @Suite @MainActor struct SwiftTermSurfaceTests {
@@ -52,6 +54,31 @@ import Testing
         #expect(sent == [Array("x".utf8)])
     }
 
+    /// The gap marker survives the snapshot's screen clear: it sits in the scrollback just above the repaint.
+    @Test func theGapMarkerStaysAboveTheRepaint() {
+        let surface = SwiftTermSurface(columns: 40, rows: 6)
+        let control = NullControl()
+        let info = SessionInfo(sessionID: WireID.makeV7(), state: .running, cols: 40, rows: 6, outSeq: 0, createdAt: 1)
+        let model = TerminalSessionModel(session: info, surface: surface, control: control,
+                                         timing: .init(grace: .zero))
+        model.open()
+        model.willAttach(from: nil)
+        model.receive(.replay(sessionID: info.sessionID, seq: 0, bytes: Data("old line\r\n".utf8)))
+        model.connectionLost()
+        model.resuming()
+        model.receive(.snapshotBegin(SnapshotBegin(sessionID: info.sessionID, snapSeq: 900, cols: 40, rows: 6,
+                                                   lineFeeds: 31)))
+        model.receive(.snapshotChunk(sessionID: info.sessionID,
+                                     bytes: Data("\u{1b}[?1049l\u{1b}[r\u{1b}[H\u{1b}[2Jnew screen".utf8)))
+        let text = surface.text()
+        #expect(text.contains("old line"))
+        #expect(text.contains("── 30 lines not available ──"))
+        #expect(text.contains("new screen"))
+        let markerAt = try? #require(text.range(of: "not available")).lowerBound
+        let screenAt = try? #require(text.range(of: "new screen")).lowerBound
+        if let markerAt, let screenAt { #expect(markerAt < screenAt) }
+    }
+
     @Test func clearLocalViewSendsNothing() async throws {
         let surface = SwiftTermSurface()
         var sent: [[UInt8]] = []
@@ -63,4 +90,11 @@ import Testing
         #expect(!surface.text().contains("old output"))
     }
     #endif
+}
+
+@MainActor final class NullControl: TerminalSessionControl {
+    func attach(_ terminal: TerminalSessionModel) {}
+    func detach(_ terminal: TerminalSessionModel) {}
+    func sendInput(_ bytes: [UInt8], to sessionID: WireID) {}
+    func resize(_ sessionID: WireID, columns: Int, rows: Int) {}
 }

@@ -29,9 +29,13 @@ struct TerminalScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .onAppear {
-            screen.open(link: link, session: route.session, dark: colorScheme == .dark)
+            screen.open(link: link, session: route.session, dark: colorScheme == .dark,
+                        cached: app.takeCachedScreen(for: route))
         }
-        .onDisappear { screen.close() }
+        .onDisappear {
+            screen.close()
+            app.terminalClosed()
+        }
         .onChange(of: colorScheme) { _, scheme in screen.surface?.theme = .forAppearance(dark: scheme == .dark) }
         #if DEBUG
         .onChange(of: screen.terminal?.link, initial: true) { _, link in
@@ -43,11 +47,11 @@ struct TerminalScreen: View {
     private func content(_ terminal: TerminalSessionModel) -> some View {
         TerminalCanvas(view: screen.surface?.view)
             .background(Color(uiColor: screen.backgroundColor))
+            // The last cached screen shows dimmed until the link is live (EXPERIENCE.md, Connecting).
+            .opacity(terminal.showsCachedScreen ? 0.5 : 1)
             .overlay(alignment: .top) {
                 if let text = terminal.capsuleText {
-                    ConnectionCapsule(text: terminal.link == .connecting ? link.connectingText : text,
-                                      symbol: terminal.link == .reconnecting ? "arrow.triangle.2.circlepath" : nil)
-                        .padding(.top, 8)
+                    capsule(terminal, text: text).padding(.top, 8).padding(.horizontal, 12)
                 }
             }
             .safeAreaInset(edge: .bottom) {
@@ -56,6 +60,25 @@ struct TerminalScreen: View {
                                  close: { dismiss() })
                 }
             }
+    }
+}
+
+extension TerminalScreen {
+    /// The connection capsule (EXPERIENCE.md, connection and resume): Connecting, Reconnecting with the queue and
+    /// Cancel, asleep or offline with Retry, Resumed.
+    @ViewBuilder fileprivate func capsule(_ terminal: TerminalSessionModel, text: String) -> some View {
+        switch terminal.link {
+        case .connecting:
+            ConnectionCapsule(text: link.connectingText, detail: terminal.queuedText,
+                              action: terminal.queuedText == nil ? nil : ("Cancel", { terminal.cancelQueue() }))
+        case .reconnecting:
+            ConnectionCapsule(text: text, symbol: "arrow.triangle.2.circlepath", detail: terminal.queuedText,
+                              action: terminal.queuedText == nil ? nil : ("Cancel", { terminal.cancelQueue() }))
+        case .offline:
+            ConnectionCapsule(text: text, symbol: "moon.zzz", action: ("Retry", { app.hosts?.retry(link.hostID) }))
+        case .live:
+            ConnectionCapsule(text: text, symbol: "checkmark.circle", plain: true)
+        }
     }
 }
 
@@ -74,7 +97,7 @@ final class TerminalScreenState {
                        alpha: 1)
     }
 
-    func open(link: RemoteHostLink, session: SessionInfo, dark: Bool) {
+    func open(link: RemoteHostLink, session: SessionInfo, dark: Bool, cached: TerminalScreenCache? = nil) {
         if let terminal {
             terminal.open()
             return
@@ -85,7 +108,13 @@ final class TerminalScreenState {
         let accessory = AccessoryBarView(model: keyboard)
         self.surface = surface
         self.accessory = accessory
-        let terminal = link.terminal(for: session, surface: surface)
+        let terminal = link.terminal(for: session, surface: surface, cached: cached)
+        // Over the queue cap, or the host offline: the keystroke is refused with a warning haptic.
+        let haptics = UINotificationFeedbackGenerator()
+        terminal.onInputRefused = { haptics.notificationOccurred(.warning) }
+        #if DEBUG
+        DebugTranscript.record(terminal, hostID: link.hostID)
+        #endif
         self.terminal = terminal
         terminal.open()
         watchHardwareKeyboard()

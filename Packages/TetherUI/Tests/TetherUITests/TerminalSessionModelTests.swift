@@ -99,13 +99,18 @@ import TetherCore
     @Test func heldInputIsCappedAndNamesTheHost() {
         let model = TerminalSessionModel(session: info, surface: surface, control: control, hostName: "Smoke Mac",
                                          now: { [clock] in clock })
+        var refused = 0
+        model.onInputRefused = { refused += 1 }
         model.open()
         #expect(model.capsuleText == "Connecting to Smoke Mac…")
         surface.onInput?(Array(repeating: 0x61, count: 200))
         surface.onInput?(Array(repeating: 0x62, count: 100))
         #expect(control.calls == [.attach(info.sessionID)], "nothing leaves while connecting")
+        #expect(refused == 1, "over 256 bytes the keystroke is refused (warning haptic), never cut")
+        #expect(model.queuedText == "1 key queued")
         model.receive(.replay(sessionID: info.sessionID, seq: 0, bytes: Data()))
-        #expect(control.calls.last == .input(Array(repeating: 0x61, count: 200) + Array(repeating: 0x62, count: 56)))
+        #expect(control.calls.last == .input(Array(repeating: 0x61, count: 200)))
+        #expect(model.queuedText == nil)
     }
 
     @Test func closeDetachesAndStopsForwarding() {
@@ -140,15 +145,127 @@ import TetherCore
         #expect(model.footerText?.hasPrefix("Exited at ") == true)
     }
 
-    @Test func connectionLossShowsTheCapsuleAndReattachResets() {
-        let model = model()
+    @Test func connectionLossShowsTheCapsuleAfterTheGraceAndReattachResets() async throws {
+        let model = TerminalSessionModel(session: info, surface: surface, control: control,
+                                         timing: .init(grace: .milliseconds(100)), now: { [clock] in clock })
         model.open()
         model.receive(.output(sessionID: info.sessionID, seq: 0, bytes: Data("a".utf8)))
         model.connectionLost()
+        #expect(model.capsuleText == nil, "no chrome during the 1 s grace")
+        try await Task.sleep(for: .milliseconds(300))
         #expect(model.capsuleText == "Reconnecting…")
         model.willAttach()
-        #expect(model.link == .connecting)
-        #expect(surface.resets == 1, "the link resets the grid before attaching from 0 again")
+        #expect(model.link == .reconnecting)
+        #expect(surface.resets == 1, "the Mac's reattach from 0 resets the grid")
+    }
+
+    private func liveModel(timing: TerminalSessionModel.Timing = .init(grace: .zero),
+                           now: @escaping @MainActor () -> Date) -> TerminalSessionModel {
+        let model = TerminalSessionModel(session: info, surface: surface, control: control, hostName: "Studio Mac",
+                                         timing: timing, now: now)
+        model.open()
+        model.willAttach(from: nil)
+        model.receive(.replay(sessionID: info.sessionID, seq: 0, bytes: Data("$ \n".utf8)))
+        return model
+    }
+
+    @Test func aResumeKeepsTheGridSendsTheQueueOnceAndSaysNothingWasLost() {
+        let model = liveModel(now: { [clock] in clock })
+        let resets = surface.resets
+        model.connectionLost()
+        #expect(model.capsuleText == "Reconnecting…")
+        surface.onInput?(Array("ls\r".utf8))
+        surface.onInput?(Array("x".utf8))
+        #expect(model.queuedText == "2 keys queued")
+        model.cancelQueue()
+        #expect(model.queuedText == nil, "Cancel discards the queue")
+        surface.onInput?(Array("pwd\r".utf8))
+
+        model.resuming()
+        model.receive(.replay(sessionID: info.sessionID, seq: 3, bytes: Data("missed\n".utf8)))
+        model.receive(.output(sessionID: info.sessionID, seq: 10, bytes: Data("live".utf8)))
+        #expect(surface.resets == resets, "the grid is continued, not repainted")
+        #expect(surface.history.last == Array("missed\n".utf8))
+        #expect(model.link == .live)
+        #expect(model.notice == .resumed)
+        #expect(model.capsuleText == "Resumed. Nothing was lost.")
+        #expect(control.calls.filter { $0 == .input(Array("pwd\r".utf8)) }.count == 1)
+        #expect(!control.calls.contains(.input(Array("ls\r".utf8))))
+        #expect(model.offset == 14)
+        #expect(model.lineFeeds == 2)
+    }
+
+    @Test func aShortGapWithNothingMissedIsSilentAndALongOneIsNot() {
+        var now = clock
+        let model = liveModel(now: { now })
+        model.connectionLost()
+        model.resuming()
+        model.receive(.replay(sessionID: info.sessionID, seq: 3, bytes: Data()))
+        #expect(model.link == .live)
+        #expect(model.capsuleText == nil, "replay empty and gap < 10 s: silent")
+
+        model.connectionLost()
+        now = clock.addingTimeInterval(11)
+        model.resuming()
+        model.receive(.replay(sessionID: info.sessionID, seq: 3, bytes: Data()))
+        #expect(model.notice == .resumed, "a gap over 10 s earns the capsule")
+    }
+
+    @Test func outputBeyondTheRingIsMarkedNeverHidden() {
+        let model = liveModel(now: { [clock] in clock })
+        let resets = surface.resets
+        model.connectionLost()
+        model.resuming()
+        model.receive(.snapshotBegin(SnapshotBegin(sessionID: info.sessionID, snapSeq: 5000, cols: 80, rows: 24,
+                                                   lineFeeds: 51)))
+        model.receive(.snapshotChunk(sessionID: info.sessionID, bytes: Data("\u{1b}[H\u{1b}[2Jscreen".utf8)))
+        model.receive(.replay(sessionID: info.sessionID, seq: 5000, bytes: Data()))
+        #expect(surface.resets == resets, "what was shown stays in the scrollback")
+        let marker = surface.history.map { String(decoding: $0, as: UTF8.self) }.first { $0.contains("──") }
+        #expect(marker?.contains("── 50 lines not available ──") == true)
+        #expect(model.notice == .trimmed)
+        #expect(model.capsuleText == "Resumed. Some older output was trimmed.")
+        #expect(model.offset == 5000 && model.lineFeeds == 51)
+        #expect(TerminalSessionModel.gapMarker(lines: nil) == "── Earlier output not available ──")
+        #expect(TerminalSessionModel.gapMarker(lines: 0) == "── Earlier output not available ──")
+    }
+
+    @Test func anUnreachableHostDisablesInputAndComesBackOnItsOwn() {
+        let model = liveModel(now: { [clock] in clock })
+        var refused = 0
+        model.onInputRefused = { refused += 1 }
+        model.connectionLost()
+        surface.onInput?(Array("a".utf8))
+        model.hostUnreachable(true)
+        #expect(model.capsuleText == "Studio Mac is asleep or offline. Tether reconnects when it's back.")
+        #expect(model.queuedText == nil)
+        surface.onInput?(Array("b".utf8))
+        #expect(refused == 1, "input is disabled")
+        model.hostUnreachable(false)
+        #expect(model.link == .reconnecting)
+        model.resuming()
+        model.receive(.replay(sessionID: info.sessionID, seq: 3, bytes: Data("z".utf8)))
+        #expect(model.link == .live)
+        #expect(!control.calls.contains(.input(Array("a".utf8))))
+    }
+
+    @Test func theCachedScreenShowsAtOnceAndKnowsItsCursor() throws {
+        let model = liveModel(now: { [clock] in clock })
+        model.receive(.output(sessionID: info.sessionID, seq: 3, bytes: Data("hello\n".utf8)))
+        let cache = try #require(model.cacheRecord(hostID: "h1"))
+        #expect(cache.cursor == 9 && cache.exact && cache.bytes == Data("$ \nhello\n".utf8) && cache.lineFeeds == 2)
+
+        let fresh = FakeSurface()
+        let restored = TerminalSessionModel(session: info, surface: fresh, control: control, cached: cache)
+        #expect(fresh.history == [Array("$ \nhello\n".utf8)])
+        #expect(restored.showsCachedScreen)
+        #expect(restored.restoredCursor == 9)
+        #expect(restored.capsuleText == "Connecting to the host…")
+
+        var inexact = cache
+        inexact.exact = false
+        let shown = TerminalSessionModel(session: info, surface: FakeSurface(), control: control, cached: inexact)
+        #expect(shown.showsCachedScreen && shown.restoredCursor == nil, "a trimmed cache is shown, not resumed from")
     }
 
     @Test func clearIsLocal() {

@@ -225,6 +225,10 @@ extension HostSessionTests {
                     }
                     #expect(begin.value.snapSeq == (await session.outSeq))
                     #expect((begin.value.cols, begin.value.rows) == (40, 12))
+                    // The line feeds below snap_seq, as the journal holds them (the client's gap marker count).
+                    let journal = try Data(contentsOf: storage.journalURL(session.id)).prefix(Int(begin.value.snapSeq))
+                    #expect(begin.value.lineFeeds == UInt64(journal.filter { $0 == 0x0A }.count))
+                    #expect((begin.value.lineFeeds ?? 0) > 0)
                     let end = try await log.wait("SnapshotEnd", after: begin.index) {
                         if case .snapshotEnd(let end) = $0 { end } else { nil }
                     }

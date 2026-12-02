@@ -261,6 +261,7 @@ is answered with `Error(internal, fatal, ref: request_id)` in v1: §7 has no non
 | | cols | u16 | R | Size to reset to |
 | | rows | u16 | R | |
 | | total_bytes | u64 | O | Snapshot length, if known |
+| | line_feeds | u64 | O | Line feeds (0x0A) in the session's output below `snap_seq`; a client subtracts the line feeds it rendered to count the lines it never received (gap marker) |
 | SnapshotEnd | session_id | uuid | R | |
 | | snap_seq | u64 | R | Same value as SnapshotBegin |
 | InputAck | session_id | uuid | R | |
@@ -368,7 +369,9 @@ Receivers accept unknown codes and use `fatal` to decide whether to expect a clo
   - `oldest ≤ F ≤ H` → `Replay` from F (zero bytes when F = H), then live `Output`.
   - `F < oldest` (fell out of the ring) or `F > H` (client ahead of the host, for example after a host
     restart) → `SnapshotBegin{snap_seq}`, `SnapshotChunk`s, `SnapshotEnd`, then `Replay` from `snap_seq`.
-    The client resets its terminal on `SnapshotBegin`.
+    The client resets its terminal on `SnapshotBegin`. A client that already shows output may instead keep it and
+    mark the gap in its grid before the repaint (the repaint starts by clearing the screen): output is replayed or
+    marked, never dropped silently.
 - `Hello.resume[].out_ack` is the same exclusive cursor per session; the host treats it like an `Attach`.
 - `Replay` always carries at least one frame: when nothing was missed (F = H, or right after a snapshot) the host
   sends one empty `Replay` at F (or `snap_seq`). It tells the client the resume is complete.

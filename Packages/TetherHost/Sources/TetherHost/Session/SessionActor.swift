@@ -37,6 +37,8 @@ public actor SessionActor {
 
     private var meta: SessionMeta
     private var ring: OutputRing
+    /// Line feeds in all output so far (offset 0 to the head), carried by snapshots (TSP §8).
+    private var lineFeeds: UInt64 = 0
     private var journal: JournalWriter?
     private(set) var phase: SessionPhase = .starting
     /// Every phase the session went through, in order (tests assert `starting` → `running`).
@@ -283,7 +285,7 @@ public actor SessionActor {
     /// A VT repaint of the current screen at `snapSeq` = the current head.
     public func snapshot() -> ScreenSnapshot {
         ScreenSnapshot(snapSeq: ring.headSeq, cols: UInt16(clamping: screen.columns),
-                       rows: UInt16(clamping: screen.rows), repaint: screen.repaint())
+                       rows: UInt16(clamping: screen.rows), repaint: screen.repaint(), lineFeeds: lineFeeds)
     }
 
     /// The screen model's current contents at the current head, taken in the same turn.
@@ -335,6 +337,7 @@ public actor SessionActor {
             return
         }
         appendToJournal(chunk)
+        lineFeeds += UInt64(chunk.reduce(0) { $0 + ($1 == 0x0A ? 1 : 0) })
         screen.feed(chunk)
         let item = OutputChunk(seq: seq, bytes: chunk)
         for (key, tap) in taps {

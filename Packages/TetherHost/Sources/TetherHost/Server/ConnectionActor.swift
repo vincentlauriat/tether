@@ -550,7 +550,8 @@ actor ConnectionActor {
         let repaint = snapshot.repaint
         let begin = TSPMessage.snapshotBegin(SnapshotBegin(sessionID: sessionID, snapSeq: snapshot.snapSeq,
                                                            cols: snapshot.cols, rows: snapshot.rows,
-                                                           totalBytes: UInt64(repaint.count)))
+                                                           totalBytes: UInt64(repaint.count),
+                                                           lineFeeds: snapshot.lineFeeds))
         guard await connection.enqueueBulk([begin], sessionID: sessionID, generation: generation,
                                            resumeToken: token) else { return false }
         var offset = 0

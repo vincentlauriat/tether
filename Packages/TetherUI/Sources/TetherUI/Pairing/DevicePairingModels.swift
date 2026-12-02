@@ -133,12 +133,18 @@ public enum HostStatus: Sendable, Equatable {
 public protocol HostConnector: Sendable {
     func connect(_ host: PairedHost) async -> HostStatus
     func disconnect(_ hostID: String) async
+    /// Background: close every link and discard dials in flight.
+    func disconnectAll() async
+    /// Remove: close and forget the host's connection.
+    func forget(_ hostID: String) async
     /// The connection `connect` left open for `hostID`, for the host's session list and terminal.
     func liveConnection(_ hostID: String) async -> HostConnection?
 }
 
 extension HostConnector {
     public func liveConnection(_ hostID: String) async -> HostConnection? { nil }
+    public func disconnectAll() async {}
+    public func forget(_ hostID: String) async { await disconnect(hostID) }
 }
 
 /// What the host list needs from the device's stores.
@@ -155,6 +161,11 @@ extension PairedHostStore: PairedHostDirectory {
 }
 
 /// The paired hosts and their connection state; Settings → Remove; the revoked state.
+///
+/// Reconnect (story 2.3, AD-5): in the foreground each host has a loop that dials at once, then with backoff (0.1 s
+/// doubling to 5 s, ±20 %), until the host answers; after `offlineAfter` failed attempts its terminals show "{host}
+/// is asleep or offline" while the loop keeps trying. A link lost while visible, a network path change, or Retry
+/// start the loop again at once. In the background nothing runs: no connection, no attempt, no timer.
 @MainActor @Observable
 public final class PairedHostsModel {
     public struct Row: Equatable, Identifiable {
@@ -168,13 +179,24 @@ public final class PairedHostsModel {
     public private(set) var errorMessage: String?
     /// One link per paired host: its sessions and terminal (story 2.2).
     public private(set) var links: [String: RemoteHostLink] = [:]
+    /// The app is in the foreground: reconnect loops may run.
+    public private(set) var isForeground = false
+
+    /// Failed attempts after which the host shows as asleep or offline.
+    public static let offlineAfter = 2
 
     private let directory: any PairedHostDirectory
     private let connector: any HostConnector
+    private let backoff: ReconnectBackoff
+    private let metrics: ClientMetrics?
+    private var loops: [String: Task<Void, Never>] = [:]
 
-    public init(directory: any PairedHostDirectory, connector: any HostConnector) {
+    public init(directory: any PairedHostDirectory, connector: any HostConnector,
+                backoff: ReconnectBackoff = ReconnectBackoff(), metrics: ClientMetrics? = nil) {
         self.directory = directory
         self.connector = connector
+        self.backoff = backoff
+        self.metrics = metrics
     }
 
     public var isEmpty: Bool { rows.isEmpty }
@@ -206,7 +228,7 @@ public final class PairedHostsModel {
                 if let link = links[host.hostID] {
                     link.name = host.name
                 } else {
-                    let link = RemoteHostLink(hostID: host.hostID, name: host.name)
+                    let link = RemoteHostLink(hostID: host.hostID, name: host.name, metrics: metrics)
                     link.onDisconnected = { [weak self] hostID in self?.connectionEnded(hostID) }
                     links[host.hostID] = link
                 }
@@ -214,6 +236,7 @@ public final class PairedHostsModel {
             for hostID in links.keys where !hosts.contains(where: { $0.hostID == hostID }) {
                 links[hostID]?.dropped()
                 links[hostID] = nil
+                loops.removeValue(forKey: hostID)?.cancel()
             }
             errorMessage = nil
         } catch {
@@ -221,49 +244,133 @@ public final class PairedHostsModel {
         }
     }
 
-    /// Dials every host that is not revoked, once (reconnect backoff is story 2.3). A refusal marks the host
-    /// revoked in the store, so it is not retried until the owner pairs again.
+    /// Dials every host that is not revoked, once each, and waits for the outcomes (pairing done, tests). A refusal
+    /// marks the host revoked in the store, so it is not retried until the owner pairs again.
     public func connectAll() async {
         reload()
         await withTaskGroup(of: (String, HostStatus).self) { group in
             for row in rows where row.status != .revoked {
-                set(row.id, .connecting)
+                if row.status != .offline { set(row.id, .connecting) }
                 let connector = connector
                 let host = row.host
                 group.addTask { (host.hostID, await connector.connect(host)) }
             }
             for await (hostID, status) in group {
-                if status == .revoked {
-                    try? directory.markRevoked(hostID, true)
-                }
-                set(hostID, status)
-                if case .connected = status, let connection = await connector.liveConnection(hostID) {
-                    links[hostID]?.adopt(connection)
-                }
+                await apply(status, to: hostID)
             }
         }
         // Picks up names the hosts' `Welcome` changed; statuses are kept.
         reload()
     }
 
-    /// The app went to the background: AD-5, a backgrounded client holds no connection and does not retry.
-    public func disconnectAll() async {
-        for row in rows {
-            links[row.id]?.dropped()
-            await connector.disconnect(row.id)
+    /// Back in the foreground: every host's loop dials at once.
+    public func enterForeground() {
+        isForeground = true
+        reload()
+        for row in rows where row.status != .revoked {
+            links[row.id]?.beginResume(.foreground)
+            restartLoop(row.id)
         }
     }
 
-    /// A live connection ended on its own: the host is offline until the next connect (reconnect is story 2.3).
+    /// The app went to the background: AD-5, a backgrounded client holds no connection and does not retry. Loops end,
+    /// dials in flight are discarded, every link closes (the host sees the device gone and pushes instead).
+    public func enterBackground() async {
+        isForeground = false
+        for (_, loop) in loops { loop.cancel() }
+        loops.removeAll()
+        for link in links.values { link.dropped() }
+        await connector.disconnectAll()
+    }
+
+    /// Kept for callers of story 2.2: same as `enterBackground()`.
+    public func disconnectAll() async {
+        await enterBackground()
+    }
+
+    /// The network path changed while visible (Wi-Fi ↔ cellular, VPN): resume over the new path at once.
+    public func networkChanged() {
+        guard isForeground else { return }
+        for row in rows where row.status != .revoked {
+            links[row.id]?.beginResume(.network)
+            if case .connected = row.status {
+                // The old path may be dead without saying so: drop it; the `.disconnected` restarts the loop.
+                let connector = connector
+                let hostID = row.id
+                Task { await connector.disconnect(hostID) }
+            } else {
+                restartLoop(row.id)
+            }
+        }
+    }
+
+    /// Retry in the offline capsule: dial now.
+    public func retry(_ hostID: String) {
+        guard isForeground else { return }
+        links[hostID]?.setUnreachable(false)
+        restartLoop(hostID)
+    }
+
+    private func restartLoop(_ hostID: String) {
+        loops[hostID]?.cancel()
+        loops[hostID] = Task { [weak self] in await self?.maintain(hostID) }
+    }
+
+    /// One host's foreground loop: dial until it answers (or refuses this device).
+    private func maintain(_ hostID: String) async {
+        var attempt = 0
+        while isForeground, !Task.isCancelled {
+            guard let row = rows.first(where: { $0.id == hostID }), row.status != .revoked else { return }
+            if attempt > 0 {
+                try? await Task.sleep(for: backoff.delay(beforeAttempt: attempt))
+                guard isForeground, !Task.isCancelled else { return }
+            }
+            if case .connected = row.status {} else if row.status != .offline { set(hostID, .connecting) }
+            let status = await connector.connect(row.host)
+            guard isForeground, !Task.isCancelled else { return }
+            switch status {
+            case .connected, .revoked:
+                await apply(status, to: hostID)
+                return
+            case .offline, .connecting:
+                attempt += 1
+                if attempt >= Self.offlineAfter {
+                    set(hostID, .offline)
+                    links[hostID]?.setUnreachable(true)
+                }
+            }
+        }
+    }
+
+    private func apply(_ status: HostStatus, to hostID: String) async {
+        if status == .revoked {
+            try? directory.markRevoked(hostID, true)
+        }
+        set(hostID, status)
+        if case .connected = status, let connection = await connector.liveConnection(hostID) {
+            links[hostID]?.adopt(connection)
+            links[hostID]?.setUnreachable(false)
+        }
+    }
+
+    /// A live connection ended on its own: in the foreground, resume at once; otherwise wait for the foreground.
     private func connectionEnded(_ hostID: String) {
         guard let row = rows.first(where: { $0.id == hostID }), case .connected = row.status else { return }
-        set(hostID, .offline)
+        guard isForeground else {
+            // Closed for the background: dialled again on the foreground.
+            set(hostID, .connecting)
+            return
+        }
+        set(hostID, .connecting)
+        links[hostID]?.beginResume(.linkLost)
+        restartLoop(hostID)
     }
 
     /// Settings → Remove (or "Pair again" on the revoked screen): deletes only this host's pin and cache.
     public func remove(_ hostID: String) async {
+        loops.removeValue(forKey: hostID)?.cancel()
         links[hostID]?.dropped()
-        await connector.disconnect(hostID)
+        await connector.forget(hostID)
         do {
             try directory.removeHost(hostID)
             errorMessage = nil
@@ -279,50 +386,110 @@ public final class PairedHostsModel {
     }
 }
 
-/// The live connections to paired hosts, one `HostConnection` each (AD-5: one connection per Device↔Host).
+/// The live connections to paired hosts, one `HostConnection` each (AD-5: one connection per Device↔Host), kept for
+/// the app's lifetime so a redial is a resume (`reconnect()`: `Hello.resume`, unacked input resent, TSP §8).
+///
+/// - One dial per host at a time: a second `connect` while one is in flight waits for the same outcome.
+/// - `disconnectAll()` (background) bumps an epoch and cancels dials in flight; a dial that completes anyway is
+///   closed, never kept (AD-5: a backgrounded client holds no connection).
 public actor RemoteHostConnector: HostConnector {
     private let identity: TLSIdentity
     private let pins: PairedHostStore
     private let appVersion: String
     private let discovery: HostDiscovery?
+    private let liveness: HostConnection.Liveness
     private var connections: [String: HostConnection] = [:]
+    private var inFlight: [String: (id: UInt64, task: Task<HostStatus, Never>)] = [:]
+    private var epoch: UInt64 = 0
+    private var dialCounter: UInt64 = 0
+
+    /// How long the first connect after a browse starts waits for the host's Bonjour service. Short: it is paid on
+    /// every foreground resume of a host with no LAN service (Tailscale only); a service found later joins the next
+    /// attempt of the reconnect loop.
+    public static let bonjourSettle: Duration = .milliseconds(200)
 
     /// - Parameter discovery: Bonjour services of paired hosts, added to each host's address race.
-    public init(identity: TLSIdentity, pins: PairedHostStore, appVersion: String, discovery: HostDiscovery? = nil) {
+    public init(identity: TLSIdentity, pins: PairedHostStore, appVersion: String, discovery: HostDiscovery? = nil,
+                liveness: HostConnection.Liveness = .standard) {
         self.identity = identity
         self.pins = pins
         self.appVersion = appVersion
         self.discovery = discovery
+        self.liveness = liveness
     }
 
     public func connect(_ host: PairedHost) async -> HostStatus {
-        if let existing = connections[host.hostID], await existing.isConnected,
-           let welcome = await existing.welcome {
+        if let pending = inFlight[host.hostID] {
+            return await pending.task.value
+        }
+        dialCounter += 1
+        let id = dialCounter
+        let epoch = epoch
+        let task = Task { await self.dial(host, epoch: epoch) }
+        inFlight[host.hostID] = (id, task)
+        let status = await task.value
+        if inFlight[host.hostID]?.id == id { inFlight[host.hostID] = nil }
+        return status
+    }
+
+    private func dial(_ host: PairedHost, epoch: UInt64) async -> HostStatus {
+        let connection = connections[host.hostID]
+            ?? HostConnection(deviceID: identity.id, appVersion: appVersion, liveness: liveness)
+        connections[host.hostID] = connection
+        if await connection.isConnected, let welcome = await connection.welcome {
             return .connected(sessions: welcome.sessions.count)
         }
         guard let pin = try? pins.pin(for: host.hostID) else { return .offline }
-        let connection = HostConnection(deviceID: identity.id, appVersion: appVersion)
+        let services = await discovery?.endpoints(for: host.hostID, settle: Self.bonjourSettle) ?? []
+        let status: HostStatus
         do {
-            let services = discovery?.endpoints(for: host.hostID) ?? []
-            let welcome = try await connection.connect(to: host, pin: pin, identity: identity, services: services)
-            connections[host.hostID] = connection
+            let welcome: Welcome
+            if await connection.hasEndpoint {
+                welcome = try await connection.reconnect(host: host, services: services)
+            } else {
+                welcome = try await connection.connect(to: host, pin: pin, identity: identity, services: services)
+            }
             // The host's current display name wins over the one stored at pairing (a renamed Mac).
             if let name = welcome.hostName { _ = try? pins.rename(host.hostID, to: name) }
-            return .connected(sessions: welcome.sessions.count)
+            status = .connected(sessions: welcome.sessions.count)
         } catch .refusedByHost {
-            return .revoked
+            status = .revoked
         } catch {
+            status = .offline
+        }
+        guard epoch == self.epoch, !Task.isCancelled else {
+            // Backgrounded while dialling: never keep this connection.
+            await connection.disconnect()
             return .offline
         }
+        return status
     }
 
     public func disconnect(_ hostID: String) async {
-        await connections.removeValue(forKey: hostID)?.disconnect()
+        inFlight[hostID]?.task.cancel()
+        await connections[hostID]?.disconnect()
+    }
+
+    /// The app went to the background: dials in flight are cancelled and discarded, every link closes.
+    public func disconnectAll() async {
+        epoch += 1
+        for (_, pending) in inFlight { pending.task.cancel() }
+        for connection in connections.values { await connection.disconnect() }
+    }
+
+    /// Settings → Remove: the host's connection and its session state are forgotten.
+    public func forget(_ hostID: String) async {
+        await disconnect(hostID)
+        connections[hostID] = nil
     }
 
     public func liveConnection(_ hostID: String) async -> HostConnection? {
         guard let connection = connections[hostID], await connection.isConnected else { return nil }
         return connection
+    }
+
+    public func connection(_ hostID: String) async -> HostConnection? {
+        connections[hostID]
     }
 }
 
@@ -343,7 +510,8 @@ public final class AppLockModel {
 
     /// Content is hidden.
     public private(set) var locked: Bool
-    private var authenticating = false
+    /// The Face ID sheet is up (the app is briefly inactive behind it).
+    public private(set) var authenticating = false
 
     private let defaults: UserDefaults
     private let authenticate: @MainActor () async -> Bool

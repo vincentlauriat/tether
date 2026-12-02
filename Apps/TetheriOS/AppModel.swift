@@ -1,6 +1,7 @@
 import AVFoundation
 import LocalAuthentication
 import Observation
+import os
 import SwiftUI
 import TetherClient
 import TetherTransport
@@ -18,6 +19,12 @@ final class AppModel {
     let lock: AppLockModel
     /// Bonjour services of paired Macs (foreground only, AD-5).
     let discovery: HostDiscovery
+    /// Network path changes trigger an immediate resume (foreground only, AD-5).
+    let pathWatcher = NetworkPathWatcher()
+    /// The open terminal's last screen, read at launch (the app was killed while a terminal was open, AC7).
+    private(set) var cachedScreen: TerminalScreenCache?
+    let cacheURL = TerminalScreenCache.defaultURL()
+    private let logger = Logger(subsystem: "fr.lauriat.tether", category: "app")
     /// The pairing flow is on screen as a sheet (Settings → Add Mac, or Pair again).
     var isAddingHost = false
     /// The Sessions stack (the open terminal).
@@ -43,11 +50,13 @@ final class AppModel {
             let pairing = DevicePairingModel(service: service, camera: SystemCamera())
             let hosts = PairedHostsModel(directory: store,
                                          connector: RemoteHostConnector(identity: identity, pins: store,
-                                                                        appVersion: version, discovery: discovery))
+                                                                        appVersion: version, discovery: discovery),
+                                         metrics: ClientMetrics(url: ClientMetrics.defaultURL()))
             self.pairing = pairing
             self.hosts = hosts
             // The new host joins the list on "Continue" (`finishPairing`), so "Paired with {host}" stays on screen.
             hosts.reload()
+            restoreTerminal(hosts: hosts)
         case .failure:
             startupError = "Tether couldn't create its identity in the Keychain on this device."
             deviceID = ""
@@ -67,21 +76,92 @@ final class AppModel {
         return AppModel(identity: identity, store: store, defaults: defaults)
     }
 
-    /// Back in the foreground: Face ID first if required (connections run behind the cover), then dial the hosts.
+    /// Back in the foreground: Face ID first if required (connections run behind the cover), then resume every host
+    /// (story 2.3): each dials at once, then with backoff, and a network path change resumes again.
     func becameActive() async {
+        pendingClose?.cancel()
+        pendingClose = nil
         if let hosts {
             discovery.start(paired: Set(hosts.rows.filter { $0.status != .revoked }.map(\.id)))
+            if !hosts.isForeground {
+                hosts.enterForeground()
+                pathWatcher.start { [weak hosts] _ in hosts?.networkChanged() }
+            }
         }
-        async let unlock: Void = lock.didBecomeActive()
-        async let connect: Void = hosts?.connectAll() ?? ()
-        _ = await (unlock, connect)
+        await lock.didBecomeActive()
     }
 
-    /// AD-5: a backgrounded client holds no connection and does not reconnect.
+    /// Leaving the foreground starts with `inactive`; `background` can follow seconds later (the simulator showed
+    /// 8 s), and the host must see the device gone promptly (E03.4 push window). So the links close once the app has
+    /// stayed inactive for `inactiveGrace` (0.5 s) — not while the Face ID sheet is up, and not if it comes straight back
+    /// (Control Center, a banner pulled down).
+    func resignedActive() {
+        guard !lock.authenticating, hosts?.isForeground == true else { return }
+        pendingClose?.cancel()
+        pendingClose = Task { [weak self] in
+            try? await Task.sleep(for: Self.inactiveGrace)
+            guard !Task.isCancelled, let self else { return }
+            await self.closeLinks()
+        }
+    }
+
+    static let inactiveGrace: Duration = .milliseconds(500)
+    @ObservationIgnored private var pendingClose: Task<Void, Never>?
+
+    /// AD-5: a backgrounded client holds no connection and does not reconnect. The links close at once, inside a
+    /// background task so the close reaches the host before iOS suspends the app (the host then sees the device
+    /// unreachable and pushes approvals). The open terminal's screen is kept for a relaunch.
     func enteredBackground() async {
         lock.didEnterBackground()
+        pendingClose?.cancel()
+        pendingClose = nil
+        await closeLinks()
+    }
+
+    private func closeLinks() async {
+        guard let hosts, hosts.isForeground else { return }
+        pathWatcher.stop()
         discovery.stop()
-        await hosts?.disconnectAll()
+        await hosts.enterBackground()
+        // After the close: the cache holds the screen as it stands once nothing more arrives.
+        saveOpenTerminal()
+        logger.notice("left the foreground: every link closed")
+    }
+
+    /// The terminal on display, if any, is cached for a relaunch; none open clears the cache.
+    private func saveOpenTerminal() {
+        guard let hosts else { return }
+        for (hostID, link) in hosts.links {
+            if let record = link.openTerminals.first?.cacheRecord(hostID: hostID) {
+                record.save(to: cacheURL)
+                return
+            }
+        }
+        TerminalScreenCache.clear(at: cacheURL)
+    }
+
+    /// Launch after the app was killed with a terminal open: reopen it on its cached screen.
+    private func restoreTerminal(hosts: PairedHostsModel) {
+        guard let cache = TerminalScreenCache.load(from: cacheURL),
+              hosts.rows.contains(where: { $0.id == cache.hostID && $0.status != .revoked }) else {
+            TerminalScreenCache.clear(at: cacheURL)
+            return
+        }
+        cachedScreen = cache
+        sessionsPath = [SessionRoute(hostID: cache.hostID, session: cache.session)]
+    }
+
+    /// The cached screen for `route`, once (the terminal takes it when it opens).
+    func takeCachedScreen(for route: SessionRoute) -> TerminalScreenCache? {
+        guard let cache = cachedScreen, cache.hostID == route.hostID,
+              cache.session.sessionID == route.session.sessionID else { return nil }
+        cachedScreen = nil
+        return cache
+    }
+
+    /// The owner left the terminal (Back): nothing to restore on the next launch.
+    func terminalClosed() {
+        TerminalScreenCache.clear(at: cacheURL)
     }
 
     /// "Pair again" on the revoked screen: forget that host, then scan a new code.
@@ -97,6 +177,7 @@ final class AppModel {
         isAddingHost = false
         pairing?.reset()
         await hosts?.connectAll()
+        if let hosts, hosts.isForeground { hosts.enterForeground() }
     }
 
     private static func authenticateOwner() async -> Bool {

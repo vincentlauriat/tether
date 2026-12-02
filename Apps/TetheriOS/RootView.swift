@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import TetherClient
 import TetherUI
 
@@ -18,7 +19,14 @@ struct RootView: View {
         .onChange(of: scenePhase, initial: true) { _, phase in
             switch phase {
             case .active: Task { await app.becameActive() }
-            case .background: Task { await app.enteredBackground() }
+            case .inactive: app.resignedActive()
+            case .background:
+                // Started now, not inside the task: iOS may suspend the app before the task first runs.
+                let token = UIApplication.shared.beginBackgroundTask(withName: "Close Tether links")
+                Task {
+                    await app.enteredBackground()
+                    if token != .invalid { UIApplication.shared.endBackgroundTask(token) }
+                }
             default: break
             }
         }
@@ -153,14 +161,50 @@ enum DebugTerminal {
         }
     }
 
-    /// The terminal went live: type the script's text once. It waits a moment, as a person would: input sent while
-    /// the surface is still drawing the replay counts as a replayed answer and is dropped (`feedHistory`).
+    /// The terminal went live: type the script's text once, through the surface (a keystroke during a replay is no
+    /// longer dropped, story 2.3).
     @MainActor static func typeIfRequested(_ app: AppModel, into surface: (any TerminalSurface)?) {
         guard let text = app.debugScript?.type, let surface else { return }
         app.debugScript = nil
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(500))
-            surface.send(key: .text(text))
+        surface.send(key: .text(text))
+    }
+}
+
+/// Simulator-only path (DEBUG builds), for the resume e2e: when the app container holds `tmp/tether-transcript.on`,
+/// every host byte the open terminal draws is appended to `tmp/tether-transcript.jsonl` with its offset
+/// (`{"seq":…,"len":…,"b64":…}`), and each snapshot as `{"snapshot":<snap_seq>}`. The e2e checks the segments are
+/// contiguous and equal to the host's `scrollback.log`: nothing missing, nothing twice. Not in Release builds.
+enum DebugTranscript {
+    @MainActor static func record(_ terminal: TerminalSessionModel, hostID: String) {
+        let directory = FileManager.default.temporaryDirectory
+        guard FileManager.default.fileExists(atPath: directory.appending(path: "tether-transcript.on").path()) else {
+            return
+        }
+        let file = directory.appending(path: "tether-transcript.jsonl")
+        // A relaunch on the cached screen: the grid holds the host bytes below this cursor (0 when it restarts).
+        if terminal.showsCachedScreen { append(["restore": terminal.restoredCursor ?? 0], to: file) }
+        terminal.onHostBytes = { [weak terminal] seq, bytes, snapshot in
+            append(snapshot ? ["snapshot": seq] : ["seq": seq, "len": bytes.count, "b64": bytes.base64EncodedString()],
+                   to: file)
+            guard snapshot else { return }
+            // Once the repaint has drawn: the gap marker line as the grid holds it (it sits in the scrollback).
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1))
+                let marker = terminal?.outputText().split(separator: "\n").last { $0.contains("not available") }
+                append(["marker": marker.map(String.init) ?? ""], to: file)
+            }
+        }
+    }
+
+    private static func append(_ line: [String: Any], to file: URL) {
+        guard var data = try? JSONSerialization.data(withJSONObject: line) else { return }
+        data.append(0x0A)
+        if let handle = try? FileHandle(forWritingTo: file) {
+            handle.seekToEndOfFile()
+            handle.write(data)
+            try? handle.close()
+        } else {
+            try? data.write(to: file)
         }
     }
 }

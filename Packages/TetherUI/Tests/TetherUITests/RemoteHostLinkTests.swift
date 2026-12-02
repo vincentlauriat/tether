@@ -59,6 +59,42 @@ import TetherCore
         #expect(ended == ["h1"])
     }
 
+    /// Story 2.3: a resumed connection's `Welcome` does not repaint the open terminal; `Hello.resume` stands for the
+    /// attach and the replay continues the grid.
+    @Test func aResumedWelcomeKeepsTheGridAndTheReplayContinuesIt() {
+        let link = RemoteHostLink(hostID: "h1", name: "Studio Mac")
+        let surface = FakeSurface()
+        let terminal = link.terminal(for: shell, surface: surface)
+        terminal.open()
+        link.route(welcome([shell]))
+        link.route(.replay(sessionID: shell.sessionID, seq: 0, bytes: Data("$ ".utf8)))
+        #expect(surface.resets == 1, "the first attach starts a fresh grid")
+
+        link.route(.disconnected)
+        #expect(terminal.link == .reconnecting)
+        link.route(welcome([shell]))
+        #expect(surface.resets == 1, "no reset on the resumed Welcome")
+        #expect(terminal.link == .reconnecting, "live again only with the first replayed frame")
+        link.route(.replay(sessionID: shell.sessionID, seq: 2, bytes: Data("ls\r\n".utf8)))
+        #expect(surface.history == [Array("$ ".utf8), Array("ls\r\n".utf8)])
+        #expect(terminal.link == .live)
+        #expect(terminal.notice == .resumed)
+    }
+
+    @Test func anUnreachableHostReachesTheOpenTerminal() {
+        let link = RemoteHostLink(hostID: "h1", name: "Studio Mac")
+        let terminal = link.terminal(for: shell, surface: FakeSurface())
+        terminal.open()
+        link.route(welcome([shell]))
+        link.route(.replay(sessionID: shell.sessionID, seq: 0, bytes: Data("$ ".utf8)))
+        link.route(.disconnected)
+        link.setUnreachable(true)
+        #expect(terminal.link == .offline)
+        link.route(welcome([shell]))
+        #expect(!link.isUnreachable)
+        #expect(terminal.link == .reconnecting)
+    }
+
     @Test func theSharedMergeCoversEveryField() {
         let update = SessionUpdate(sessionID: shell.sessionID, state: .exited, name: "n", cwd: "/c", agentKind: .claudeCode,
                                    agentState: .working, cols: 100, rows: 30, sizeOwner: "d", exitReason: .killed,

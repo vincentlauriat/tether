@@ -44,6 +44,8 @@ public struct ScreenSnapshot: Sendable, Equatable {
     public var cols: UInt16
     public var rows: UInt16
     public var repaint: Data
+    /// Line feeds in the output below `snapSeq` (`SnapshotBegin.line_feeds`).
+    public var lineFeeds: UInt64? = nil
 }
 
 /// How an attachment from `from_out_seq` starts (TSP §8), decided in one session turn.

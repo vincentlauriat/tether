@@ -64,13 +64,18 @@ public struct SnapshotBegin: Sendable, Equatable, Codable {
     public var rows: UInt16
     /// Total snapshot bytes, when known up front.
     public var totalBytes: UInt64?
+    /// Line feeds (0x0A) in the session's output below `snapSeq`. A client that counted the line feeds it rendered
+    /// tells how many lines of output it never received ("── {n} lines not available ──"). Optional, additive.
+    public var lineFeeds: UInt64?
 
-    public init(sessionID: WireID, snapSeq: UInt64, cols: UInt16, rows: UInt16, totalBytes: UInt64? = nil) {
+    public init(sessionID: WireID, snapSeq: UInt64, cols: UInt16, rows: UInt16, totalBytes: UInt64? = nil,
+                lineFeeds: UInt64? = nil) {
         self.sessionID = sessionID
         self.snapSeq = snapSeq
         self.cols = cols
         self.rows = rows
         self.totalBytes = totalBytes
+        self.lineFeeds = lineFeeds
     }
 
     enum CodingKeys: String, CodingKey {
@@ -78,6 +83,7 @@ public struct SnapshotBegin: Sendable, Equatable, Codable {
         case snapSeq = "snap_seq"
         case cols, rows
         case totalBytes = "total_bytes"
+        case lineFeeds = "line_feeds"
     }
 }
 
