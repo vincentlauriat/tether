@@ -53,6 +53,12 @@ final class AppController {
     var cockpitOpen = false
     /// An approval the cockpit should select (a notification click, Review).
     var requestedApproval: WireID?
+    /// Settings → Agents: Tether's Claude Code hooks (E03 story 2), through the bundled `tetherd hooks`.
+    let hooks: ClaudeHooksModel
+    /// The Settings window's selected tab.
+    var settingsTab: SettingsTab = .devices
+    /// SwiftUI's `openSettings`, captured by the menu bar label (the DEBUG driver opens Settings with it).
+    @ObservationIgnored var openSettingsAction: (@MainActor () -> Void)?
     #if DEBUG
     /// The e2e's approval driver (`-TetherScriptDir`), kept alive for the app's run.
     @ObservationIgnored private var approvalScript: ApprovalScript?
@@ -65,7 +71,21 @@ final class AppController {
         let center = notificationCenter
             ?? (Self.isHostedByTests || !options.notifications ? InertNotificationCenter() : SystemNotificationCenter())
         notifier = ApprovalNotifier(center: center)
+        let runner: any HookCommandRunning = if Self.isHostedByTests {
+            UnavailableHookRunner(reason: "The hook installer does not run while tests host the app.")
+        } else {
+            BundledHookRunner.bundled()
+                ?? UnavailableHookRunner(reason: "tetherd is missing from Tether.app. Reinstall Tether.")
+        }
+        hooks = ClaudeHooksModel(runner: runner, settingsPath: options.hookSettingsPath, port: options.hookPort)
         notifier.onOpen = { [weak self] requestID in self?.openApproval(requestID) }
+    }
+
+    /// Opens the Settings window on `tab`.
+    func openSettings(_ tab: SettingsTab) {
+        settingsTab = tab
+        NSApp.activate()
+        openSettingsAction?()
     }
 
     /// The host's approvals (`nil` before the link exists).
@@ -348,7 +368,9 @@ final class AppController {
 /// registers or unregisters the LaunchAgent, `-TetherOpenOnLaunch sessions,pairing,cockpit` opens those windows,
 /// `-TetherSnapshotDir DIR` writes a PNG of each of them (`DevSnapshots`), `-TetherSnapshotAt 3,20` at those
 /// seconds after connecting (default 3; later ones get a `-2`, `-3` suffix), `-TetherNotifications off` never asks
-/// for or posts notifications, `-TetherScriptDir DIR` (DEBUG) drives the approval cards from command files.
+/// for or posts notifications, `-TetherScriptDir DIR` (DEBUG) drives the approval cards from command files,
+/// `-TetherHookSettingsPath PATH` and `-TetherHookPort N` point Settings → Agents at another Claude Code settings
+/// file and hook port (the e2e's temp file; the default is the installer's: `$CLAUDE_CONFIG_DIR`, else `~/.claude`).
 struct LaunchOptions {
     var socketPath: String?
     var manageHost = true
@@ -359,6 +381,10 @@ struct LaunchOptions {
     var notifications = true
     /// `-TetherScriptDir DIR` (DEBUG builds): the e2e's approval driver (`ApprovalScript`).
     var scriptDirectory: String?
+    /// `-TetherHookSettingsPath PATH`: the Claude Code settings file Settings → Agents reads and edits.
+    var hookSettingsPath: String?
+    /// `-TetherHookPort N`: the hook listener port written into the hooks (default 7342).
+    var hookPort: UInt16?
 
     init(arguments: [String: Any] = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)) {
         socketPath = (arguments["TetherSocketPath"] as? String).flatMap { $0.isEmpty ? nil : $0 }
@@ -367,6 +393,8 @@ struct LaunchOptions {
         }
         snapshotDirectory = arguments["TetherSnapshotDir"] as? String
         scriptDirectory = (arguments["TetherScriptDir"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        hookSettingsPath = (arguments["TetherHookSettingsPath"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        hookPort = (arguments["TetherHookPort"] as? String).flatMap { UInt16($0) }
         if let value = arguments["TetherNotifications"] as? String {
             notifications = !["off", "NO", "no", "false", "0"].contains(value)
         }

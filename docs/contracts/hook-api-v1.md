@@ -117,7 +117,8 @@ or event array the owner had before install does not come back, because it has n
   symlinked file is written through to its target.
 - When the file changed after it was read, the write is abandoned and its backup removed.
 
-**Command** (built with `swift build --package-path Packages/TetherHost`; the Mac app and `tetherd` call it):
+**Command** (`tether-hooks`, built with `swift build --package-path Packages/TetherHost`; the same command line is
+`tetherd hooks …` inside Tether.app, which the Mac app runs because it may not link TetherHost):
 
 ```
 tether-hooks status    [--settings-path P] [--port N] [--json]
@@ -135,6 +136,16 @@ tether-hooks uninstall [--settings-path P] [--port N] [--json] [--dry-run | --ye
   3 the file changed while it was being edited; 4 I/O error; 64 usage.
 - `--json` prints one object: `state`, `installed` and `missing` for status, or `diff`, `events`, `written`,
   `original_sha256` (dry run) and `backup_path` for an edit, or `error` and `message` on failure.
+
+**Mac Settings → Agents** (story 2): the Claude Code row runs `Tether.app/Contents/MacOS/tetherd hooks status --json`
+and shows "Claude Code: approvals off. Install hook.", "approvals partly set up" (with the missing events) or
+"approvals on.". Install and Remove run `install|uninstall --dry-run --json`, show the returned `diff` verbatim in a
+sheet, and write only on the sheet's confirm button with `--yes --if-sha256 <original_sha256> --json`. Exit 3 reads
+"Claude Code's settings changed after you reviewed them. Nothing was written."; a refused file reads "Claude Code:
+settings can't be read." with the installer's `message` under Details. The app passes `--settings-path` and `--port`
+only when launched with `-TetherHookSettingsPath` / `-TetherHookPort` (the e2e's temp file); hosted by XCTest it runs
+no installer at all. `Scripts/e2e-mac-hooks.sh` drives install, a changed-after-review refusal, remove and a
+malformed file through the app on a temp copy of `Scripts/fixtures/claude-settings/settings.json`.
 
 ## 6. Approvals (E03 story 3)
 

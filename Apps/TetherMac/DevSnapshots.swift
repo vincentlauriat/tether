@@ -21,6 +21,26 @@ enum DevSnapshots {
         }
     }
 
+    /// `name.png` for the first visible titled window and `name-sheet.png` for a sheet on it, drawn by the app itself
+    /// (the DEBUG driver's `snapshot NAME`, for e2es that run without a Screen Recording grant).
+    static func write(named name: String, to directory: String) {
+        let folder = URL(fileURLWithPath: directory, isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // The largest normal window: the menu bar extra's own small windows are titled too.
+        let windows = NSApp.windows.filter { $0.isVisible && !$0.isSheet && $0.level == .normal }
+        guard let window = windows.max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height })
+        else { return }
+        render(window, to: folder.appending(path: "\(name).png"))
+        if let sheet = window.attachedSheet { render(sheet, to: folder.appending(path: "\(name)-sheet.png")) }
+    }
+
+    private static func render(_ window: NSWindow, to url: URL) {
+        guard let view = window.contentView?.superview ?? window.contentView,
+              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: url)
+    }
+
     /// The cockpit's rows as text ("Section<TAB>name<TAB>status") and the menu bar panel's session names, next to the
     /// PNGs: the e2e checks the order the app actually shows.
     static func writeCockpitOrder(_ lists: TetherUI.CockpitLists, menu: [SessionInfo], to directory: String,

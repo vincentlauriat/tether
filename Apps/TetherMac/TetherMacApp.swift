@@ -88,11 +88,13 @@ private struct MenuBarLabel: View {
     let controller: AppController
     let delegate: AppDelegate
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         Image(nsImage: MenuBarGlyph.image(controller.model.glyph))
             .task {
                 controller.openWindowAction = { openWindow(id: $0) }
+                controller.openSettingsAction = { openSettings() }
                 delegate.onReopen = { [controller] in controller.openCockpit() }
                 controller.launch()
             }

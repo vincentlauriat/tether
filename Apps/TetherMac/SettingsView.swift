@@ -3,21 +3,29 @@ import TetherCore
 import TetherUI
 
 /// Settings (⌘,). Story 1.9 brings Devices: the paired list, Remove and Pair a Device; epic-multi-agent-cockpit
-/// story 2 brings Notifications (approvals while the cockpit is closed).
+/// story 2 brings Notifications (approvals while the cockpit is closed); E03 story 2 brings Agents (Claude Code
+/// hooks) and story 4 the iPhone push key under Notifications.
 struct SettingsView: View {
-    let controller: AppController
+    @Bindable var controller: AppController
 
     var body: some View {
-        TabView {
-            Tab("Devices", systemImage: "iphone") {
+        TabView(selection: $controller.settingsTab) {
+            Tab("Devices", systemImage: "iphone", value: SettingsTab.devices) {
                 DevicesSettingsView(controller: controller)
             }
-            Tab("Notifications", systemImage: "bell.badge") {
+            Tab("Notifications", systemImage: "bell.badge", value: SettingsTab.notifications) {
                 NotificationsSettingsView(notifier: controller.notifier)
             }
+            Tab("Agents", systemImage: "cpu", value: SettingsTab.agents) {
+                AgentsSettingsView(hooks: controller.hooks)
+            }
         }
-        .frame(width: 460, height: 320)
+        .frame(width: 520, height: 360)
     }
+}
+
+enum SettingsTab: String, Hashable {
+    case devices, notifications, agents
 }
 
 struct DevicesSettingsView: View {

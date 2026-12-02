@@ -182,6 +182,58 @@ import TetherUI
         let controller = AppController(options: LaunchOptions(arguments: ["TetherManageHost": "NO"]))
         #expect(controller.daemon is InertDaemon)
     }
+
+    @Test func hookFlagsPointAgentsAtATempSettingsFile() {
+        let options = LaunchOptions(arguments: ["TetherHookSettingsPath": "/tmp/x/settings.json",
+                                                "TetherHookPort": "17452"])
+        #expect(options.hookSettingsPath == "/tmp/x/settings.json")
+        #expect(options.hookPort == 17452)
+        #expect(LaunchOptions(arguments: [:]).hookSettingsPath == nil)
+    }
+}
+
+// MARK: - E03 story 2: Settings → Agents
+
+@MainActor @Suite struct AgentsSettingsTests {
+    /// Hosted by XCTest, the row never runs an installer, so the owner's ~/.claude is never read.
+    @Test func testsNeverRunTheInstaller() async {
+        let controller = AppController()
+        await controller.hooks.refresh()
+        #expect(controller.hooks.state == .unreadable)
+        #expect(controller.hooks.failure?.details == "The hook installer does not run while tests host the app.")
+    }
+
+    @Test func theAgentsRowAndDiffSheetRender() {
+        let hooks = ClaudeHooksModel(runner: UnavailableHookRunner(reason: "test"))
+        let row = NSHostingView(rootView: AgentsSettingsView(hooks: hooks))
+        row.frame = NSRect(x: 0, y: 0, width: 520, height: 300)
+        row.layoutSubtreeIfNeeded()
+        #expect(row.fittingSize.width > 0)
+        let proposal = HookChangeProposal(action: .install, settingsPath: "/tmp/s.json", diff: "+a\n-b\n", events: [],
+                                          originalSHA256: "00")
+        let sheet = NSHostingView(rootView: HookDiffSheet(proposal: proposal, confirm: {}, cancel: {}))
+        #expect(sheet.fittingSize == CGSize(width: 640, height: 480))
+        let diff = DiffText.attributed("--- a\n+x\n-y\n")
+        #expect(String(diff.characters) == "--- a\n+x\n-y\n\n")
+    }
+
+    /// The bundled tetherd answers `hooks status --json` on a temp file (the path the row runs).
+    @Test func theBundledTetherdAnswersHooksStatus() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "tether-hooks-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let settings = folder.appending(path: "settings.json")
+        try Data("{}\n".utf8).write(to: settings)
+        let runner = try #require(BundledHookRunner.bundled())
+        let hooks = ClaudeHooksModel(runner: runner, settingsPath: settings.path(percentEncoded: false), port: 17999)
+        await hooks.refresh()
+        #expect(hooks.state == .off)
+        #expect(hooks.settingsPath == settings.path(percentEncoded: false))
+        await hooks.prepare(.install)
+        #expect(hooks.proposal?.diff.contains("http://127.0.0.1:17999/v1/claude/permission") == true)
+        hooks.cancel()
+        #expect(try Data(contentsOf: settings) == Data("{}\n".utf8), "nothing written without confirm")
+    }
 }
 
 // MARK: - epic-multi-agent-cockpit story 1: the cockpit

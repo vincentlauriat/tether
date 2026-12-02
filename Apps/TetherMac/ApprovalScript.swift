@@ -12,6 +12,10 @@ import TetherUI
 /// - It runs each command written to `DIR/command` (then deletes the file): `approve [request_id]` or
 ///   `deny [request_id]` answer a card through `ApprovalCardModel.tap`, the call the card's buttons and ⌘⏎/⌘⌫ make
 ///   (oldest pending card when no id is given); `select request_id` opens the cockpit on that approval.
+/// - Settings (E03 stories 2 and 4): `settings devices|notifications|agents` opens that Settings tab;
+///   `hooks refresh|install|uninstall|confirm|cancel` call what the Agents row's buttons and its diff sheet call
+///   (`install`/`uninstall` only prepare the reviewed diff; `confirm` writes it); the row is dumped to `hooks.txt`;
+///   `snapshot NAME` writes `NAME.png` (and `NAME-sheet.png`) of the front window, drawn by the app.
 @MainActor
 final class ApprovalScript {
     private weak var controller: AppController?
@@ -44,9 +48,30 @@ final class ApprovalScript {
     }
 
     private func run(_ command: String) async {
-        guard let controller, let inbox = controller.inbox else { return }
+        guard let controller else { return }
         let words = command.split(separator: " ").map(String.init)
         guard let verb = words.first else { return }
+        let argument = words.count > 1 ? words[1] : ""
+        switch verb {
+        case "settings":
+            controller.openSettings(SettingsTab(rawValue: argument) ?? .devices)
+            return
+        case "snapshot":
+            DevSnapshots.write(named: argument, to: folder.path(percentEncoded: false))
+            return
+        case "hooks":
+            switch argument {
+            case "refresh": await controller.hooks.refresh()
+            case "install": await controller.hooks.prepare(.install)
+            case "uninstall": await controller.hooks.prepare(.uninstall)
+            case "confirm": await controller.hooks.confirm()
+            case "cancel": controller.hooks.cancel()
+            default: break
+            }
+            return
+        default: break
+        }
+        guard let inbox = controller.inbox else { return }
         let target = words.count > 1 ? WireID(string: words[1]).flatMap(inbox.card) : inbox.pending.first
         switch verb {
         case "approve": await target?.tap(.approve)
@@ -57,6 +82,7 @@ final class ApprovalScript {
     }
 
     private func writeState() {
+        writeHooksState()
         guard let controller, let inbox = controller.inbox else { return }
         let time: (Date) -> String = { $0.formatted(date: .omitted, time: .shortened) }
         var lines = ["badge\t\(inbox.pendingCount)", "glyph\t\(controller.model.glyph)",
@@ -73,6 +99,31 @@ final class ApprovalScript {
         guard state != lastState else { return }
         lastState = state
         try? Data(state.utf8).write(to: folder.appending(path: "approvals.txt"), options: [.atomic])
+    }
+
+    private var lastHooksState = ""
+
+    /// Settings → Agents as the row shows it: `headline`, `detail`, `busy`, `install`/`remove` (button shown),
+    /// `failure`/`details`, `proposal` (action, sha, diff lines), `backup`, `settings`.
+    private func writeHooksState() {
+        guard let hooks = controller?.hooks else { return }
+        var lines = ["headline\t\(hooks.headline)", "detail\t\(hooks.detail ?? "")", "busy\t\(hooks.busy)",
+                     "install\t\(hooks.canInstall)", "remove\t\(hooks.canRemove)",
+                     "settings\t\(hooks.settingsPath ?? "")", "backup\t\(hooks.lastBackupPath ?? "")"]
+        if let failure = hooks.failure {
+            lines.append("failure\t\(failure.message)")
+            lines.append("details\t\(failure.details.replacingOccurrences(of: "\n", with: " "))")
+        }
+        if let proposal = hooks.proposal {
+            let diff = proposal.diff.split(separator: "\n")
+            lines.append("proposal\t\(proposal.action.rawValue)\t\(proposal.originalSHA256)\t"
+                         + "added=\(diff.filter { $0.hasPrefix("+") && !$0.hasPrefix("+++") }.count)\t"
+                         + "removed=\(diff.filter { $0.hasPrefix("-") && !$0.hasPrefix("---") }.count)")
+        }
+        let state = lines.joined(separator: "\n") + "\n"
+        guard state != lastHooksState else { return }
+        lastHooksState = state
+        try? Data(state.utf8).write(to: folder.appending(path: "hooks.txt"), options: [.atomic])
     }
 }
 #endif

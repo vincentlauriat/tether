@@ -13,6 +13,18 @@ func appBuildVersion() -> String {
     return version
 }
 
+// `tetherd hooks status|install|uninstall …`: Tether's Claude Code hooks (E03 story 2, hook-api-v1.md §5). The Mac
+// app runs this to show and change them; it cannot link TetherHost itself.
+if CommandLine.arguments.count > 1, CommandLine.arguments[1] == "hooks" {
+    let io = HookInstallerCLI.IO(
+        out: { print($0) },
+        err: { FileHandle.standardError.write(Data(($0.hasSuffix(" ") ? $0 : $0 + "\n").utf8)) },
+        readLine: { Swift.readLine() },
+        isTerminal: isatty(STDIN_FILENO) == 1)
+    exit(HookInstallerCLI.run(Array(CommandLine.arguments.dropFirst(2)),
+                              environment: ProcessInfo.processInfo.environment, io: io))
+}
+
 let options: HostDaemon.Options
 do {
     options = try HostDaemon.Options.parse(Array(CommandLine.arguments.dropFirst()), hostVersion: appBuildVersion())
