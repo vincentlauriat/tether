@@ -243,7 +243,7 @@ sleep 1
 capture mac-hooks-6-migration
 mac "hooks confirm"
 wait_for 20 "the hooks to read installed after migration" row "^headline	Claude Code: approvals on."
-python3 -I "$WORK/check-installed.py" "$SEED" "$SETTINGS" "$CLAUDE" 4 "5. migrated"
+python3 -I "$WORK/check-installed.py" "$SEED" "$SETTINGS" "$CLAUDE" 3 "5. migrated"
 mac "hooks uninstall"
 wait_for 20 "the uninstall diff" row "^proposal	uninstall	"
 mac "hooks confirm"
