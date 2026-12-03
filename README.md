@@ -266,7 +266,7 @@ Notes:
 
 - The first build asks you to trust the SwiftTerm build-tool plugins in Xcode.
 - `project.yml` ships with ad-hoc signing (`CODE_SIGN_IDENTITY: "-"`, empty `DEVELOPMENT_TEAM`). To run on a real iPhone, or to use push, set your own team and bundle identifiers.
-- On a real iPhone or iPad: register the App ID `fr.lauriat.tether.ios` (App Groups with `group.fr.lauriat.tether`, Push Notifications, Time Sensitive Notifications) and the device on the developer portal, download an iOS App Development profile, then run `Scripts/install-ios-device.sh <device-udid> <profile.mobileprovision>`. It builds, re-signs with the profile and its entitlements, and installs with `devicectl`; no Xcode account is needed.
+- On a real iPhone or iPad: register the App ID `fr.lauriat.tether.ios` (App Groups with `group.fr.lauriat.tether`, Push Notifications, Time Sensitive Notifications) and the device on the developer portal, download an iOS App Development profile, then run `Scripts/install-ios-device.sh <device-udid> <profile.mobileprovision>` (hardware UDID from `xcrun xctrace list devices`). It builds unsigned, signs with the profile, a matching keychain identity and the entitlements, and installs with `devicectl`; no Xcode account is needed.
 - The app icon is a layered Icon Composer file, `Resources/AppIcon.icon` (the tether glyph in teal on the night field), shared by the Mac and iOS targets.
 - The packages build on their own: `swift build --package-path Packages/TetherHost`.
 
