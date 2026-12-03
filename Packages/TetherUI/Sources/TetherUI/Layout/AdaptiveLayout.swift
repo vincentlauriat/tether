@@ -89,9 +89,12 @@ extension ShellLayoutPolicy {
     /// device is practically closed or flat, whatever the status says.
     public static let tabletopAngles: ClosedRange<Double> = 0.26...2.88
 
-    /// A hinge folded this far onto the outer display reads as a tent (radians, 15° to 120°). Measured on an iPhone
+    /// A hinge folded this far onto the outer display enters the tent (radians, 20° to 110°). Measured on an iPhone
     /// Duo (2026-12-03): tent reported `closed` at 33.6°, folded `closed` at 0°.
-    public static let tentAngles: ClosedRange<Double> = 0.26...2.09
+    public static let tentAngles: ClosedRange<Double> = 0.35...1.92
+    /// Once in the tent, it holds over this wider range (12° to 125°), so a reading jittering at an edge does not
+    /// toggle it.
+    public static let tentHoldAngles: ClosedRange<Double> = 0.21...2.18
 
     /// The fold's axis from the screen the window is on (bounds follow the interface orientation). The iPhone Duo's
     /// inner display is two outer displays stacked: the fold halves its long side, so it runs horizontally when the
@@ -105,10 +108,11 @@ extension ShellLayoutPolicy {
     /// width, the outer one compact), plus a posture:
     /// - tabletop when the inner display (regular width) is partially open within `tabletopAngles` and the fold runs
     ///   horizontally (a status without an angle counts as half open);
-    /// - tent when the outer display (compact width) is landscape and the hinge is folded within `tentAngles`.
+    /// - tent when the outer display (compact width) is landscape and the hinge reads `closed` within `tentAngles`
+    ///   (`tentHoldAngles` when `wasTent`). The hinge reports `partiallyOpen` while unfolding, so that never counts.
     /// No hinge (any device but a foldable, iOS 27.0), an unknown status, closed flat or fully open: the normal layout.
     public static func layout(width: WidthClass, hinge: HingeReading?, fold: FoldAxis,
-                              screenLandscape: Bool = false) -> WindowLayout {
+                              screenLandscape: Bool = false, wasTent: Bool = false) -> WindowLayout {
         let shell = shell(width: width)
         guard let hinge, let angle = hinge.angle ?? (hinge.status == .partiallyOpen ? 1.57 : nil) else {
             return WindowLayout(shell: shell)
@@ -117,8 +121,8 @@ extension ShellLayoutPolicy {
         if hinge.status == .partiallyOpen, width == .regular, fold == .horizontal, tabletopAngles.contains(angle) {
             return WindowLayout(shell: shell, tabletop: true)
         }
-        if hinge.status == .closed || hinge.status == .partiallyOpen, width != .regular, screenLandscape,
-           tentAngles.contains(angle) {
+        if hinge.status == .closed, width == .compact, screenLandscape,
+           (wasTent ? tentHoldAngles : tentAngles).contains(angle) {
             return WindowLayout(shell: shell, tent: true)
         }
         return WindowLayout(shell: shell)

@@ -212,10 +212,11 @@ final class TerminalScreenState {
     }
 }
 
-/// Tabletop posture (story 2.7, EXPERIENCE.md#iphone-duo): the window is split at the hinge, taken to run across its
-/// middle. The terminal fills the top half, a band around the fold stays empty, and the bottom half is the keyboard
-/// area: the software keyboard and its accessory bar rise into it without moving the terminal (keyboard safe area
-/// ignored), and with no keyboard up it offers the session name, Keyboard and Sessions.
+/// Tabletop posture (story 2.7, EXPERIENCE.md#iphone-duo): the window is split at the hinge, which runs across the
+/// middle of the whole window. The terminal fills the top half and nothing else draws there; the bottom half is the
+/// keyboard and its accessory bar, raised on entry. On the device the keyboard rises a little above the hinge
+/// (547 pt of 951 measured), so the terminal stops above the keyboard rather than slide under it. With the keyboard
+/// down, the bottom half offers the session name, Keyboard and Sessions.
 struct TabletopLayout<Terminal: View>: View {
     /// Points kept clear on each side of the fold.
     static var foldClearance: CGFloat { 12 }
@@ -227,26 +228,35 @@ struct TabletopLayout<Terminal: View>: View {
 
     var body: some View {
         GeometryReader { proxy in
-            // The hinge sits at the middle of the whole window, safe areas included.
+            // The whole window, safe areas and the keyboard included: the hinge sits at its middle.
             let window = proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom
             let fold = window / 2 - proxy.safeAreaInsets.top
+            let keyboardUp = proxy.size.height < fold
             VStack(spacing: 0) {
                 terminal
-                    .frame(height: max(0, fold - Self.foldClearance))
-                Color.clear.frame(height: Self.foldClearance * 2)
-                VStack(spacing: 12) {
-                    Text(title).font(.headline).lineLimit(1)
-                    HStack(spacing: 12) {
-                        Button("Sessions", systemImage: "chevron.backward", action: close).buttonStyle(.bordered)
-                        Button("Keyboard", systemImage: "keyboard", action: showKeyboard)
-                            .buttonStyle(.borderedProminent)
+                    .frame(height: max(0, min(fold - Self.foldClearance, proxy.size.height)))
+                if keyboardUp {
+                    Spacer(minLength: 0)
+                } else {
+                    Color.clear.frame(height: Self.foldClearance * 2)
+                    VStack(spacing: 12) {
+                        Text(title).font(.headline).lineLimit(1)
+                        HStack(spacing: 12) {
+                            Button("Sessions", systemImage: "chevron.backward", action: close).buttonStyle(.bordered)
+                            Button("Keyboard", systemImage: "keyboard", action: showKeyboard)
+                                .buttonStyle(.borderedProminent)
+                        }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(.bar)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(.bar)
             }
         }
-        .ignoresSafeArea(.keyboard)
+        // Entering tabletop: the keyboard and its bar take the bottom half once the terminal view is in the window.
+        .task {
+            try? await Task.sleep(for: .milliseconds(350))
+            showKeyboard()
+        }
     }
 }
 

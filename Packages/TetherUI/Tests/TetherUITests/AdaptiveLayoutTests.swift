@@ -160,6 +160,21 @@ import Testing
                                           fold: .vertical, screenLandscape: true).tent, "folded flat on a table")
     }
 
+    @Test func onlyAClosedHingeOnACompactWindowIsATent() {
+        let landscape = { (width: WidthClass, hinge: HingeReading) in
+            ShellLayoutPolicy.layout(width: width, hinge: hinge, fold: .vertical, screenLandscape: true).tent
+        }
+        #expect(!landscape(.compact, HingeReading(status: .partiallyOpen, angle: 1.75)), "unfolding, or a narrow window")
+        #expect(!landscape(.unspecified, HingeReading(status: .closed, angle: 0.59)), "size class not resolved yet")
+    }
+
+    @Test func theTentHoldsAtItsEdges() {
+        let edge = HingeReading(status: .closed, angle: 2.0)   // 115°: past the entry range, inside the hold range
+        #expect(!ShellLayoutPolicy.layout(width: .compact, hinge: edge, fold: .vertical, screenLandscape: true).tent)
+        #expect(ShellLayoutPolicy.layout(width: .compact, hinge: edge, fold: .vertical, screenLandscape: true,
+                                         wasTent: true).tent)
+    }
+
     @Test func theOuterDisplayIsNeverTabletop() {
         #expect(!ShellLayoutPolicy.layout(width: .compact, hinge: HingeReading(status: .partiallyOpen, angle: 1.57),
                                           fold: .horizontal).tabletop)

@@ -14,7 +14,10 @@ final class PostureProbe {
     private(set) var recorded = 0
     /// Off unless asked for: launch once with `-TetherPostureProbe YES` (it then stays on until Hide).
     var visible: Bool {
-        didSet { UserDefaults.standard.set(visible, forKey: Self.key) }
+        didSet {
+            UserDefaults.standard.set(visible, forKey: Self.key)
+            if visible { start() } else { stop() }
+        }
     }
     private static let key = "TetherPostureProbe"
     private let motion = CMMotionManager()
@@ -23,13 +26,22 @@ final class PostureProbe {
         let asked = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)[Self.key] != nil
         visible = UserDefaults.standard.bool(forKey: Self.key)
         if asked { UserDefaults.standard.set(visible, forKey: Self.key) }
+        if visible { start() }
+    }
+
+    private func start() {
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
-        guard motion.isDeviceMotionAvailable else { return }
+        guard motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive else { return }
         motion.deviceMotionUpdateInterval = 0.2
         motion.startDeviceMotionUpdates(to: .main) { [weak self] data, _ in
             guard let g = data?.gravity else { return }
             MainActor.assumeIsolated { self?.gravity = (g.x, g.y, g.z) }
         }
+    }
+
+    private func stop() {
+        motion.stopDeviceMotionUpdates()
+        UIDevice.current.endGeneratingDeviceOrientationNotifications()
     }
 
     static var fileURL: URL {
