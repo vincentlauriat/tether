@@ -54,4 +54,39 @@ import TetherCore
             #expect(await server.openConnections().count == 1)
         }
     }
+
+    /// A slow but reading peer is never cut: a `Hello` sent well after accept, a replay of more than 1 MiB of events,
+    /// and pauses of 1.5 s between reads that stall the host's writes, while it keeps asking (`Ping`).
+    @Test func aSlowReaderWithABigReplayKeepsItsConnection() async throws {
+        try await withAgentHost { host in
+            let pad = String(repeating: "x", count: 700)
+            for _ in 0..<6_000 {
+                await host.bridge.log.append(AgentEvent(eventID: WireID.makeV7(), sessionID: nil, agentKind: .claudeCode,
+                                                        kind: .notification, at: 0, attrs: ["pad": .string(pad)]))
+            }
+            let client = try RawClient(host.server.socketPath)
+            defer { client.close() }
+            try await Task.sleep(for: .milliseconds(1_500))
+            client.send(.hello(Hello(protoMin: 1, protoMax: 1, deviceID: "local", appVersion: "raw", evAck: 1)))
+            var events = 0
+            var frames = 0
+            var bytes = 0
+            while events < 5_999, let message = try await client.receive() {
+                frames += 1
+                if case .event(let event) = message {
+                    events += 1
+                    bytes += event.attrs?.description.utf8.count ?? 0
+                }
+                // A pause long enough to stall the host's write on full socket buffers, then a request: its answer is
+                // queued while that write has been in flight for over a second.
+                if frames.isMultiple(of: 1_000) {
+                    try await Task.sleep(for: .milliseconds(1_500))
+                    client.send(.ping(Ping(id: UInt64(frames), sentAt: 0)))
+                }
+            }
+            #expect(events == 5_999, "the whole replay arrived")
+            #expect(bytes > ConnectionActor.maxQueuedControlBytes, "the replay is past the limit")
+            #expect(await host.server.openConnections().count == 1, "the slow reader is still connected")
+        }
+    }
 }

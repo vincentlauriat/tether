@@ -91,12 +91,16 @@ actor ConnectionActor {
     static let fatalCloseGrace: Duration = .seconds(2)
     /// Encoded control and input frames queued (the one being written included) past which a peer that is not
     /// reading is cut off: replies to its own requests (`Pong`, `InputAck`, `Error`) must not grow without bound.
+    /// The `Hello` burst (`Welcome`, the event replay, the pending approvals) is not counted: the host's own state
+    /// bounds it.
     static let maxQueuedControlBytes = 1024 * 1024
-    /// The cut applies once the writer has made no progress for this long, so a burst the peer is draining (the
-    /// pending approvals after `Welcome`, each up to 512 KiB) never trips it.
-    static let controlStallGrace: Duration = .seconds(1)
-    /// Past this much, the connection is closed whatever the writer's progress.
-    static let hardQueuedControlBytes = 8 * 1024 * 1024
+    /// The cut applies only while one socket write has been in flight this long: a peer that reads, however slowly
+    /// (a cellular link draining a replay), keeps completing writes. Shorter than the 25 s liveness timeout, longer
+    /// than its 10 s ping interval.
+    static let controlStallGrace: Duration = .seconds(10)
+    /// Past this much counted, the connection is closed whatever the writer's progress: above 32 pending approvals of
+    /// 512 KiB each.
+    static let hardQueuedControlBytes = 32 * 1024 * 1024
 
     nonisolated let id: UInt64
     nonisolated let kind: ConnectionKind
@@ -133,8 +137,8 @@ actor ConnectionActor {
     private var queuedControlBytes = 0
     /// Control and input frames queued or being written.
     private var queuedControlFrames = 0
-    /// When the writer last started or finished a socket write.
-    private var lastWriteProgress = SuspendingClock.now
+    /// When the socket write in flight started; `nil` between writes.
+    private var writeStartedAt: SuspendingClock.Instant?
     private var backlogWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var attachments: [WireID: Attachment] = [:]
     private var nextGeneration: UInt64 = 0
@@ -164,8 +168,10 @@ actor ConnectionActor {
         var resumeToken: UInt64?
         /// Close the connection once this frame has been written (the answer on a pairing connection).
         var closeAfter = false
-        /// A control or input frame, encoded when it was queued (its bytes count toward `queuedControlBytes`).
+        /// A control or input frame, encoded when it was queued.
         var encoded: Data?
+        /// `encoded` counts toward `queuedControlBytes` (every control and input frame but the `Hello` burst).
+        var counted = false
     }
 
     private struct Attachment {
@@ -213,12 +219,12 @@ actor ConnectionActor {
     }
 
     /// Enqueues a broadcast; an `Event` only when it is the next one this connection has not sent yet.
-    private func deliver(_ message: TSPMessage) {
+    private func deliver(_ message: TSPMessage, counted: Bool = true) {
         if case .event(let event) = message {
             guard let next = evNext, event.evSeq >= next else { return }
             evNext = event.evSeq &+ 1
         }
-        enqueue(message)
+        enqueue(message, counted: counted)
     }
 
     /// Closes the socket and stops every task.
@@ -389,28 +395,30 @@ actor ConnectionActor {
         helloPending = []
         let replay = await hooks.eventReplay(hello.evAck)
         let sessions = await registry.list()
+        // The `Hello` burst is not counted toward the control backlog (`maxQueuedControlBytes`).
         enqueue(.welcome(Welcome(proto: proto, hostID: hostID, hostVersion: configuration.hostVersion,
-                                 sessions: sessions, evSeq: replay.next, hostName: configuration.hostName)))
+                                 sessions: sessions, evSeq: replay.next, hostName: configuration.hostName)),
+                counted: false)
         if case .remote = kind {
             await hooks.deviceSeen(deviceID)
         }
         if let events = replay.events {
             for event in events {
-                enqueue(.event(event))
+                enqueue(.event(event), counted: false)
             }
         } else {
             // TSP §8: a client older than the ring gets a fresh SessionList instead of the missed events.
-            enqueue(.sessionList(SessionList(sessions: sessions)))
+            enqueue(.sessionList(SessionList(sessions: sessions)), counted: false)
         }
         evNext = replay.next
         // TSP §9: pending approvals follow Welcome and the event replay, so a stale card becomes live again.
         for request in await hooks.pendingApprovals(deviceID) {
-            enqueue(.approvalRequest(request))
+            enqueue(.approvalRequest(request), counted: false)
         }
         let pending = helloPending ?? []
         helloPending = nil
         for message in pending {
-            deliver(message)
+            deliver(message, counted: false)
         }
         for cursor in hello.resume {
             await startAttachment(cursor.sessionID, from: cursor.outAck, inNext: cursor.inNext, trigger: .hello)
@@ -644,7 +652,8 @@ actor ConnectionActor {
 
     // MARK: - Writer
 
-    private func enqueue(_ message: TSPMessage) {
+    /// Queues `message`. `counted: false` is for the `Hello` burst, which the host's own state bounds.
+    private func enqueue(_ message: TSPMessage, counted: Bool = true) {
         guard !closing, !closed else { return }
         var info = FrameInfo()
         if message.lane == .control {
@@ -659,23 +668,27 @@ actor ConnectionActor {
                 return
             }
             info.encoded = frame
-            queuedControlBytes += frame.count
-            queuedControlFrames += 1
-            if controlBacklogExceeded() {
-                logger.notice("closing connection: \(self.queuedControlBytes) bytes of control frames unread")
-                closeNow()
-                return
+            if counted {
+                info.counted = true
+                queuedControlBytes += frame.count
+                queuedControlFrames += 1
+                if controlBacklogExceeded() {
+                    logger.notice("closing connection: \(self.queuedControlBytes) bytes of control frames unread")
+                    closeNow()
+                    return
+                }
             }
         }
         push(message, info)
     }
 
-    /// The peer stopped reading: more than `maxQueuedControlBytes` in more than one frame with no write progress for
-    /// `controlStallGrace`, or more than `hardQueuedControlBytes` at all.
+    /// The peer stopped reading: more than `maxQueuedControlBytes` counted in more than one frame while one write has
+    /// been in flight for `controlStallGrace`, or more than `hardQueuedControlBytes` at all.
     private func controlBacklogExceeded() -> Bool {
         if queuedControlBytes > Self.hardQueuedControlBytes { return true }
-        return queuedControlBytes > Self.maxQueuedControlBytes && queuedControlFrames > 1
-            && SuspendingClock.now - lastWriteProgress >= Self.controlStallGrace
+        guard queuedControlBytes > Self.maxQueuedControlBytes, queuedControlFrames > 1,
+              let writeStartedAt else { return false }
+        return SuspendingClock.now - writeStartedAt >= Self.controlStallGrace
     }
 
     private func push(_ message: TSPMessage, _ info: FrameInfo) {
@@ -723,16 +736,16 @@ actor ConnectionActor {
                     continue
                 }
             }
-            lastWriteProgress = .now
+            writeStartedAt = .now
             do {
                 try await socket.write(frame)
             } catch {
                 closeNow()
                 return
             }
-            lastWriteProgress = .now
+            writeStartedAt = nil
             finishBulk(info)
-            if let encoded = info.encoded {
+            if info.counted, let encoded = info.encoded {
                 // `fail` may have reset the counts while this frame was being written.
                 queuedControlBytes = max(queuedControlBytes - encoded.count, 0)
                 queuedControlFrames = max(queuedControlFrames - 1, 0)

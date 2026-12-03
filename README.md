@@ -202,7 +202,7 @@ Spec: [`docs/protocol/pairing-v1.md`](docs/protocol/pairing-v1.md).
 | Secrets in the Keychain | Private keys, the APNs `.p8` key, the hook bearer token and pairing secrets never touch the repository or a plain file. |
 | Content-free push | APNs payloads carry only opaque ids and a fixed sentence. A test feeds a real `PermissionRequest` through the host and checks the payload for the tool, command, path, project and session name. |
 | Hook listener | A Unix socket in the 0700 data directory (`hooks.sock`, 0600, peer uid checked at accept), never a TCP port: no other user or sandboxed app can bind it first and read prompts or answer `allow`. Bearer token checked on the request head (a wrong one gets 401 before any body is read), plus `X-Tether-Session`; at most 32 connections. Unknown sessions get "no decision" immediately. |
-| Resource bounds | Terminal sizes are clamped to 1000 × 500. A peer that stops reading is disconnected once more than 1 MiB of its control frames is queued. |
+| Resource bounds | Terminal sizes are clamped to 1000 × 500. A peer that stops reading is disconnected once more than 1 MiB of answers to its own requests is queued while a write has been stuck for 10 s (32 MiB at most in any case); a slow reader is never cut. |
 
 ## Claude Code hooks and approvals
 

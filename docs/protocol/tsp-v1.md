@@ -107,9 +107,10 @@ rides input with `Input` because both make the sender the size owner (AD-8).
 
 The host bounds what a peer that stops reading can make it queue on the control and input lanes (answers to its own
 `Ping`, `Input`, … included). It closes the connection, without an `Error`, when more than 1 MiB of encoded frames
-(in more than one frame) is queued there and the writer has made no progress for 1 s, or when more than 8 MiB is
-queued at all. A peer that reads is never cut: a burst it drains (the pending approvals after `Welcome`, each up to
-512 KiB) does not trip the limit. Bulk is already bounded by the attachment windows.
+(in more than one frame) is queued there while one socket write has been in flight for 10 s, or when more than
+32 MiB is queued at all. The `Hello` burst (`Welcome`, the event replay, the pending approvals) does not count: the
+host's own state bounds it. A peer that reads, however slowly, keeps completing writes and is never cut. Bulk is
+already bounded by the attachment windows.
 
 ## 5. Message catalogue
 
