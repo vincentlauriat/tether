@@ -34,6 +34,10 @@ final class AppController {
     private(set) var pendingUpdate: HostUpdateDecision = .upToDate
     /// The last registration or quit failure, shown in the menu.
     var lastError: String?
+    /// The bundled `tetherd` differs from the registered one (a rebuild or update with the same `CFBundleVersion`).
+    @ObservationIgnored private var binaryChanged = false
+    /// How long a launch with a changed `tetherd` waits for the old daemon before re-registering the new one.
+    @ObservationIgnored var rebuiltHostGrace: Duration = .seconds(4)
     /// One silent re-registration per launch at most, so a version that never matches cannot loop.
     @ObservationIgnored private var restartedSilently = false
     /// SwiftUI's `openWindow`, captured by the menu bar label (always alive) for Dock reopen and launch flags.
@@ -103,6 +107,8 @@ final class AppController {
         guard !Self.isHostedByTests, link == nil else { return }
         if options.manageHost, daemon.registration == .notRegistered {
             registerHost()
+        } else if options.manageHost {
+            checkBundledBinary()
         }
         let link = HostLink(model: model, socketPath: options.socketPath ?? HostLink.defaultSocketPath,
                             appVersion: Self.appBuild, hostName: localHostName) { [weak self] in
@@ -172,7 +178,10 @@ final class AppController {
     private func connected(_ model: HostMenuModel) {
         openOnLaunchIfAsked()
         Task { await pushKey?.refresh() }
-        let decision = model.updateDecision(appVersion: Self.appBuild)
+        let decision = binaryChanged
+            ? HostUpdateDecision.decide(hostVersion: "", appVersion: Self.appBuild,
+                                        runningSessions: model.runningSessionCount)
+            : model.updateDecision(appVersion: Self.appBuild)
         switch decision {
         case .upToDate:
             pendingUpdate = .upToDate
@@ -192,6 +201,8 @@ final class AppController {
     func registerHost() {
         do {
             try daemon.register()
+            daemon.recordBundledBinary()
+            binaryChanged = false
             lastError = nil
         } catch {
             lastError = "Couldn't start the host: \(error.localizedDescription)"
@@ -202,11 +213,33 @@ final class AppController {
         link?.reconnect()
     }
 
+    /// Launch: a registered agent whose bundled `tetherd` changed is re-registered once the old daemon proves absent
+    /// (or, when it answers, through the usual update decision in `connected`).
+    func checkBundledBinary() {
+        guard daemon.registration == .enabled, daemon.bundledBinaryChanged else { return }
+        binaryChanged = true
+        Task { [weak self, grace = rebuiltHostGrace] in
+            try? await Task.sleep(for: grace)
+            await self?.restartIfRebuiltHostIsDown()
+        }
+    }
+
+    /// A launch with a changed `tetherd` found no running host (launchd refuses the new binary under the old
+    /// registration): re-register once, nothing runs that could end.
+    func restartIfRebuiltHostIsDown() async {
+        guard binaryChanged, !restartedSilently else { return }
+        if case .running = model.state { return }
+        restartedSilently = true
+        await restartHost()
+    }
+
     /// Unregister → register: the new build's tetherd replaces the old one (sessions end, AD-4).
     func restartHost() async {
         do {
             try await daemon.unregister()
             try daemon.register()
+            daemon.recordBundledBinary()
+            binaryChanged = false
             pendingUpdate = .upToDate
             lastError = nil
         } catch {
