@@ -242,6 +242,10 @@ last completed `Hello`/`Welcome` since tetherd started; absent before that).
 | | session | SessionInfo | R | |
 | SessionKill | session_id | uuid | R | |
 
+Sizes: the host clamps every `cols` to 1–1000 and every `rows` to 1–500, in `SessionCreate` and in `Resize`
+(a zero in `Resize` is ignored). The clamped size is the one the PTY gets, the one `SessionInfo`/`SessionUpdate`
+report, and the one a device gets back when it claims the size again (AD-8).
+
 `SessionKill` sends `SIGHUP` to the session's process group (the host keeps reading its output), then `SIGKILL`
 after 5 s if the child is still alive. The session then becomes `exited` with `exit_reason` `killed` and `exit_code`
 128 + the signal number. A `SessionCreate` the host cannot launch (missing working directory, no executable)

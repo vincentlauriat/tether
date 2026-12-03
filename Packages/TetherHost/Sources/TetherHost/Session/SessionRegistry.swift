@@ -119,8 +119,7 @@ public actor SessionRegistry {
         guard FileManager.default.fileExists(atPath: workingDirectory, isDirectory: &isDirectory), isDirectory.boolValue else {
             throw .invalidWorkingDirectory(workingDirectory)
         }
-        let cols = max(cols, 1)
-        let rows = max(rows, 1)
+        let (cols, rows) = SessionActor.clampedSize(cols: cols, rows: rows)
         let now = clock()
         let id = WireID.makeV7(now: now)
 
