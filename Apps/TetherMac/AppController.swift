@@ -355,7 +355,9 @@ final class AppController {
             pairingWindow.showWindow(nil)
             return
         }
-        let window = PairingWindowController(model: PairingPanelModel(control: HostLinkPairingControl(link: link)))
+        let panel = PairingPanelModel(control: HostLinkPairingControl(link: link),
+                                      clipboard: GeneralPasteboardLinkClipboard())
+        let window = PairingWindowController(model: panel)
         window.onClose = { [weak self] in
             self?.pairingWindow = nil
             Task { await self?.devices?.reload() }

@@ -85,7 +85,7 @@ More captures, one per end-to-end scenario, live in [`docs/screenshots/`](docs/s
 | Mac client | Menu bar app, cockpit window, native terminal windows (⌘N), devices list with revocation, Settings for agents (hooks), notifications (push key) and pairing. |
 | iPhone / iPad / Duo | Sessions list, live terminal with an accessory row (esc, ctrl, tab, arrows), gestures, clipboard and confirmed paste, iPad split view and second window, iPhone Duo outer and unfolded layouts (`UIHingeInteraction`). |
 | Resume | Byte-exact replay from an 8 MiB per-session ring; a VT repaint snapshot when the gap is larger. "Resumed. Nothing was lost." is shown only when it is true. |
-| Pairing | QR code on the Mac, scanned by the phone. One-time code valid 5 minutes, HMAC proof bound to both certificates, revocable from the Mac. |
+| Pairing | QR code on the Mac, scanned by the phone, or the same link pasted when the camera is off. One-time code valid 5 minutes, HMAC proof bound to both certificates, revocable from the Mac. |
 | Agent state | Claude Code hooks feed a normalized event stream: running, waiting for input, needs approval, idle, done, error. |
 | Approvals | Claude Code `PermissionRequest` is parked by the host and answered from any paired device. The first valid answer wins; the others see "answered elsewhere". |
 | Push | Content-free APNs alerts sent by the Mac itself when an approval, an input request or an error happens and no app is connected. |
@@ -190,6 +190,7 @@ Spec: [`docs/protocol/pairing-v1.md`](docs/protocol/pairing-v1.md).
 2. The iPhone creates its own P-256 identity and connects over mutual TLS 1.3 to one of the addresses, pinning the host SPKI from the QR. While a code is live, the host admits an unknown client certificate on a pairing-only connection.
 3. The device sends `PairComplete` with `proof = HMAC-SHA256(otp, "tether-pair-v1" ‖ host_spki ‖ device_spki ‖ nonce)`. Binding both SPKIs means a proof relayed through any other certificate verifies nowhere.
 4. The host verifies the proof, consumes the code, records the device SPKI in `devices.json` and closes. A wrong proof is refused and counted; the fifth wrong one consumes the code (it is 128 random bits, so a few tries give no useful guessing). Every later connection is mutually pinned. Revoking a device on the Mac removes its SPKI and drops its connection.
+5. A device that cannot scan (camera denied) uses the same URI as text: **Copy Pairing Link** in the Mac panel, then the system Paste button on the device (Universal Clipboard). The pasteboard entry is marked concealed and transient (clipboard managers skip it) and is cleared when its code expires, is re-issued or the panel closes. While copied, the one-time code is readable by anything that reads the pasteboard: that is the trade for pairing without a camera.
 
 ## Security model
 

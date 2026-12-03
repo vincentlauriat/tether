@@ -535,3 +535,49 @@ private final class RecordingDaemon: DaemonControlling {
         #expect(hash?.count == 40 || hash?.count == 64)
     }
 }
+
+/// UXQ-3 Copy Pairing Link, on a private named pasteboard (never the general one).
+@MainActor @Suite struct PairingLinkClipboardTests {
+    @Test func theLinkIsConcealedAndClearedOnlyIfUnchanged() {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("fr.lauriat.tether.test-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        let clipboard = GeneralPasteboardLinkClipboard(pasteboard: pasteboard)
+
+        let token = clipboard.write("tether://pair?v=1&otp=x")
+        #expect(pasteboard.string(forType: .string) == "tether://pair?v=1&otp=x")
+        let types = pasteboard.types ?? []
+        #expect(types.contains(NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")))
+        #expect(types.contains(NSPasteboard.PasteboardType("org.nspasteboard.TransientType")))
+        clipboard.clear(ifUnchangedSince: token)
+        #expect(pasteboard.string(forType: .string) == nil)
+
+        let second = clipboard.write("tether://pair?v=1&otp=y")
+        pasteboard.clearContents()
+        pasteboard.setString("owner's notes", forType: .string)
+        clipboard.clear(ifUnchangedSince: second)
+        #expect(pasteboard.string(forType: .string) == "owner's notes")
+    }
+
+    @Test func thePanelRendersTheCopyButton() async {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("fr.lauriat.tether.test-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        let panel = PairingPanelModel(control: StaticPairingControl(),
+                                      clipboard: GeneralPasteboardLinkClipboard(pasteboard: pasteboard),
+                                      tickInterval: .seconds(3600))
+        await panel.open()
+        #expect(panel.canCopyLink)
+        let view = NSHostingView(rootView: PairingPanelView(model: panel, dismiss: {}))
+        view.layoutSubtreeIfNeeded()
+        #expect(view.fittingSize.width > 0)
+        await panel.cancel()
+    }
+}
+
+private struct StaticPairingControl: PairingControl {
+    func issuePairingCode() async throws -> PairingCode {
+        PairingCode(uri: "tether://pair?v=1", expiresAt: Date().addingTimeInterval(300))
+    }
+    func cancelPairingCode() async throws {}
+    func pairedDevices() async throws -> [PairedDeviceRow] { [] }
+    func revokeDevice(_ id: String) async throws {}
+}
