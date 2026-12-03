@@ -9,8 +9,9 @@ import TetherTransport
 
 /// Entry point of the host daemon (`tetherd`, story 1.6): composes every host piece in one process (AD-3).
 ///
-/// Boot order: settings → host identity → hook token → idle-sleep policy → session registry → local socket →
-/// pairing store → remote mTLS listener → hook bridge (events, approvals) → push. `RunningHost.stop()` undoes it.
+/// Boot order: settings → host identity → hook token → idle-sleep policy → session registry → hook bridge (hook
+/// socket, events, approvals) → local socket → pairing store → remote mTLS listener → push. `RunningHost.stop()`
+/// undoes it.
 public enum HostDaemon {
     /// `os.Logger` category used by the host module.
     public static let logCategory = "host"
@@ -76,6 +77,13 @@ public enum HostDaemon {
                            [--host-name NAME] [--push-record FILE]
             """
 
+        /// `path` made absolute against the working directory, so a session's `TETHER_HOOK_SOCKET` resolves the same
+        /// from any `cwd`.
+        static func absolutePath(_ path: String) -> String {
+            guard !path.hasPrefix("/") else { return path }
+            return URL(filePath: path, relativeTo: URL.currentDirectory()).standardizedFileURL.path(percentEncoded: false)
+        }
+
         /// Parses `tetherd`'s arguments (without `argv[0]`). `TETHER_DATA_DIR` sets the default data directory.
         public static func parse(_ arguments: [String],
                                  environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -99,7 +107,7 @@ public enum HostDaemon {
                 case "--data-dir": options.dataDirectory = URL(filePath: try value(flag), directoryHint: .isDirectory)
                 case "--socket": options.socketPath = try value(flag)
                 case "--tsp-port": options.tspPort = try port(flag)
-                case "--hook-socket": options.hookSocketPath = try value(flag)
+                case "--hook-socket": options.hookSocketPath = absolutePath(try value(flag))
                 case "--keystore":
                     let text = try value(flag)
                     guard let choice = KeyStoreChoice(rawValue: text) else { throw .invalidValue(flag, text) }
@@ -249,7 +257,13 @@ public enum HostDaemon {
             socketPath: options.socketPath, hostID: identity.id, hostVersion: options.hostVersion,
             hostName: options.hostName ?? computerName()))
 
+        // The hook bridge comes first, so every session any listener creates already carries `TETHER_HOOK_SOCKET`.
+        // A hook socket that cannot be bound leaves the TSP listeners and the PTYs running (approvals stay local).
+        let bridge = await AgentBridge.start(registry: registry, server: server, token: token,
+                                             socketPath: options.hookSocketPath)
+
         func unwind() async {
+            await bridge.stop()
             await server.stop()
             policy?.releaseNow()
             await registry.shutdown()
@@ -277,9 +291,6 @@ public enum HostDaemon {
             await unwind()
             throw .remoteListener(error)
         }
-        // A hook socket that cannot be bound leaves the TSP listeners and the PTYs running (approvals stay local).
-        let bridge = await AgentBridge.start(registry: registry, server: server, token: token,
-                                             socketPath: options.hookSocketPath)
         let push = PushService(hostID: identity.id, devices: pairing,
                                credentials: APNsCredentialStore(store: stores.apns),
                                transport: options.pushRecordFile.map { RecordingPushTransport(file: $0) as any PushTransport }

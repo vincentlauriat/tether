@@ -50,6 +50,14 @@ import TetherTransport
         #expect(options.hostName == "Smoke Mac")
     }
 
+    @Test func aRelativeHookSocketIsMadeAbsolute() throws {
+        let options = try HostDaemon.Options.parse(["--hook-socket", "run/h.sock"], environment: [:])
+        let cwd = FileManager.default.currentDirectoryPath
+        #expect(options.hookSocketPath == URL(filePath: cwd).appending(path: "run/h.sock").standardizedFileURL
+            .path(percentEncoded: false))
+        #expect(options.hookSocketPath?.hasPrefix("/") == true)
+    }
+
     @Test func environmentSetsTheDataDirectory() throws {
         let options = try HostDaemon.Options.parse([], environment: ["TETHER_DATA_DIR": "/tmp/env-root"])
         #expect(options.dataDirectory.path(percentEncoded: false).hasPrefix("/tmp/env-root"))
