@@ -40,6 +40,9 @@ final class AppController {
     @ObservationIgnored var openWindowAction: (@MainActor (String) -> Void)?
     /// Asks the owner (title, message, action button); tests replace it.
     @ObservationIgnored var confirmer: @MainActor (String, String, String) -> Bool = AppController.runAlert
+    /// The launch alert while Claude Code still carries an earlier Tether's hooks; returns whether the owner chose
+    /// "Review update…". Tests replace it.
+    @ObservationIgnored var hookUpdateAlert: @MainActor () async -> Bool = AppController.runHookUpdateAlert
     /// Writes a string to the pasteboard (Copy cwd); tests replace it.
     @ObservationIgnored var copyToPasteboard: @MainActor (String) -> Void = { text in
         NSPasteboard.general.clearContents()
@@ -67,13 +70,15 @@ final class AppController {
     #endif
 
     init(daemon: (any DaemonControlling)? = nil, options: LaunchOptions = LaunchOptions(),
-         notificationCenter: (any ApprovalNotificationCenter)? = nil) {
+         notificationCenter: (any ApprovalNotificationCenter)? = nil, hookRunner: (any HookCommandRunning)? = nil) {
         self.options = options
         self.daemon = daemon ?? (Self.isHostedByTests || !options.manageHost ? InertDaemon() : LaunchAgentDaemon())
         let center = notificationCenter
             ?? (Self.isHostedByTests || !options.notifications ? InertNotificationCenter() : SystemNotificationCenter())
         notifier = ApprovalNotifier(center: center)
-        let runner: any HookCommandRunning = if Self.isHostedByTests {
+        let runner: any HookCommandRunning = if let hookRunner {
+            hookRunner
+        } else if Self.isHostedByTests {
             UnavailableHookRunner(reason: "The hook installer does not run while tests host the app.")
         } else {
             BundledHookRunner.bundled()
@@ -137,6 +142,23 @@ final class AppController {
             script.start()
         }
         #endif
+        Task { await checkHooksAtLaunch() }
+    }
+
+    // MARK: - Claude Code hooks update
+
+    /// Once per launch: while Claude Code's settings still carry an earlier Tether's loopback hooks, an alert offers
+    /// the reviewed update (the menu bar panel keeps a row for it). Nothing is written without the diff sheet.
+    func checkHooksAtLaunch() async {
+        await hooks.refresh()
+        guard hooks.needsUpdate, await hookUpdateAlert() else { return }
+        reviewHookUpdate()
+    }
+
+    /// Settings → Agents with the install diff on screen, for the owner to confirm or cancel.
+    func reviewHookUpdate() {
+        openSettings(.agents)
+        Task { await hooks.reviewUpdate() }
     }
 
     // MARK: - Approvals (epic-multi-agent-cockpit story 2)
@@ -353,6 +375,25 @@ final class AppController {
 
     private func confirm(title: String, message: String, action: String) -> Bool {
         confirmer(title, message, action)
+    }
+
+    /// Runs the alert from a run loop block, not from this task: a modal loop entered inside a main-queue job would
+    /// hold the main queue, and every other main-actor task (the link, the menu) would wait for the owner's answer.
+    private static func runHookUpdateAlert() async -> Bool {
+        await withCheckedContinuation { continuation in
+            RunLoop.main.perform(inModes: [.default]) {
+                MainActor.assumeIsolated {
+                    NSApp.activate()
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = ClaudeHooksModel.updateTitle
+                    alert.informativeText = ClaudeHooksModel.updateMessage
+                    alert.addButton(withTitle: ClaudeHooksModel.updateAction)
+                    alert.addButton(withTitle: "Later")
+                    continuation.resume(returning: alert.runModal() == .alertFirstButtonReturn)
+                }
+            }
+        }
     }
 
     private static func runAlert(title: String, message: String, action: String) -> Bool {

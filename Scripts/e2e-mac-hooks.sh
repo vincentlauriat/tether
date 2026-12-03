@@ -14,13 +14,16 @@
 #   3. a file changed after review is not written (the --if-sha256 path): the row asks for a new review;
 #   4. Remove → confirm: the file equals the seed under `jq -S` (parsed JSON equality);
 #   5. migration: the seed plus an earlier Tether's 8 loopback-TCP entries reads "approvals need an update"
-#      (mac-hooks-5-outdated.png); Install's diff removes them and adds the current ones (mac-hooks-6-migration-sheet.png);
-#      confirm leaves exactly a fresh install;
+#      (mac-hooks-5-outdated.png); tetherd (--claude-settings, --legacy-hook-port) holds that port and answers every
+#      request 200 with an empty body (no decision); the app, relaunched, raises the update alert
+#      (mac-hooks-5-alert-alert.png) and the menu bar panel's row; "Review update…" opens the install diff, which
+#      removes them and adds the current ones (mac-hooks-6-migration-sheet.png); confirm leaves exactly a fresh install,
+#      and tetherd releases the port;
 #   6. settings that are not JSON: the row shows a plain error with Details, the file bytes are untouched
 #      (mac-hooks-4-error.png).
 #
 # Usage: Scripts/e2e-mac-hooks.sh --shots DIR [--app PATH] [--tsp-port N] [--legacy-port N]
-#   --legacy-port: the port the seeded earlier entries name (-TetherHookPort); nothing listens on it.
+#   --legacy-port: the port the seeded earlier entries name (-TetherHookPort, tetherd --legacy-hook-port).
 #   Build TetherMac (Debug) first. PATH defaults to TetherMac.app in xcodebuild's products.
 set -euo pipefail
 
@@ -85,6 +88,7 @@ cp "$SEED" "$SETTINGS"
 
 env -i HOME="$WORK/home" SHELL=/bin/sh PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG=en_US.UTF-8 TMPDIR="$WORK" \
     "$BINARY" --data-dir "$WORK/data" --socket "$SOCKET" --tsp-port "$TSP_PORT" \
+    --claude-settings "$SETTINGS" --legacy-hook-port "$LEGACY_PORT" --legacy-hook-check 1 \
     --keystore memory --no-bonjour --loopback-only --host-name "Smoke Mac" > "$WORK/tetherd.out" 2>&1 &
 PID=$!
 for _ in $(seq 1 50); do
@@ -118,11 +122,25 @@ capture() {
     [ -s "$SCRIPT/$1.png" ] || echo "e2e: no screenshot $1.png"
 }
 
-"$APP/Contents/MacOS/TetherMac" -TetherSocketPath "$SOCKET" -TetherManageHost NO -TetherNotifications off \
-    -TetherScriptDir "$SCRIPT" -TetherHookSettingsPath "$SETTINGS" -TetherHookPort "$LEGACY_PORT" \
-    -ApplePersistenceIgnoreState YES > "$WORK/app.out" 2>&1 &
-APP_PID=$!
-sleep 2
+# legacy_answer: what tetherd's sink on the earlier port answers a permission request ("closed" when nothing listens).
+legacy_answer() {
+    /usr/bin/curl -s -m 3 -o "$WORK/legacy-body" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+        --data-binary '{"hook_event_name":"PermissionRequest","tool_name":"Bash"}' \
+        "http://127.0.0.1:$LEGACY_PORT/v1/claude/permission" 2>/dev/null || echo closed
+}
+legacy_held() { [ "$(legacy_answer)" = "200" ] && [ ! -s "$WORK/legacy-body" ]; }
+legacy_free() { case "$(legacy_answer)" in *closed) return 0 ;; *) return 1 ;; esac; }
+
+launch_app() {
+    rm -f "$SCRIPT/hooks.txt"
+    "$APP/Contents/MacOS/TetherMac" -TetherSocketPath "$SOCKET" -TetherManageHost NO -TetherNotifications off \
+        -TetherScriptDir "$SCRIPT" -TetherHookSettingsPath "$SETTINGS" -TetherHookPort "$LEGACY_PORT" \
+        -ApplePersistenceIgnoreState YES >> "$WORK/app.out" 2>&1 &
+    APP_PID=$!
+    sleep 2
+}
+legacy_free || { echo "e2e: port $LEGACY_PORT is held with no earlier entries" >&2; exit 1; }
+launch_app
 mac "settings agents"
 wait_for 30 "the Agents row" row "^headline	Claude Code: approvals off. Install hook."
 row "^settings	$SETTINGS" || { echo "e2e: the row reads another settings file" >&2; cat "$SCRIPT/hooks.txt" >&2; exit 1; }
@@ -229,8 +247,24 @@ row "^install	true" && row "^remove	true" || { echo "e2e: wrong buttons when out
 echo "e2e: 5. earlier entries: the row reads \"Claude Code: approvals need an update. Install hook.\""
 sleep 1
 capture mac-hooks-5-outdated
-mac "hooks install"
+wait_for 20 "tetherd to hold the earlier port" legacy_held
+echo "e2e: 5. tetherd holds 127.0.0.1:$LEGACY_PORT and answers 200 with an empty body (no decision)"
+
+# Relaunch: the update alert at launch, the panel row, then "Review update…" opens the install diff.
+kill -TERM "$APP_PID"; sleep 1; kill -KILL "$APP_PID" 2>/dev/null || true
+launch_app
+wait_for 30 "the launch alert" row "^alert	true"
+row "^update	true" || { echo "e2e: the panel row is not shown" >&2; cat "$SCRIPT/hooks.txt" >&2; exit 1; }
+echo "e2e: 5. relaunched: the update alert is up and the menu bar panel shows \"Claude Code hooks need an update\""
+sleep 1
+rm -f "$SCRIPT/mac-hooks-5-alert-alert.png"
+mac "snapshot mac-hooks-5-alert"
+wait_for 10 "the alert snapshot" test -s "$SCRIPT/mac-hooks-5-alert-alert.png"
+cp "$SCRIPT/mac-hooks-5-alert-alert.png" "$SHOTS/"
+echo "e2e: screenshot $SHOTS/mac-hooks-5-alert-alert.png"
+mac "alert review"
 wait_for 20 "the migration diff" row "^proposal	install	"
+row "^alert	false" || { echo "e2e: the alert stayed up" >&2; exit 1; }
 python3 -I - "$SCRIPT/hooks.txt" <<'PY'
 import sys
 line = next(l for l in open(sys.argv[1]).read().splitlines() if l.startswith("proposal\t"))
@@ -244,6 +278,9 @@ capture mac-hooks-6-migration
 mac "hooks confirm"
 wait_for 20 "the hooks to read installed after migration" row "^headline	Claude Code: approvals on."
 python3 -I "$WORK/check-installed.py" "$SEED" "$SETTINGS" "$CLAUDE" 3 "5. migrated"
+wait_for 20 "tetherd to release the earlier port" legacy_free
+row "^update	false" || { echo "e2e: the panel row stayed" >&2; exit 1; }
+echo "e2e: 5. migrated: tetherd released 127.0.0.1:$LEGACY_PORT, the panel row is gone"
 mac "hooks uninstall"
 wait_for 20 "the uninstall diff" row "^proposal	uninstall	"
 mac "hooks confirm"

@@ -22,12 +22,22 @@ struct MenuBarPanel: View {
             case .running:
                 running
             }
+            if controller.hooks.needsUpdate {
+                Divider()
+                // The upgrade window: until the owner installs the current hooks, approvals do not reach Tether.
+                Button { controller.reviewHookUpdate() } label: {
+                    Label(ClaudeHooksModel.updateTitle, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(SessionStatus.Tone.approval.color)
+                }
+                .help(ClaudeHooksModel.updateMessage)
+            }
             if let error = controller.lastError {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
         }
         .padding(12)
         .frame(width: 320)
+        .task { await controller.hooks.refresh() }
     }
 
     private func notRunning(_ reason: String?) -> some View {

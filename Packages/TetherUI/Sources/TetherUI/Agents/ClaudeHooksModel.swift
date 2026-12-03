@@ -122,6 +122,24 @@ public final class ClaudeHooksModel {
         }
     }
 
+    /// Claude Code still carries the hooks an earlier Tether added (loopback TCP): until the owner installs the
+    /// current ones, approvals do not reach Tether. The Mac app says so in the menu bar panel and once at launch.
+    public var needsUpdate: Bool { state == .outdated }
+
+    /// The menu bar panel's row while `needsUpdate`.
+    public static let updateTitle = "Claude Code hooks need an update"
+    /// The launch alert while `needsUpdate`.
+    public static let updateMessage = "Claude Code's settings still carry the hooks an earlier Tether added. Until "
+        + "you install the current ones, Claude Code's approvals do not reach Tether. Review the change first: "
+        + "nothing is written before you confirm."
+    /// The launch alert's action: opens Settings → Agents on the install diff.
+    public static let updateAction = "Review update…"
+
+    /// The alert's and the panel row's action: the install diff, for the owner to review. Nothing is written here.
+    public func reviewUpdate() async {
+        await prepare(.install)
+    }
+
     public var canInstall: Bool {
         switch state {
         case .off, .partial, .outdated, .unreadable: !busy

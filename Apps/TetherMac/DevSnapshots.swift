@@ -26,12 +26,32 @@ enum DevSnapshots {
     static func write(named name: String, to directory: String) {
         let folder = URL(fileURLWithPath: directory, isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        if let modal = NSApp.modalWindow { renderLayers(modal, to: folder.appending(path: "\(name)-alert.png")) }
         // The largest normal window: the menu bar extra's own small windows are titled too.
         let windows = NSApp.windows.filter { $0.isVisible && !$0.isSheet && $0.level == .normal }
         guard let window = windows.max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height })
         else { return }
         render(window, to: folder.appending(path: "\(name).png"))
         if let sheet = window.attachedSheet { render(sheet, to: folder.appending(path: "\(name)-sheet.png")) }
+    }
+
+    /// An alert's text and buttons draw into layers that `cacheDisplay` leaves blank: render the layer tree instead.
+    private static func renderLayers(_ window: NSWindow, to url: URL) {
+        guard let view = window.contentView?.superview ?? window.contentView else { return }
+        view.layoutSubtreeIfNeeded()
+        view.displayIfNeeded()
+        guard let layer = view.layer else { return render(window, to: url) }
+        let scale = window.backingScaleFactor
+        let size = view.bounds.size
+        guard let context = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale),
+                                      bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        context.setFillColor(NSColor.windowBackgroundColor.cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: size.width * scale, height: size.height * scale))
+        context.scaleBy(x: scale, y: scale)
+        layer.render(in: context)
+        guard let image = context.makeImage() else { return }
+        try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: url)
     }
 
     private static func render(_ window: NSWindow, to url: URL) {

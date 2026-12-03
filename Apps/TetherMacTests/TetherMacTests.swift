@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import SwiftUI
+import Synchronization
 import Testing
 import TetherCore
 import TetherUI
@@ -230,7 +231,9 @@ import TetherUI
         #expect(hooks.state == .off)
         #expect(hooks.settingsPath == settings.path(percentEncoded: false))
         await hooks.prepare(.install)
-        #expect(hooks.proposal?.diff.contains("http://127.0.0.1:17999/v1/claude/permission") == true)
+        // Command hooks on the hook socket; the port only names earlier entries, none of which are here.
+        #expect(hooks.proposal?.diff.contains("http://localhost/v1/claude/permission") == true)
+        #expect(hooks.proposal?.diff.contains("127.0.0.1") == false)
         hooks.cancel()
         #expect(try Data(contentsOf: settings) == Data("{}\n".utf8), "nothing written without confirm")
     }
@@ -434,5 +437,61 @@ struct StubPushControl: PushKeyControl {
     /// Hosted by XCTest the controller never launches, so there is no link and no push row model.
     @Test func noLinkNoPushModel() {
         #expect(AppController().pushKey == nil)
+    }
+}
+
+/// A scripted `tetherd hooks`: `status` reads outdated (an earlier Tether's loopback hooks), `install --dry-run`
+/// returns a diff. Anything else (a real write) fails.
+final class OutdatedHookRunner: HookCommandRunning {
+    private let calls = Mutex<[[String]]>([])
+    var recorded: [[String]] { calls.withLock { $0 } }
+
+    func run(_ arguments: [String]) async -> HookCommandResult {
+        calls.withLock { $0.append(arguments) }
+        switch (arguments.first, arguments.contains("--dry-run")) {
+        case ("status", _):
+            return HookCommandResult(exitCode: 0, output: #"{"installed":[],"missing":["PermissionRequest"],"outdated":["PermissionRequest"],"settings_path":"/tmp/x/settings.json","state":"partial"}"#)
+        case ("install", true):
+            return HookCommandResult(exitCode: 0, output: #"{"action":"install","changed":true,"diff":"-a\n+b\n","events":["PermissionRequest"],"original_sha256":"abc","settings_path":"/tmp/x/settings.json","written":false}"#)
+        default:
+            return HookCommandResult(exitCode: 70, output: "", errorOutput: "unexpected \(arguments)")
+        }
+    }
+}
+
+/// The upgrade window: outdated hooks raise one alert at launch; "Review update…" opens Settings → Agents on the
+/// install diff, "Later" changes nothing. Nothing is ever written without the sheet's confirm.
+@MainActor @Suite struct HookUpdateAlertTests {
+    @Test func reviewOpensTheInstallDiff() async throws {
+        let runner = OutdatedHookRunner()
+        let controller = AppController(hookRunner: runner)
+        var asked = 0
+        controller.hookUpdateAlert = { asked += 1; return true }
+        await controller.checkHooksAtLaunch()
+        #expect(asked == 1)
+        #expect(controller.hooks.needsUpdate)
+        #expect(controller.settingsTab == .agents)
+        for _ in 0..<100 where controller.hooks.proposal == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(controller.hooks.proposal?.action == .install)
+        #expect(runner.recorded.allSatisfy { $0.first == "status" || $0.contains("--dry-run") }, "\(runner.recorded)")
+    }
+
+    @Test func laterLeavesOnlyThePanelRow() async throws {
+        let runner = OutdatedHookRunner()
+        let controller = AppController(hookRunner: runner)
+        controller.hookUpdateAlert = { false }
+        await controller.checkHooksAtLaunch()
+        #expect(controller.hooks.needsUpdate, "the menu bar panel keeps its row")
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(controller.hooks.proposal == nil)
+        #expect(runner.recorded.allSatisfy { $0.first == "status" }, "\(runner.recorded)")
+    }
+
+    @Test func upToDateHooksRaiseNoAlert() async {
+        let controller = AppController()
+        var asked = 0
+        controller.hookUpdateAlert = { asked += 1; return true }
+        await controller.checkHooksAtLaunch()
+        #expect(asked == 0, "the tests' runner is unavailable: unreadable, not outdated")
     }
 }

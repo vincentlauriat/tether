@@ -156,4 +156,24 @@ final class FakeHookRunner: HookCommandRunning {
         await hooks.refresh()
         #expect(hooks.failure?.details == "tetherd: unknown argument hooks")
     }
+
+    // The upgrade window: earlier loopback hooks are surfaced as an update to review, never written on their own.
+    @Test func outdatedHooksAskForAReviewedUpdate() async {
+        let runner = FakeHookRunner()
+        runner.answer("status", #"{"installed":[],"missing":["PermissionRequest","Stop"],"outdated":["PermissionRequest","Stop"],"settings_path":"/tmp/fixture/settings.json","state":"partial"}"#)
+        runner.answer("install", Self.dryRun)
+        runner.answer("status", Self.on)
+        let hooks = model(runner)
+        #expect(!hooks.needsUpdate, "unknown until checked")
+        await hooks.refresh()
+        #expect(hooks.needsUpdate)
+        #expect(ClaudeHooksModel.updateTitle == "Claude Code hooks need an update")
+        #expect(ClaudeHooksModel.updateAction == "Review update…")
+        await hooks.reviewUpdate()
+        #expect(hooks.proposal?.action == .install, "the diff sheet's proposal")
+        #expect(runner.calls.last?.contains("--dry-run") == true, "a dry run only: \(runner.calls)")
+        #expect(!runner.calls.contains { $0.first == "install" && !$0.contains("--dry-run") })
+        await hooks.refresh()
+        #expect(!hooks.needsUpdate)
+    }
 }
