@@ -495,3 +495,43 @@ final class OutdatedHookRunner: HookCommandRunning {
         #expect(asked == 0, "the tests' runner is unavailable: unreadable, not outdated")
     }
 }
+
+/// A daemon double that records registration calls.
+@MainActor
+private final class RecordingDaemon: DaemonControlling {
+    var registration: DaemonRegistration = .enabled
+    var bundledBinaryChanged: Bool
+    private(set) var calls: [String] = []
+    init(changed: Bool) { bundledBinaryChanged = changed }
+    func register() throws { calls.append("register") }
+    func unregister() async throws { calls.append("unregister") }
+    func openLoginItemsSettings() {}
+    func recordBundledBinary() { calls.append("record"); bundledBinaryChanged = false }
+}
+
+/// A rebuilt app keeps `CFBundleVersion` but changes `tetherd`; launchd refuses the new binary under the old
+/// registration, so the app registers it again.
+@Suite @MainActor struct RebuiltDaemonTests {
+    @Test func aChangedDaemonWithNoHostIsRegisteredAgain() async throws {
+        let daemon = RecordingDaemon(changed: true)
+        let controller = AppController(daemon: daemon)
+        controller.rebuiltHostGrace = .milliseconds(50)
+        controller.checkBundledBinary()
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(daemon.calls == ["unregister", "register", "record"])
+    }
+
+    @Test func anUnchangedDaemonIsLeftAlone() async throws {
+        let daemon = RecordingDaemon(changed: false)
+        let controller = AppController(daemon: daemon)
+        controller.rebuiltHostGrace = .milliseconds(50)
+        controller.checkBundledBinary()
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(daemon.calls.isEmpty)
+    }
+
+    @Test func theBundledDaemonHasACodeHash() {
+        let hash = LaunchAgentDaemon.bundledCDHash()
+        #expect(hash?.count == 40 || hash?.count == 64)
+    }
+}
