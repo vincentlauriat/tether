@@ -79,6 +79,64 @@ actor FakePairingControl: PairingControl {
         #expect(await control.issued == 1, "a closed panel issues nothing")
     }
 
+    /// UXQ-3: Copy Pairing Link puts the QR's URI on the pasteboard; the link leaves with its code.
+    @Test func aCopiedLinkIsClearedWhenItsCodeIsGone() async {
+        let control = FakePairingControl(base: base)
+        let clock = ManualClock(base)
+        let clipboard = FakeClipboard()
+        let panel = PairingPanelModel(control: control, clipboard: clipboard, tickInterval: .seconds(3600),
+                                      now: { clock.now })
+        #expect(!panel.canCopyLink)
+        await panel.open()
+        #expect(panel.canCopyLink)
+        panel.copyLink()
+        #expect(clipboard.contents == "tether://pair?v=1&n=1")
+        #expect(panel.linkCopied)
+
+        clock.now = base.addingTimeInterval(300)
+        await panel.tick()
+        #expect(clipboard.contents == nil, "the expired code's link is cleared on re-issue")
+        #expect(!panel.linkCopied)
+
+        panel.copyLink()
+        #expect(clipboard.contents == "tether://pair?v=1&n=2")
+        await panel.cancel()
+        #expect(clipboard.contents == nil, "closing the panel clears the link")
+    }
+
+    @Test func aLinkIsNotClearedOverSomethingCopiedSince() async {
+        let control = FakePairingControl(base: base)
+        let clipboard = FakeClipboard()
+        let panel = PairingPanelModel(control: control, clipboard: clipboard, tickInterval: .seconds(3600))
+        await panel.open()
+        panel.copyLink()
+        clipboard.ownerCopies("notes")
+        await panel.cancel()
+        #expect(clipboard.contents == "notes")
+    }
+
+    /// Quitting does not close windows, so the panel's cancel never runs: the link is cleared on terminate.
+    @Test func quittingClearsTheCopiedLink() async {
+        let clipboard = FakeClipboard()
+        let panel = PairingPanelModel(control: FakePairingControl(base: base), clipboard: clipboard,
+                                      tickInterval: .seconds(3600))
+        panel.copyLink()
+        #expect(clipboard.contents == nil, "nothing to copy before a code is shown")
+        await panel.open()
+        panel.copyLink()
+        panel.copyLink()
+        panel.appWillTerminate()
+        #expect(clipboard.contents == nil)
+        await panel.cancel()
+    }
+
+    @Test func noClipboardMeansNoCopyButton() async {
+        let panel = PairingPanelModel(control: FakePairingControl(base: base), tickInterval: .seconds(3600))
+        await panel.open()
+        #expect(!panel.canCopyLink)
+        await panel.cancel()
+    }
+
     @Test func aRefusedIssueShowsAFailure() async {
         let control = FakePairingControl(base: base)
         await control.setFailIssue(true)
@@ -102,5 +160,29 @@ actor FakePairingControl: PairingControl {
         #expect(await control.revoked == ["aaa"])
         #expect(list.devices.map(\.id) == ["bbb"])
         #expect(list.errorMessage == nil)
+    }
+}
+
+/// A pasteboard stand-in: a change count bumped on every write, like `NSPasteboard`.
+@MainActor
+private final class FakeClipboard: PairingLinkClipboard {
+    private(set) var contents: String?
+    private var changeCount = 0
+
+    func write(_ link: String) -> Int {
+        changeCount += 1
+        contents = link
+        return changeCount
+    }
+
+    func clear(ifUnchangedSince token: Int) {
+        guard token == changeCount else { return }
+        changeCount += 1
+        contents = nil
+    }
+
+    func ownerCopies(_ text: String) {
+        changeCount += 1
+        contents = text
     }
 }

@@ -118,7 +118,7 @@ These were made headless by Sally on 2026-12-01, for the owner to confirm or ove
 |---|---|---|---|
 | **UXQ-1 — Background approve** | Can the Approve notification action finish the encrypted answer without opening the app? If not, the fallback (open the app with the answer pre-selected) becomes the main path | Architect / E03 (OQ-6) | E03 spike |
 | **UXQ-2 — Detailed push tier** | Can the Notification Service Extension decrypt or fetch the request content within its time budget? This decides how often the generic tier appears | Architect (OQ-2) | Before E03 UI |
-| **UXQ-3 — Pairing code format** | 6-digit verification code and the manual-entry fallback, versus whatever OQ-8 selects | Architect / E01-E02 (OQ-8) | During E01 |
+| **UXQ-3 — Pairing code format** | 6-digit verification code and the manual-entry fallback, versus whatever OQ-8 selects. **Partly settled 2026-12-03:** the fallback is a pairing link (the QR's exact URI) copied on the Mac and pasted on the device; the 6-digit code and the "Allow {device}?" prompt stay open | Architect / E01-E02 (OQ-8) | During E01 |
 | **UXQ-4 — Multi-device PTY sizing** | Is "smallest attached device wins" acceptable when the iPhone and the Mac are attached at once? | E02 `ux-epic` | First dual-attach test |
 | **UXQ-5 — Hook-silent threshold** | Is 60 s without hook events the right trigger for Error, or does it produce false alarms during long tool runs? | E03 / E04 | After a week of real use |
 | **UXQ-6 — iPad layout slip** | OQ-9 lists the iPad-specific layout as a candidate to slip. If it slips, the iPad uses the compact stack in v1 | Owner | E02 midpoint |

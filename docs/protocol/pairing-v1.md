@@ -20,7 +20,8 @@ When this document and the code disagree, that is a bug in one of them.
    its SPKI, answers `PairAccepted` and closes the connection.
 5. The device reconnects as a paired device (`Hello`/`Welcome`, `tsp-v1.md` §1).
 
-Out of v1 (initiative Source conflict AD-9 vs EXPERIENCE.md UJ-4, UXQ-3): the 6-digit verification code on both
+A device that cannot scan pastes the same URI instead (the Mac panel's "Copy Pairing Link"); nothing in the protocol
+changes. Out of v1 (initiative Source conflict AD-9 vs EXPERIENCE.md UJ-4, UXQ-3): the 6-digit verification code on both
 screens, the Mac "Allow {device}?" prompt and manual code entry. Adding them later is additive (a new message after
 `PairComplete`); the URI and the proof below stay unchanged.
 

@@ -31,6 +31,15 @@ private struct FakePairing: DevicePairingService {
     }
 }
 
+private final class RecordingPairing: DevicePairingService, Sendable {
+    let uris = Mutex<[String]>([])
+
+    func pairDevice(uri: String) async throws(PairingFailure) -> PairedHost {
+        uris.withLock { $0.append(uri) }
+        return studio
+    }
+}
+
 private let studio = PairedHost(hostID: "h1", name: "Studio", addresses: ["127.0.0.1"], port: 7341, pairedAt: 1)
 
 @MainActor @Suite struct DevicePairingModelTests {
@@ -64,6 +73,17 @@ private let studio = PairedHost(hostID: "h1", name: "Studio", addresses: ["127.0
         #expect(DevicePairingModel.pairedText(studio) == "Paired with Studio")
         await model.scanned("again")
         #expect(reported.count == 1, "a second read after success is ignored")
+    }
+
+    /// UXQ-3: a pasted link with surrounding whitespace reaches the parser trimmed, without the camera.
+    @Test func aPastedLinkIsTrimmedAndPairsWithoutTheCamera() async {
+        let service = RecordingPairing()
+        let model = DevicePairingModel(service: service, camera: FakeCamera(.denied))
+        await model.scanTapped()
+        #expect(model.phase == .cameraDenied)
+        await model.scanned("  tether://pair?v=1&otp=x\n")
+        #expect(model.phase == .paired(studio))
+        #expect(service.uris.withLock { $0 } == ["tether://pair?v=1&otp=x"])
     }
 
     @Test func aFailureShowsOneSentence() async {

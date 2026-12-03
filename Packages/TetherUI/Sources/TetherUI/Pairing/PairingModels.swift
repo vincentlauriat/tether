@@ -36,6 +36,17 @@ public protocol PairingControl: Sendable {
     func revokeDevice(_ id: String) async throws
 }
 
+/// Where Copy Pairing Link puts the `tether://pair` URI (UXQ-3 fallback when the device cannot scan). The Mac writes it
+/// to the general pasteboard marked concealed and transient, so clipboard managers skip it; Universal Clipboard
+/// carries it to the owner's iPhone. Behind a protocol so tests never touch the real pasteboard.
+@MainActor
+public protocol PairingLinkClipboard: AnyObject {
+    /// Writes the link; returns a token identifying this write (the pasteboard's change count).
+    func write(_ link: String) -> Int
+    /// Clears the pasteboard only if it still holds the write identified by `token` (nothing copied since).
+    func clear(ifUnchangedSince token: Int)
+}
+
 /// The pairing code panel (EXPERIENCE.md, pairing code panel; UJ-4 step 1): shows the QR with a countdown,
 /// issues a new code when it expires, and invalidates the code at once on Esc or Cancel.
 @MainActor @Observable
@@ -60,12 +71,45 @@ public final class PairingPanelModel {
     private var ticker: Task<Void, Never>?
     /// Bumped on every open/cancel, so a late answer from an earlier request is dropped.
     private var generation = 0
+    private let clipboard: (any PairingLinkClipboard)?
+    /// The write token of the link copied for the shown code; `nil` when nothing of ours is on the pasteboard.
+    private var copiedToken: Int?
 
-    public init(control: any PairingControl, tickInterval: Duration = .seconds(1),
-                now: @escaping @MainActor () -> Date = { Date() }) {
+    public init(control: any PairingControl, clipboard: (any PairingLinkClipboard)? = nil,
+                tickInterval: Duration = .seconds(1), now: @escaping @MainActor () -> Date = { Date() }) {
         self.control = control
+        self.clipboard = clipboard
         self.tickInterval = tickInterval
         self.now = now
+    }
+
+    /// Whether Copy Pairing Link is offered (a code is shown and a clipboard is available).
+    public var canCopyLink: Bool {
+        guard clipboard != nil, case .showing = phase else { return false }
+        return true
+    }
+
+    /// Whether the shown code's link is on the pasteboard ("Copied").
+    public var linkCopied: Bool { copiedToken != nil }
+
+    /// Copies the shown code's link. It is the QR's exact content: single use, gone with the code.
+    public func copyLink() {
+        guard let clipboard, case .showing(let code) = phase else { return }
+        copiedToken = clipboard.write(code.uri)
+    }
+
+    /// The app is quitting: windows do not close on terminate, so `cancel()` never runs. Takes the link off the
+    /// pasteboard synchronously (the host's code still expires on its own within 5 minutes).
+    public func appWillTerminate() {
+        clearCopiedLink()
+    }
+
+    /// The code the link carries is gone (expired, re-issued, cancelled): take the link off the pasteboard unless the
+    /// owner copied something else since.
+    private func clearCopiedLink() {
+        guard let token = copiedToken else { return }
+        copiedToken = nil
+        clipboard?.clear(ifUnchangedSince: token)
     }
 
     /// The countdown text, `m:ss`.
@@ -103,6 +147,7 @@ public final class PairingPanelModel {
         ticker?.cancel()
         ticker = nil
         generation += 1
+        clearCopiedLink()
         phase = .idle
         secondsLeft = 0
         try? await control.cancelPairingCode()
@@ -110,6 +155,7 @@ public final class PairingPanelModel {
 
     private func issue() async {
         generation += 1
+        clearCopiedLink()
         let request = generation
         phase = .issuing
         secondsLeft = 0

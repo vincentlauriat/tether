@@ -87,4 +87,4 @@ The owner picks up an agent session on his iPhone exactly where it was, within 3
 - Open question: OQ-9 / UXQ-6 whether the iPad-specific split layout slips to the compact stack in v1; owner's call at the E02 midpoint (story 6 is droppable).
 - Open question: Pairing UX additions (6-digit code, manual code entry) from EXPERIENCE.md UJ-4 vs AD-9 (initiative Source conflict, UXQ-3); stories build the AD-9 core only.
 - Assumption: Face ID gating (PRD E02 saved note) is an app setting "Require Face ID to open Tether", off by default, checked when the app comes to the foreground; the device key itself stays readable without biometry so resume stays inside OKR-2.
-- Assumption: With the camera denied there is no manual code path until UXQ-3 is settled; the app explains why and links to the system settings.
+- Assumption: With the camera denied the app explains why, links to the system settings and offers the pasted pairing link (UXQ-3 fallback, decided 2026-12-03); a typed short code stays out until UXQ-3 is fully settled.

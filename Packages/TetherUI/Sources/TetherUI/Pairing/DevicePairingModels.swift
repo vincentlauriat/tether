@@ -68,7 +68,10 @@ public final class DevicePairingModel {
     public static let scanButton = "Scan code on your Mac"
     public static let footnote = "Tether connects directly. No account, no cloud."
     public static let cameraDeniedText =
-        "Tether needs the camera to scan the pairing code your Mac shows. Turn on Camera for Tether in Settings."
+        "Tether needs the camera to scan the pairing code your Mac shows. Turn on Camera for Tether in Settings, "
+        + "or paste the pairing link instead."
+    /// UXQ-3 fallback: the Mac's Copy Pairing Link reaches the device through Universal Clipboard.
+    public static let pasteHint = "Can't scan? Click Copy Pairing Link on your Mac, then paste it here."
 
     public private(set) var phase: Phase = .welcome
 
@@ -99,8 +102,10 @@ public final class DevicePairingModel {
         guard phase != .pairing else { return }
         if case .paired = phase { return }
         phase = .pairing
+        // A pasted link may carry spaces or a line break picked up on the way (Notes, Messages).
+        let uri = text.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            let host = try await service.pairDevice(uri: text)
+            let host = try await service.pairDevice(uri: uri)
             phase = .paired(host)
             onPaired?(host)
         } catch {

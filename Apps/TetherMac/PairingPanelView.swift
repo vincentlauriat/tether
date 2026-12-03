@@ -22,13 +22,22 @@ final class PairingWindowController: NSWindowController, NSWindowDelegate {
             self?.close()
         })
         window.center()
+        terminateObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [model] _ in
+            MainActor.assumeIsolated { model.appWillTerminate() }
+        }
         Task { await model.open() }
     }
+
+    private var terminateObserver: (any NSObjectProtocol)?
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
 
     func windowWillClose(_ notification: Notification) {
+        if let terminateObserver { NotificationCenter.default.removeObserver(terminateObserver) }
+        terminateObserver = nil
         let model = model
         Task { await model.cancel() }
         onClose?()
@@ -74,6 +83,16 @@ struct PairingPanelView: View {
                     .font(.system(.callout, design: .monospaced))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
+                if model.canCopyLink {
+                    // UXQ-3: for a device that cannot scan (camera denied); the link is the QR's content.
+                    Button(model.linkCopied ? "Copied — paste it in Tether on your device" : "Copy Pairing Link",
+                           systemImage: model.linkCopied ? "checkmark" : "doc.on.doc") {
+                        model.copyLink()
+                    }
+                    .buttonStyle(.link)
+                    .font(.callout)
+                    .accessibilityLabel(model.linkCopied ? "Pairing link copied" : "Copy pairing link")
+                }
             }
         case .failed(let message):
             ContentUnavailableView {
@@ -84,5 +103,32 @@ struct PairingPanelView: View {
                 Button("Try Again") { Task { await model.open() } }
             }
         }
+    }
+}
+
+/// The general pasteboard for Copy Pairing Link. The link carries the one-time code: it is marked concealed and
+/// transient (nspasteboard.org) so clipboard history managers skip it, and `PairingPanelModel` clears it once its
+/// code is gone, unless the owner copied something else since.
+@MainActor
+final class GeneralPasteboardLinkClipboard: PairingLinkClipboard {
+    private static let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+    private static let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
+    private let pasteboard: NSPasteboard
+
+    init(pasteboard: NSPasteboard = .general) {
+        self.pasteboard = pasteboard
+    }
+
+    func write(_ link: String) -> Int {
+        pasteboard.clearContents()
+        pasteboard.setString(link, forType: .string)
+        pasteboard.setData(Data(), forType: Self.concealed)
+        pasteboard.setData(Data(), forType: Self.transient)
+        return pasteboard.changeCount
+    }
+
+    func clear(ifUnchangedSince token: Int) {
+        guard pasteboard.changeCount == token else { return }
+        pasteboard.clearContents()
     }
 }

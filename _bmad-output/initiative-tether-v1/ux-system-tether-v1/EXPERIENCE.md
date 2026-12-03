@@ -242,7 +242,7 @@ Per host, as seen by a client. Normal means no chrome at all.
 | Permission | When asked | If denied |
 |---|---|---|
 | Local Network (iOS) | First discovery during pairing, after a pre-prompt explaining "to find your Mac on this Wi-Fi" | Pairing still works over Tailscale addresses carried in the QR code. Settings row explains, with a link to the system settings |
-| Camera (iOS) | When you tap "Scan code on your Mac" | Fall back to manual code entry (see [Key flows](#key-flows), UJ-4 failure path) |
+| Camera (iOS) | When you tap "Scan code on your Mac" | Fall back to the pairing link: Copy Pairing Link on the Mac, the system Paste button on the device (see [Key flows](#key-flows), UJ-4 failure path) |
 | Notifications (iOS) | After pairing succeeds, with a one-line pre-prompt "Get approval requests even when Tether is closed" | A persistent but dismissible row at the top of the Inbox: "Notifications are off. You'll only see approvals while Tether is open." Link to the system settings |
 | Notifications (Mac) | First time an approval arrives while the cockpit is closed | The menu bar glyph's orange dot still works. Settings shows a warning |
 | Accessibility / Full Disk (Mac) | Never in v1 | — |
@@ -372,7 +372,7 @@ Failure path: a session's hook goes silent while the PTY is alive, and the row s
 5. **Climax:** the cockpit appears with the Mac's live sessions. No account, no server, no typing of addresses.
 
 Failure paths:
-- Camera denied: "Enter code instead" shows the Mac's short code field.
+- Camera denied: Open Settings, or paste the pairing link. The Mac's panel has "Copy Pairing Link" under the QR (the same single-use URI, marked concealed and transient on the pasteboard and cleared when the code expires, is re-issued or the panel closes); Universal Clipboard carries it, and the device's system Paste button (no paste prompt) feeds it to the same parser as a scan. A short typed code stays out until UXQ-3's verification-code part is settled.
 - The QR code expired: "This code expired. Show a new one on your Mac."
 - The verification codes differ: Vincent clicks Deny on the Mac, and the iPhone shows "Pairing was refused on {host}".
 - Local Network denied: pairing proceeds using the addresses in the QR code (Tailscale).

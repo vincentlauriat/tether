@@ -31,6 +31,7 @@ struct PairingFlowView: View {
                             }
                         }
                         .buttonStyle(.borderedProminent)
+                        pasteLink
                     }
                 case .pairing:
                     ProgressView("Pairing with your Mac…")
@@ -71,17 +72,27 @@ struct PairingFlowView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            #if DEBUG
-            Button("Paste pairing link (debug)") {
-                if let text = UIPasteboard.general.string { Task { await model.scanned(text) } }
-            }
-            .font(.footnote)
-            #endif
+            pasteLink
             Spacer()
             Text(DevicePairingModel.footnote)
                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
         .padding(32)
+    }
+
+    /// UXQ-3: the system Paste button (no paste prompt; it reads only when tapped). The text goes through the same
+    /// parser and checks as a scanned code.
+    private var pasteLink: some View {
+        VStack(spacing: 8) {
+            Text(DevicePairingModel.pasteHint)
+                .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            PasteButton(payloadType: String.self) { strings in
+                guard let text = strings.first else { return }
+                Task { await model.scanned(text) }
+            }
+            .labelStyle(.titleAndIcon)
+            .accessibilityHint("Pastes the pairing link copied on your Mac")
+        }
     }
 
     private func message(symbol: String, text: String,
