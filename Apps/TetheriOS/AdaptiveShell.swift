@@ -31,6 +31,12 @@ struct AdaptiveShell: View {
                 .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: layout)
                 // A fold or a posture change: the app keeps its links through a brief `inactive` (story 2.7).
                 .onChange(of: layout) { _, _ in app.noteDisplayTransition() }
+                #if DEBUG
+                .overlay {
+                    PostureProbeOverlay(window: proxy.size, insets: proxy.safeAreaInsets, hinge: navigation.hinge,
+                                        layout: layout)
+                }
+                #endif
         }
         .background { HingeObserver { navigation.hinge = $0 } }
         .onChange(of: navigation.hinge) { _, _ in app.noteDisplayTransition() }
