@@ -105,6 +105,12 @@ Bulk is chunked to 64 KiB before queuing, so an `ApprovalRequest` waits behind a
 `SnapshotBegin`/`SnapshotEnd` ride bulk to stay ordered with their chunks and with `Replay`; `Resize`
 rides input with `Input` because both make the sender the size owner (AD-8).
 
+The host bounds what a peer that stops reading can make it queue on the control and input lanes (answers to its own
+`Ping`, `Input`, … included). It closes the connection, without an `Error`, when more than 1 MiB of encoded frames
+(in more than one frame) is queued there and the writer has made no progress for 1 s, or when more than 8 MiB is
+queued at all. A peer that reads is never cut: a burst it drains (the pending approvals after `Welcome`, each up to
+512 KiB) does not trip the limit. Bulk is already bounded by the attachment windows.
+
 ## 5. Message catalogue
 
 Direction: C→H client to host, H→C host to client. Codes are grouped by area and never reused.

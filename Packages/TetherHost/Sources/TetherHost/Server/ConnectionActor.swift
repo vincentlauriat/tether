@@ -89,6 +89,14 @@ public struct Liveness: Sendable, Equatable {
 actor ConnectionActor {
     /// Time a fatal `Error` frame gets to reach the peer before the socket is closed anyway.
     static let fatalCloseGrace: Duration = .seconds(2)
+    /// Encoded control and input frames queued (the one being written included) past which a peer that is not
+    /// reading is cut off: replies to its own requests (`Pong`, `InputAck`, `Error`) must not grow without bound.
+    static let maxQueuedControlBytes = 1024 * 1024
+    /// The cut applies once the writer has made no progress for this long, so a burst the peer is draining (the
+    /// pending approvals after `Welcome`, each up to 512 KiB) never trips it.
+    static let controlStallGrace: Duration = .seconds(1)
+    /// Past this much, the connection is closed whatever the writer's progress.
+    static let hardQueuedControlBytes = 8 * 1024 * 1024
 
     nonisolated let id: UInt64
     nonisolated let kind: ConnectionKind
@@ -121,6 +129,12 @@ actor ConnectionActor {
     private var closed = false
 
     private var bulkBacklogBytes = 0
+    /// Encoded bytes of the control and input frames queued or being written.
+    private var queuedControlBytes = 0
+    /// Control and input frames queued or being written.
+    private var queuedControlFrames = 0
+    /// When the writer last started or finished a socket write.
+    private var lastWriteProgress = SuspendingClock.now
     private var backlogWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var attachments: [WireID: Attachment] = [:]
     private var nextGeneration: UInt64 = 0
@@ -150,6 +164,8 @@ actor ConnectionActor {
         var resumeToken: UInt64?
         /// Close the connection once this frame has been written (the answer on a pairing connection).
         var closeAfter = false
+        /// A control or input frame, encoded when it was queued (its bytes count toward `queuedControlBytes`).
+        var encoded: Data?
     }
 
     private struct Attachment {
@@ -634,7 +650,32 @@ actor ConnectionActor {
         if message.lane == .control {
             info.controlStamp = bulkFramesStarted
         }
+        if message.lane != .bulk {
+            let frame: Data
+            do {
+                frame = try message.encodedFrame()
+            } catch {
+                logger.fault("cannot encode \(message.type.name, privacy: .public): \(error.wireCode, privacy: .public)")
+                return
+            }
+            info.encoded = frame
+            queuedControlBytes += frame.count
+            queuedControlFrames += 1
+            if controlBacklogExceeded() {
+                logger.notice("closing connection: \(self.queuedControlBytes) bytes of control frames unread")
+                closeNow()
+                return
+            }
+        }
         push(message, info)
+    }
+
+    /// The peer stopped reading: more than `maxQueuedControlBytes` in more than one frame with no write progress for
+    /// `controlStallGrace`, or more than `hardQueuedControlBytes` at all.
+    private func controlBacklogExceeded() -> Bool {
+        if queuedControlBytes > Self.hardQueuedControlBytes { return true }
+        return queuedControlBytes > Self.maxQueuedControlBytes && queuedControlFrames > 1
+            && SuspendingClock.now - lastWriteProgress >= Self.controlStallGrace
     }
 
     private func push(_ message: TSPMessage, _ info: FrameInfo) {
@@ -671,20 +712,31 @@ actor ConnectionActor {
                 break
             }
             let frame: Data
-            do {
-                frame = try message.encodedFrame()
-            } catch {
-                logger.fault("cannot encode \(message.type.name, privacy: .public): \(error.wireCode, privacy: .public)")
-                finishBulk(info)
-                continue
+            if let encoded = info.encoded {
+                frame = encoded
+            } else {
+                do {
+                    frame = try message.encodedFrame()
+                } catch {
+                    logger.fault("cannot encode \(message.type.name, privacy: .public): \(error.wireCode, privacy: .public)")
+                    finishBulk(info)
+                    continue
+                }
             }
+            lastWriteProgress = .now
             do {
                 try await socket.write(frame)
             } catch {
                 closeNow()
                 return
             }
+            lastWriteProgress = .now
             finishBulk(info)
+            if let encoded = info.encoded {
+                // `fail` may have reset the counts while this frame was being written.
+                queuedControlBytes = max(queuedControlBytes - encoded.count, 0)
+                queuedControlFrames = max(queuedControlFrames - 1, 0)
+            }
             if let token = info.resumeToken, let interval = pendingResumes.removeValue(forKey: token) {
                 let path: ResumeMetrics.Path = if case .snapshotBegin = message { .snapshot } else { .replay }
                 metrics.end(interval, path: path)
@@ -760,6 +812,8 @@ actor ConnectionActor {
         queue = LaneQueue()
         frameInfo = Lane.allCases.map { _ in [] }
         bulkBacklogBytes = 0
+        queuedControlBytes = 0
+        queuedControlFrames = 0
         releaseAllBacklogWaiters()
         enqueue(.error(ProtocolError(code: error.wireCode, message: message, fatal: true, ref: ref)))
         closing = true
