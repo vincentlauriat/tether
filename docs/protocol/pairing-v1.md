@@ -91,9 +91,11 @@ Test vector (`PairingProofTests`): `otp` = bytes 0x00â€¦0x0F, `host_spki` = 32 Ã
 
 - At most one code is live. `host.pairing_issue` replaces any live code; `host.pairing_cancel` deletes it.
 - A code lives 300 s from issue.
-- **A code serves one attempt.** The first `PairComplete` that reaches the host consumes it, right or wrong (fail
-  closed: no online guessing, one QR pairs one device). A second device admitted under the same code gets
-  `pair.failed`.
+- **A code pairs one device and survives four failed attempts.** The first `PairComplete` whose proof verifies
+  consumes the code (one QR pairs one device); a second device admitted under the same code gets `pair.failed`.
+  A proof that does not verify is refused and counted; the fifth failed attempt consumes the code. The code is 128
+  random bits, so five tries give no useful online guessing, and a stray attempt (a stale or mistyped QR) does not
+  force the owner to issue a new code. Each pairing connection still carries exactly one `PairComplete`.
 - Refusals, all `Error(pair.failed, fatal)` with the message naming the case (never the code), and `devices.json`
   left unchanged:
 
@@ -101,7 +103,7 @@ Test vector (`PairingProofTests`): `otp` = bytes 0x00â€¦0x0F, `host_spki` = 32 Ã
 |---|---|---|
 | No code (none issued, cancelled) | `noLiveCode` | `no pairing code is live` |
 | Code older than 300 s when `PairComplete` arrives | `expired` | `the pairing code expired` |
-| Code already consumed | `alreadyUsed` | `the pairing code was already used` |
+| Code already consumed (a device paired, or the fifth failed attempt) | `alreadyUsed` | `the pairing code was already used` |
 | Proof does not verify (wrong code, tampered, other host, other device, bad nonce) | `invalidProof` | `the pairing proof did not verify` |
 | `devices.json` could not be written | `storage` | `the host could not record the device` |
 

@@ -290,10 +290,47 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
                     continue
                 }
                 #expect(failure.message == PairingError.invalidProof.message, "\(label)")
-                // The failed attempt burned the code: the window is shut.
-                #expect(!pairing.window.isOpen(), "\(label)")
+                // One failed attempt does not burn the code (pairing-v1.md §5).
+                #expect(pairing.window.isOpen(), "\(label)")
             }
             #expect(!FileManager.default.fileExists(atPath: storage.devicesURL.path(percentEncoded: false)))
+        }
+    }
+
+    @Test func aCodeSurvivesFourFailedAttemptsAndTheFifthConsumesIt() async throws {
+        try await withPairingServer(host: host) { _, pairing, _, port, local in
+            let device = try TLSIdentity.generate(commonName: "tether-device")
+            // Four wrong proofs, then the right one: the code still pairs.
+            var (invitation, _) = try await issue(local)
+            for attempt in 1...(PairingWindow.maxFailedAttempts - 1) {
+                let answer = try await pair(port: port, device: device,
+                                            try pairComplete(invitation, device: device, otp: Data(repeating: 7, count: 16)))
+                guard case .error(let failure) = answer else {
+                    Issue.record("attempt \(attempt): expected pair.failed, got \(String(describing: answer))")
+                    return
+                }
+                #expect(failure.message == PairingError.invalidProof.message)
+                #expect(pairing.window.isOpen(), "attempt \(attempt) left the code live")
+            }
+            let accepted = try await pair(port: port, device: device, try pairComplete(invitation, device: device))
+            guard case .pairAccepted = accepted else {
+                Issue.record("the right proof after four failures was refused: \(String(describing: accepted))")
+                return
+            }
+            #expect(!pairing.window.isOpen(), "a successful pairing consumes the code")
+
+            // Five wrong proofs consume a fresh code: the right proof then gets alreadyUsed.
+            let other = try TLSIdentity.generate(commonName: "second-device")
+            (invitation, _) = try await issue(local)
+            for _ in 1...PairingWindow.maxFailedAttempts {
+                _ = try await pair(port: port, device: other,
+                                   try pairComplete(invitation, device: other, otp: Data(repeating: 9, count: 16)))
+            }
+            #expect(!pairing.window.isOpen(), "the fifth failure consumes the code")
+            #expect(throws: PairingError.alreadyUsed) {
+                try pairing.window.attempt { _ in true }
+            }
+            #expect(try await devices(local).map(\.deviceID) == [PeerID.of(spkiHash: device.spkiHash)])
         }
     }
 
