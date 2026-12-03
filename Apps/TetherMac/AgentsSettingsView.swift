@@ -93,9 +93,7 @@ struct HookDiffSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(proposal.title).font(.headline)
-            Text(proposal.action == .install
-                 ? "Tether adds these lines to \(proposal.settingsPath). A backup is written first; nothing else in the file changes."
-                 : "Tether removes these lines from \(proposal.settingsPath). A backup is written first; nothing else in the file changes.")
+            Text(proposal.subtitle)
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             ScrollView([.vertical, .horizontal]) {

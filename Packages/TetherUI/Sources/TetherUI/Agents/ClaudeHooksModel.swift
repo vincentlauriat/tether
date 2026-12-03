@@ -49,6 +49,26 @@ public struct HookChangeProposal: Sendable, Equatable, Identifiable {
     }
 
     public var confirmTitle: String { action == .install ? "Install" : "Remove" }
+
+    /// The sheet's explanation. An install that also replaces earlier Tether entries (the loopback-HTTP hooks of
+    /// before the hook socket) says so: the diff then removes lines as well as adding them.
+    public var subtitle: String {
+        let tail = "A backup is written first; nothing else in the file changes."
+        switch action {
+        case .uninstall:
+            return "Tether removes these lines from \(settingsPath). \(tail)"
+        case .install where replacesEarlierEntries:
+            return "Tether replaces its earlier hook entries in \(settingsPath) with these lines. \(tail)"
+        case .install:
+            return "Tether adds these lines to \(settingsPath). \(tail)"
+        }
+    }
+
+    /// Whether the diff removes lines (unified diff `-` lines, not the `---` header).
+    var replacesEarlierEntries: Bool {
+        diff.split(separator: "\n", omittingEmptySubsequences: true)
+            .contains { $0.hasPrefix("-") && !$0.hasPrefix("---") }
+    }
 }
 
 /// Settings → Agents, the Claude Code row (E03 story 2; EXPERIENCE.md#empty-and-error-states "Mac Agents settings"):
