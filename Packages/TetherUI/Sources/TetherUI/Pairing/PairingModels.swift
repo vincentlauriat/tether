@@ -59,7 +59,16 @@ public final class PairingPanelModel {
         case showing(PairingCode)
         /// The host could not issue a code.
         case failed(String)
+        /// A device paired with the shown code (the host consumed it). The owner sees who, and can remove it.
+        case paired(PairedDeviceRow)
     }
+
+    /// The success line, with the way back if the device is not the owner's.
+    public static func pairedText(_ device: PairedDeviceRow) -> String {
+        "Paired with \(device.name)."
+    }
+
+    public static let notYoursText = "Not yours? Remove it in Settings → Devices."
 
     public private(set) var phase: Phase = .idle
     /// Seconds left on the shown code, rounded up; 0 when nothing is shown.
@@ -71,6 +80,18 @@ public final class PairingPanelModel {
     private var ticker: Task<Void, Never>?
     /// Bumped on every open/cancel, so a late answer from an earlier request is dropped.
     private var generation = 0
+    /// Device ids paired before the code was shown; `nil` until the host answered `host.device_list`. A new id while
+    /// a code is shown means the code was used: codes exist only while this panel is open (closing cancels them).
+    private var knownDevices: Set<String>?
+    /// Between `open()` and `cancel()`.
+    private var isOpen = false
+
+    /// One entry per pairing: a device that pairs again keeps its id (its SPKI) but gets a new `paired_at`.
+    private static func pairings(_ rows: [PairedDeviceRow]) -> Set<String> {
+        Set(rows.map { "\($0.id) \($0.pairedAt.timeIntervalSince1970)" })
+    }
+    /// Called once when a device pairs with the shown code (TetherMac reloads Settings → Devices).
+    @ObservationIgnored public var onPaired: (@MainActor (PairedDeviceRow) -> Void)?
     private let clipboard: (any PairingLinkClipboard)?
     /// The write token of the link copied for the shown code; `nil` when nothing of ours is on the pasteboard.
     private var copiedToken: Int?
@@ -119,8 +140,12 @@ public final class PairingPanelModel {
 
     /// Opens the panel: issues a code and keeps the countdown running until `cancel()`.
     public func open() async {
+        isOpen = true
+        knownDevices = (try? await control.pairedDevices()).map(Self.pairings)
+        // Esc while the host answered: the panel is closed, issue nothing.
+        guard isOpen else { return }
         await issue()
-        guard ticker == nil else { return }
+        guard isOpen, ticker == nil else { return }
         let interval = tickInterval
         ticker = Task { [weak self] in
             while !Task.isCancelled {
@@ -133,6 +158,8 @@ public final class PairingPanelModel {
 
     /// Updates the countdown and issues a fresh code once the shown one has expired.
     public func tick() async {
+        guard case .showing = phase else { return }
+        if await detectPairing() { return }
         guard case .showing(let code) = phase else { return }
         let left = code.expiresAt.timeIntervalSince(now())
         if left <= 0 {
@@ -142,8 +169,29 @@ public final class PairingPanelModel {
         }
     }
 
+    /// Polls `host.device_list` (local socket) for a device that was not paired when the panel opened.
+    private func detectPairing() async -> Bool {
+        let request = generation
+        guard let rows = try? await control.pairedDevices(), request == generation,
+              case .showing = phase else { return false }
+        guard let known = knownDevices else {
+            knownDevices = Self.pairings(rows)
+            return false
+        }
+        guard let device = rows.first(where: { !known.contains(Self.pairings([$0]).first ?? "") }) else { return false }
+        knownDevices = known.union(Self.pairings(rows))
+        clearCopiedLink()
+        ticker?.cancel()
+        ticker = nil
+        phase = .paired(device)
+        secondsLeft = 0
+        onPaired?(device)
+        return true
+    }
+
     /// Esc or Cancel: the panel closes and the host forgets the code at once.
     public func cancel() async {
+        isOpen = false
         ticker?.cancel()
         ticker = nil
         generation += 1

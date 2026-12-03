@@ -571,6 +571,34 @@ private final class RecordingDaemon: DaemonControlling {
         #expect(view.fittingSize.width > 0)
         await panel.cancel()
     }
+
+    /// The panel shows who paired once the host lists a new device.
+    @Test func thePanelRendersWhoPaired() async {
+        let control = GrowingPairingControl()
+        let panel = PairingPanelModel(control: control, tickInterval: .seconds(3600))
+        await panel.open()
+        control.paired.withLock { $0 = [PairedDeviceRow(id: "d1", name: "iPhone", pairedAt: Date())] }
+        await panel.tick()
+        guard case .paired(let device) = panel.phase else {
+            Issue.record("expected the paired state, got \(panel.phase)")
+            return
+        }
+        #expect(device.name == "iPhone")
+        let view = NSHostingView(rootView: PairingPanelView(model: panel, dismiss: {}))
+        view.layoutSubtreeIfNeeded()
+        #expect(view.fittingSize.width > 0)
+        await panel.cancel()
+    }
+}
+
+private final class GrowingPairingControl: PairingControl {
+    let paired = Mutex<[PairedDeviceRow]>([])
+    func issuePairingCode() async throws -> PairingCode {
+        PairingCode(uri: "tether://pair?v=1", expiresAt: Date().addingTimeInterval(300))
+    }
+    func cancelPairingCode() async throws {}
+    func pairedDevices() async throws -> [PairedDeviceRow] { paired.withLock { $0 } }
+    func revokeDevice(_ id: String) async throws {}
 }
 
 private struct StaticPairingControl: PairingControl {

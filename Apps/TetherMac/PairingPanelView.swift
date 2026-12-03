@@ -57,8 +57,13 @@ struct PairingPanelView: View {
                 .fixedSize(horizontal: false, vertical: true)
             content
                 .frame(width: 264, height: 264)
-            Button("Cancel", role: .cancel, action: dismiss)
-                .keyboardShortcut(.cancelAction)
+            if case .paired = model.phase {
+                Button("Done", action: dismiss)
+                    .keyboardShortcut(.defaultAction)
+            } else {
+                Button("Cancel", role: .cancel, action: dismiss)
+                    .keyboardShortcut(.cancelAction)
+            }
         }
         .padding(20)
         .frame(width: 360)
@@ -93,6 +98,14 @@ struct PairingPanelView: View {
                     .font(.callout)
                     .accessibilityLabel(model.linkCopied ? "Pairing link copied" : "Copy pairing link")
                 }
+            }
+        case .paired(let device):
+            ContentUnavailableView {
+                Label(PairingPanelModel.pairedText(device), systemImage: "checkmark.circle.fill")
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+            } description: {
+                Text(PairingPanelModel.notYoursText)
             }
         case .failed(let message):
             ContentUnavailableView {

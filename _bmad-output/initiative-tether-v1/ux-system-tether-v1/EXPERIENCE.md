@@ -123,7 +123,7 @@ Behaviour only. The visual specs live in [DESIGN.md](DESIGN.md#components).
 | Accessory bar | iOS terminal, with the software keyboard up | Fixed leading keys: Esc, Ctrl, Tab. Scrolling middle group: ↑ ↓ ← →, Alt, `\|`, `~`, `/`, `-`, Paste. Trailing key: dismiss keyboard. Ctrl and Alt are sticky: tap for one-shot, double-tap to lock, tap again to release. Long-press an arrow to auto-repeat. Hidden when a hardware keyboard is attached |
 | Connection capsule | Top of terminal and cockpit | Shown only for non-normal states (see [Connection and resume](#connection-and-resume)). Tap for details and Retry now |
 | Gap marker | Inside the terminal grid | Inserted wherever output could not be replayed. The only Tether-authored content inside the terminal |
-| Pairing code panel | Mac Settings → Devices → Pair | Shows the QR code with a countdown. Regenerates on expiry. Esc or Cancel invalidates the code immediately |
+| Pairing code panel | Mac Settings → Devices → Pair | Shows the QR code with a countdown and Copy Pairing Link. Regenerates on expiry. Esc or Cancel invalidates the code immediately. When a device pairs, shows "Paired with {device}. Not yours? Remove it in Settings → Devices." and Done |
 | Empty state | Every list | Symbol, one sentence, one action (see [Empty and error states](#empty-and-error-states)) |
 | Menu bar extra | Mac | Click opens a panel: host line (status, paired device count), then sessions with badges (max 8, then "Show all in Cockpit"), then pending approvals with inline Deny / Approve, then actions. Glyph variants come from the status (see DESIGN.md) |
 
