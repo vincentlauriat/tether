@@ -22,7 +22,7 @@ flowchart TB
         CC["Claude Code / Codex / shell dans des PTY"]
         MacApp -- "TSP sur socket Unix (0600, même uid)" --> D
         D -- "forkpty + execve" --> CC
-        CC -- "hook http PermissionRequest (127.0.0.1)" --> D
+        CC -- "hooks command : curl sur le socket des hooks (0600, même uid)" --> D
     end
     iOS["Tether iOS / iPadOS (client)"] -- "TSP sur TCP + TLS 1.3 mutuel (LAN / Tailscale)" --> D
     D -- "HTTP/2 + JWT ES256 (alerte sans contenu)" --> APNs["Apple APNs"]
@@ -37,7 +37,7 @@ Toute la logique vit dans des paquets SwiftPM locaux, ce qui permet de la tester
 |---|---|---|
 | `TetherCore` | iOS, macOS | Modèles du domaine, identifiants, codec des trames TSP, calcul des séquences et du tampon circulaire, automate d'états des approbations, primitives crypto. Aucune entrée/sortie. |
 | `TetherTransport` | iOS, macOS | Connexion tramée Network.framework, TLS mutuel avec épinglage SPKI, identités, Bonjour, socket Unix |
-| `TetherHost` | macOS | PTY, `SessionActor`, tampon circulaire et journal, écran sans affichage (SwiftTerm), serveur TSP, `ApprovalBroker`, écouteur de hooks (swift-nio), APNs, appairage, installeurs, assertion d'alimentation |
+| `TetherHost` | macOS | PTY, `SessionActor`, tampon circulaire et journal, écran sans affichage (SwiftTerm), serveur TSP, `ApprovalBroker`, écouteur de hooks (swift-nio, socket Unix), APNs, appairage, installeurs, assertion d'alimentation |
 | `TetherClient` | iOS, macOS | `HostConnection` : connexion, reprise, reconnexion, appairage côté client |
 | `TetherUI` | iOS, macOS | Protocole `TerminalSurface` et son adaptateur SwiftTerm ; vues partagées du cockpit et des approbations |
 | `TetherMac` / `tetherd` / `TetheriOS` | apps | Coquilles fines. Plus tard : `TetherNotificationService` (push chiffré) |
@@ -56,7 +56,7 @@ Les dépendances vont dans un seul sens : apps → `TetherUI` / `TetherClient` /
 | AD-7 | La reprise fonctionne comme dans Eternal Terminal : un décalage en octets sur 64 bits par session, un tampon circulaire de 8 Mio, un instantané de secours tiré d'un terminal sans affichage, et une déduplication des frappes par appareil. |
 | AD-8 | La taille du terminal appartient au client actif le plus récent. |
 | AD-9 | Identités P-256 auto-signées, avec épinglage mutuel des SPKI. Le QR code d'appairage contient le SPKI, les adresses et un code à usage unique valable 5 minutes. La preuve HMAC est liée aux deux SPKI. Les appareils sont révocables depuis le Mac. En cas d'échec : TLS-PSK. |
-| AD-10 | Hook http `PermissionRequest` de Claude Code vers `127.0.0.1` (swift-nio), authentifié par un jeton bearer et `X-Tether-Session`. Le démon répond immédiatement « pas de décision » quand la session est inconnue ou qu'aucun appareil ne peut répondre. Il ne bloque jamais en cas d'échec. |
+| AD-10 | Hooks `command` de Claude Code (`PermissionRequest` et les événements de session) qui sortent en 0 sans rien faire hors d'une session Tether, et sinon envoient la requête à `tetherd` avec `curl --unix-socket` sur `<dossier de données>/hooks.sock` (swift-nio, mode 0600 dans le dossier de données en 0700, uid du pair vérifié), authentifiés par un jeton bearer et `X-Tether-Session`. Aucun port TCP : un autre processus local ne peut pas le prendre en premier. Le démon répond immédiatement « pas de décision » quand la session est inconnue ou qu'aucun appareil ne peut répondre. Il ne bloque jamais en cas d'échec, et un socket impossible à lier laisse tourner les écouteurs TSP et les PTY. Contrat : [`docs/contracts/hook-api-v1.md`](docs/contracts/hook-api-v1.md). |
 | AD-11 | Le push part du Mac directement vers APNs ; la clé `.p8` reste dans le trousseau. En v1, les alertes ne contiennent rien et n'ont **pas d'actions Approuver/Refuser** : la décision se prend dans l'app. Les charges chiffrées, la NSE et les actions de notification viendront plus tard. |
 | AD-12 | L'état des agents est calculé uniquement sur l'hôte, à partir d'un seul modèle normalisé, `AgentEvent`. |
 | AD-13 | La persistance repose sur des fichiers JSON et un journal d'historique dans `~/Library/Application Support/Tether/`. Les secrets restent uniquement dans le trousseau. Pas de base de données. Contrat de l'arborescence : [`docs/contracts/host-storage.md`](docs/contracts/host-storage.md). |
@@ -87,4 +87,5 @@ Les dépendances vont dans un seul sens : apps → `TetherUI` / `TetherClient` /
   - construire un `SecIdentity` à partir d'une clé générée, pour le TLS mutuel ;
   - ce que fait Claude Code quand un hook dépasse son délai ;
   - ce que fait Claude Code d'une réponse 2xx vide.
-- **Valeurs provisoires :** le préfixe de bundle `fr.lauriat.tether` et les ports 7341 (TSP) et 7342 (hooks).
+- **Valeurs provisoires :** le préfixe de bundle `fr.lauriat.tether` et le port 7341 (TSP). Les hooks n'utilisent
+  plus de port TCP (AD-10) ; 7342 sert seulement à reconnaître les anciennes entrées de hooks que l'installeur remplace.

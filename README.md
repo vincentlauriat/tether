@@ -103,7 +103,7 @@ flowchart TB
         CC["Claude Code / Codex / shell in PTYs"]
         MacApp -- "TSP over Unix socket (0600, same uid)" --> D
         D -- "forkpty + execve" --> CC
-        CC -- "PermissionRequest http hook (127.0.0.1)" --> D
+        CC -- "command hooks: curl over the hook socket (0600, same uid)" --> D
     end
     iOS["Tether iOS / iPadOS (client)"] -- "TSP over TCP + mutual TLS 1.3 (LAN / Tailscale)" --> D
     D -- "HTTP/2 + ES256 JWT (content-free alert)" --> APNs["Apple APNs"]
@@ -124,7 +124,7 @@ All logic lives in local SwiftPM packages, so it builds and tests with `swift te
 |---|---|---|---|
 | `TetherCore` | `TetherCore` | iOS, macOS | Domain models and IDs, the TSP frame codec, sequence and ring-buffer math, the approval state machine, the agent state machine, crypto helpers. **No I/O.** |
 | `TetherCore` | `TetherTransport` | iOS, macOS | Network.framework framed connections, mutual TLS with SPKI pinning, P-256 identities (`swift-certificates`), Bonjour, the Unix socket |
-| `TetherHost` | `TetherHost` | macOS | PTYs, one `SessionActor` per session, ring buffer and scrollback journal, headless screen (SwiftTerm), TSP server, `ApprovalBroker`, hook listener (swift-nio), APNs `PushService`, pairing store, settings installers, power assertion |
+| `TetherHost` | `TetherHost` | macOS | PTYs, one `SessionActor` per session, ring buffer and scrollback journal, headless screen (SwiftTerm), TSP server, `ApprovalBroker`, hook listener (swift-nio on a Unix socket), APNs `PushService`, pairing store, settings installers, power assertion |
 | `TetherHost` | `tether-hooks`, `tether-push` | macOS | Command-line tools: install/remove the Claude Code hooks; import the APNs key |
 | `TetherClient` | `TetherClient` | iOS, macOS | `HostConnection`: connect (address race), resume, reconnect, client-side pairing |
 | `TetherUI` | `TetherUI` | iOS, macOS | `TerminalSurface` protocol and its SwiftTerm adapter; shared cockpit, approval, pairing and push-key views |
@@ -174,7 +174,7 @@ Canonical spec: [`docs/protocol/tsp-v1.md`](docs/protocol/tsp-v1.md).
 
 ## Sessions, resume and terminal size
 
-- **PTYs.** `forkpty` immediately followed by `execve`, with every argument prepared before the fork (the SwiftTerm pattern; nothing unsafe runs between fork and exec). Agents are started through the user's login shell so `PATH` matches Terminal. Each session gets `TETHER_SESSION_ID` in its environment so hooks can be correlated.
+- **PTYs.** `forkpty` immediately followed by `execve`, with every argument prepared before the fork (the SwiftTerm pattern; nothing unsafe runs between fork and exec). Agents are started through the user's login shell so `PATH` matches Terminal. Each session gets `TETHER_SESSION_ID`, `TETHER_HOOK_TOKEN` and `TETHER_HOOK_SOCKET` in its environment so hooks can reach the host and be correlated. In the child, every descriptor above 2 is closed before `execve`, so a shell never inherits a daemon socket, another session's PTY or a journal file.
 - **Output.** Every byte of PTY output gets a monotonic u64 offset. The host keeps an **8 MiB ring** per session in memory, a scrollback journal on disk (capped at 64 MiB per session) and a headless SwiftTerm screen fed with the same bytes.
 - **Resume (Eternal Terminal style).** The client remembers the last offset it rendered. On `Attach` the host either **replays** the missing bytes from the ring, or, when the offset has fallen out of the ring, sends a **VT repaint snapshot** of the headless screen. Keystrokes carry their own sequence numbers and are deduplicated per device, so a resend after reconnect never types twice.
 - **Reconnect.** The client races every stored address (Bonjour, LAN, Tailscale IP, MagicDNS) and resumes as soon as one answers. Resume durations are logged locally (`metrics.jsonl`) and summarised by `Scripts/resume-report.sh`.
@@ -189,28 +189,30 @@ Spec: [`docs/protocol/pairing-v1.md`](docs/protocol/pairing-v1.md).
    `tether://pair?v=1&host=<host_id>&spki=<sha256>&addrs=<…>&port=<p>&otp=<one-time code>&exp=<issue + 300 s>`.
 2. The iPhone creates its own P-256 identity and connects over mutual TLS 1.3 to one of the addresses, pinning the host SPKI from the QR. While a code is live, the host admits an unknown client certificate on a pairing-only connection.
 3. The device sends `PairComplete` with `proof = HMAC-SHA256(otp, "tether-pair-v1" ‖ host_spki ‖ device_spki ‖ nonce)`. Binding both SPKIs means a proof relayed through any other certificate verifies nowhere.
-4. The host consumes the code, verifies the proof, records the device SPKI in `devices.json` and closes. Every later connection is mutually pinned. Revoking a device on the Mac removes its SPKI and drops its connection.
+4. The host verifies the proof, consumes the code, records the device SPKI in `devices.json` and closes. A wrong proof is refused and counted; the fifth wrong one consumes the code (it is 128 random bits, so a few tries give no useful guessing). Every later connection is mutually pinned. Revoking a device on the Mac removes its SPKI and drops its connection.
 
 ## Security model
 
 | Rule | How it holds |
 |---|---|
-| No third-party server in any path | Clients talk to the Mac directly (LAN, or the user's own Tailscale tailnet). The only outside service is APNs. `Scripts/check-telemetry.sh` fails the build if any resolved package is a known analytics/crash SDK, or if shipped Swift code names any URL other than the two APNs hosts and the loopback hook listener. |
+| No third-party server in any path | Clients talk to the Mac directly (LAN, or the user's own Tailscale tailnet). The only outside service is APNs. `Scripts/check-telemetry.sh` fails the build if any resolved package is a known analytics/crash SDK, or if shipped Swift code names any URL other than the two APNs hosts and loopback names (the hooks' `http://localhost/…` goes through the hook socket, never the network). |
 | Encrypted, paired devices only | Mutual TLS 1.3 with SPKI pinning on both sides. An unpaired certificate is dropped during the handshake. The device id in `Hello` must match the verified SPKI. |
 | Local admin stays local | The Unix socket is 0600 and checks the peer uid. Session creation and host administration are local-only in v1. |
 | Approval integrity | An approval is answered at most once, by an authenticated paired device, bound to its session and request id. Stale or replayed answers are rejected. An unanswered approval **never** auto-approves. |
 | Secrets in the Keychain | Private keys, the APNs `.p8` key, the hook bearer token and pairing secrets never touch the repository or a plain file. |
 | Content-free push | APNs payloads carry only opaque ids and a fixed sentence. A test feeds a real `PermissionRequest` through the host and checks the payload for the tool, command, path, project and session name. |
-| Hook listener | `127.0.0.1` only, bearer token plus `X-Tether-Session`. Unknown sessions get "no decision" immediately. |
+| Hook listener | A Unix socket in the 0700 data directory (`hooks.sock`, 0600, peer uid checked at accept), never a TCP port: no other user or sandboxed app can bind it first and read prompts or answer `allow`. Bearer token checked on the request head (a wrong one gets 401 before any body is read), plus `X-Tether-Session`; at most 32 connections. Unknown sessions get "no decision" immediately. |
+| Resource bounds | Terminal sizes are clamped to 1000 × 500. A peer that stops reading is disconnected once more than 1 MiB of its control frames is queued. |
 
 ## Claude Code hooks and approvals
 
 Spec: [`docs/contracts/hook-api-v1.md`](docs/contracts/hook-api-v1.md); events: [`docs/contracts/agent-events-v1.md`](docs/contracts/agent-events-v1.md).
 
 - **Install.** Settings → Agents in the Mac app shows the exact diff it will apply to `~/.claude/settings.json`, then merges it. The installer is idempotent, reversible, tags its own entries and backs the file up first, so it coexists with other hooks and status lines. The same installer runs from the command line: `tetherd hooks status|install|uninstall` or `tether-hooks …` (`--dry-run`, `--json`).
-- **Events.** `UserPromptSubmit`, `PostToolUse`, `Notification`, `Stop`, `SubagentStop` and `SessionEnd` are `http` hooks with a 2 s timeout that POST to `http://127.0.0.1:<hook_port>/v1/claude/event`; the listener answers at once. `SessionStart` only accepts command hooks, so it is a silent `curl` command that does nothing outside a Tether session and always exits 0. Events become normalized `AgentEvent`s. A state machine on the host folds them into the agent state shown everywhere. A session that stays "working" without any hook event for `hook_silent_seconds` (60 s by default) is marked as silent.
-- **Approvals.** `PermissionRequest` is an `http` hook to `/v1/claude/permission`. The `ApprovalBroker` parks the request, sends `ApprovalRequest` to connected clients, pushes to the others, and answers Claude Code with `allow` or `deny` once a paired device decides.
-- **Never blocks you.** The host answers "no decision" (an empty 2xx, so Claude Code shows its normal local prompt) when the session is not a Tether session, when no device can answer, or when the session is focused on the Mac. If `tetherd` is down, the connection error is non-blocking and the local prompt appears. The hook is never configured to fail closed.
+- **Command hooks.** Every hook is a `command` hook. Outside a Tether session (no `TETHER_SESSION_ID`, or no socket at `TETHER_HOOK_SOCKET`) it exits 0 at once and prints nothing, so other Claude Code sessions on the Mac reach nothing. Inside one it posts its input with `curl --unix-socket "$TETHER_HOOK_SOCKET"`, reading the token from the environment (never argv). Installing over an earlier Tether replaces its loopback `http` entries; the diff shows it.
+- **Events.** `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Notification`, `Stop`, `SubagentStop` and `SessionEnd` post to `/v1/claude/event` (curl gives up after 2 s, the hook after 5 s) and never print; the listener answers at once. Events become normalized `AgentEvent`s. A state machine on the host folds them into the agent state shown everywhere. A session that stays "working" without any hook event for `hook_silent_seconds` (60 s by default) is marked as silent.
+- **Approvals.** `PermissionRequest` posts to `/v1/claude/permission` and prints the host's answer. The `ApprovalBroker` parks the request, sends `ApprovalRequest` to connected clients, pushes to the others, and answers Claude Code with `allow` or `deny` once a paired device decides.
+- **Never blocks you.** The host answers "no decision" (an empty 2xx, so Claude Code shows its normal local prompt) when the session is not a Tether session, when no device can answer, or when the session is focused on the Mac. If `tetherd` is down, or the token is wrong, the hook prints nothing and exits 0, and the local prompt appears. The hook is never configured to fail closed.
 
 Codex, OpenCode and other agents run fine as sessions; only Claude Code has hooks, agent state and approvals in v1.
 
@@ -231,12 +233,13 @@ Layout contract: [`docs/contracts/host-storage.md`](docs/contracts/host-storage.
 
 | Path | Content |
 |---|---|
-| `host.json` | Settings: `ring_bytes` (8 MiB), `journal_cap_bytes` (64 MiB), `tsp_port` (7341), `hook_port` (7342), `hook_silent_seconds` (60)… |
+| `host.json` | Settings: `ring_bytes` (8 MiB), `journal_cap_bytes` (64 MiB), `tsp_port` (7341), `hook_silent_seconds` (60)… |
 | `devices.json` | Paired devices: id, name, SPKI hash, push token and environment |
 | `events.jsonl` | Agent event log, rotated at 16 MiB |
 | `metrics.jsonl` | Local measurements such as resume timings (never uploaded) |
 | `sessions/<id>/meta.json`, `scrollback.log` | Per-session metadata and scrollback journal |
 | `tetherd.sock` | The local TSP socket |
+| `hooks.sock` | The Claude Code hook socket (0600; the hooks reach it with `curl --unix-socket`) |
 
 The ports and the `fr.lauriat.tether` bundle prefix are current defaults, not final values.
 
@@ -272,7 +275,7 @@ Notes:
 4. Menu bar → **Pair Device…** (or Settings → Devices → Pair a Device…): scan the QR code with the iPhone app. The code is valid 5 minutes.
 5. Optional: Settings → Notifications → import your APNs key for push.
 
-For development, `tetherd` runs headless with isolation flags: `--data-dir DIR`, `--keystore memory`, `--no-bonjour`, `--loopback-only`, `--tsp-port`, `--hook-port`, `--push-record FILE` (records pushes to a file instead of calling APNs). This is how every smoke and end-to-end script runs, without touching the real Application Support folder or Keychain.
+For development, `tetherd` runs headless with isolation flags: `--data-dir DIR`, `--keystore memory`, `--no-bonjour`, `--loopback-only`, `--tsp-port`, `--hook-socket PATH`, `--push-record FILE` (records pushes to a file instead of calling APNs). This is how every smoke and end-to-end script runs, without touching the real Application Support folder or Keychain.
 
 ## Tests and gates
 

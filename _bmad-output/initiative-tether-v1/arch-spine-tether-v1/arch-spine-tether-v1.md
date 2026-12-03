@@ -101,7 +101,7 @@ flowchart TB
         CC["Claude Code / Codex / shell in PTYs"]
         MacApp -- "TSP over Unix socket (0600, same uid)" --> D
         D -- "forkpty + execve" --> CC
-        CC -- "PermissionRequest http hook (127.0.0.1)" --> D
+        CC -- "command hooks: curl over the hook socket (0600, same uid)" --> D
     end
     iOS["Tether iOS / iPadOS (client)"] -- "TSP over TCP + mutual TLS 1.3 (LAN / Tailscale)" --> D
     D -- "HTTP/2 + ES256 JWT (content-free alert)" --> APNs["Apple APNs"]
@@ -150,7 +150,7 @@ flowchart LR
 **Auth backbone.**
 - Remote: mutual TLS with pinned SPKIs (AD-9).
 - Local Mac UI: Unix-socket peer uid check (AD-3).
-- Hooks: loopback only, plus a per-install bearer token (AD-10).
+- Hooks: a Unix socket in the 0700 data dir (0600, peer uid checked), no TCP port, plus a per-install bearer token (AD-10).
 
 **Telemetry hooks for the OKRs** are local only (INV-2). `os_signpost` intervals are recorded at:
 - `hook.in` and `decision.out` (OKR-3);
@@ -350,7 +350,16 @@ Tether calls no model itself. The coding agents are probabilistic, but to Tether
   - Binding the proof to both SPKIs avoids depending on the TLS exporter API, which the research marks unverified.
   - Noise was rejected: there is no maintained Swift implementation, and writing one would be custom crypto.
 
-### AD-10 — Claude Code integration: PermissionRequest http hook to a loopback listener with immediate "no decision" [ADOPTED in substance]
+### AD-10 — Claude Code integration: PermissionRequest hook to a local listener with immediate "no decision" [ADOPTED in substance]
+- **Amended 2026-12-03 (security review, finding 1):** the listener moved from `127.0.0.1:7342` to a Unix socket, and
+  the hooks from `type:"http"` to `type:"command"`. The global http hooks fired from every Claude Code session on the
+  Mac, and any local process that bound 7342 first (another uid, a sandboxed app with the network-server entitlement)
+  would have received prompts and tool I/O and could have answered `allow`. Now each hook exits 0 silently unless
+  `TETHER_SESSION_ID` and a socket at `TETHER_HOOK_SOCKET` are set, and otherwise posts its stdin with
+  `curl --unix-socket "$TETHER_HOOK_SOCKET"` to `http://localhost/v1/claude/…`. The socket is `<data dir>/hooks.sock`,
+  mode 0600 in the 0700 data dir, and a peer of another uid is closed at accept. A socket that cannot be bound no
+  longer fails the boot. The installer replaces the earlier http entries (migration). The bullets below are amended
+  in place; the canonical shapes are in `docs/contracts/hook-api-v1.md` §2 and §5.
 - **Binds:** E01, E03
 - **Prevents:**
   - parking sessions Tether does not host;
@@ -358,11 +367,11 @@ Tether calls no model itself. The coding agents are probabilistic, but to Tether
   - failing closed when the daemon is down.
 - **Rule:**
   - The hook listener:
-    - `tetherd` serves HTTP/1.1 on `127.0.0.1:7342` [ASSUMPTION: port] using swift-nio `NIOHTTP1`.
+    - `tetherd` serves HTTP/1.1 on the Unix socket `<data dir>/hooks.sock` (0600, peer uid checked) using swift-nio `NIOHTTP1` (amended 2026-12-03; was `127.0.0.1:7342`).
     - Routes: `POST /v1/claude/permission` and `POST /v1/claude/event`.
     - Every request needs `Authorization: Bearer <hook token>`, a 256-bit per-install secret in the Keychain that is also exported into each PTY's environment as `TETHER_HOOK_TOKEN`.
-    - Each PTY's environment also carries `TETHER_SESSION_ID`.
-  - The installed hook is `{"type":"http","url":"http://127.0.0.1:7342/v1/claude/permission","timeout":600,"headers":{"Authorization":"Bearer $TETHER_HOOK_TOKEN","X-Tether-Session":"$TETHER_SESSION_ID"},"allowedEnvVars":["TETHER_HOOK_TOKEN","TETHER_SESSION_ID"]}`. It has no `onFailure: "block"`, so a dead daemon means the local prompt.
+    - Each PTY's environment also carries `TETHER_SESSION_ID` and, while the listener serves, `TETHER_HOOK_SOCKET`.
+  - The installed hook is a `command` hook with `"timeout":600` that exits 0 with no output outside a Tether session and otherwise prints the host's answer from `curl -sf --unix-socket "$TETHER_HOOK_SOCKET" … http://localhost/v1/claude/permission` (amended 2026-12-03; was an http hook to `127.0.0.1:7342`). It has no `onFailure: "block"`, so a dead daemon means the local prompt.
   - When the daemon answers 200 with an empty body (no decision) immediately:
     - the header is missing or unknown;
     - the session is not opted in to remote approval (the default is opted in for sessions Tether launched);
@@ -370,7 +379,7 @@ Tether calls no model itself. The coding agents are probabilistic, but to Tether
     - the session is in "local only" mode;
     - the Mac client has that session focused.
   - Otherwise the `ApprovalBroker` raises an Approval and parks the request. On a decision it returns `hookSpecificOutput.decision{behavior}`. At `timeout − 30 s` it returns no decision and marks the Approval `expired`.
-  - Event hooks (`SessionStart`, `Notification`, `Stop`, `SubagentStop`, `SessionEnd`, `PostToolUse`) are http hooks posting to `/v1/claude/event`. Sessions with unknown IDs are recorded as "observed, not hosted".
+  - Event hooks (`SessionStart`, `UserPromptSubmit`, `Notification`, `Stop`, `SubagentStop`, `SessionEnd`, `PostToolUse`) are command hooks posting to `/v1/claude/event` the same way and printing nothing (amended 2026-12-03; were http hooks). Sessions with unknown IDs are recorded as "observed, not hosted".
   - Per-agent adapters (`ClaudeAdapter` now; `CodexAdapter` through a `tether-hook` command CLI later) map their input to the normalized `AgentEvent`. Nothing above the adapter sees vendor JSON.
 - **Why (swift-nio):**
   - Network.framework has no HTTP server.
@@ -478,9 +487,9 @@ Tether calls no model itself. The coding agents are probabilistic, but to Tether
   - The installer:
     - Backs up `~/.claude/settings.json` to `settings.json.tether-backup-<ts>`.
     - Parses it as JSON (never text substitution).
-    - Appends Tether hook entries to each event's array only if no entry with a URL under `http://127.0.0.1:<hook port>/v1/` exists yet.
+    - Appends Tether hook entries to each event's array only if no current Tether entry exists yet, after removing earlier Tether entries (a URL or command under `http://127.0.0.1:<legacy hook port>/v1/`; amended 2026-12-03).
     - Writes atomically.
-  - Uninstall removes exactly the entries matching that URL prefix.
+  - Uninstall removes exactly Tether's entries, current or earlier.
   - The same contract applies later to `~/.codex/*` and to the statusLine chain wrapper.
 
 ### AD-19 — No outbound network destinations besides peers and APNs
@@ -526,7 +535,7 @@ Tether calls no model itself. The coding agents are probabilistic, but to Tether
 | Config | Host settings in `host.json` behind a `HostSettings` Codable with defaults; no environment-variable configuration except `TETHER_*` in PTY children. |
 | Mutation | Only the owning actor mutates its state; cross-actor changes go through `async` methods. |
 | Bundle IDs | `<prefix>.tether.mac`, `<prefix>.tether.ios`, `<prefix>.tether.ios.nse`; the daemon is `<prefix>.tether.daemon` (LaunchAgent label). |
-| Ports | TSP 7341/tcp, hook 7342/tcp loopback only [ASSUMPTION]; both configurable in `host.json`. |
+| Ports | TSP 7341/tcp [ASSUMPTION], configurable in `host.json`. Hooks: no port, the Unix socket `<data dir>/hooks.sock` (amended 2026-12-03; was 7342/tcp loopback). |
 
 ## Stack
 
@@ -540,7 +549,7 @@ Versions below were checked live on 2026-12-01: the toolchain via `xcodebuild -v
 | Deployment targets | iOS 27.0, macOS 27.0 | — | apps | iOS 27.2 simulator runtime for tests |
 | SwiftTerm | 1.99.4, exact | MIT | TetherUI, TetherHost | AD-15 |
 | swift-certificates | 1.21.2 | Apache-2.0 | TetherTransport | identity minting (AD-9); pulls swift-asn1 1.7.5 and swift-crypto 5.2.0 |
-| swift-nio | 2.105.2 | Apache-2.0 | TetherHost only | `NIOHTTP1` loopback hook listener (AD-10) |
+| swift-nio | 2.105.2 | Apache-2.0 | TetherHost only | `NIOHTTP1` hook listener on a Unix socket (AD-10) |
 | Apple frameworks | SDK | — | — | Network, CryptoKit, Security, ServiceManagement, IOKit (power), UserNotifications, SwiftUI, AppKit/UIKit, AVFoundation (QR scan), CoreImage (QR render) |
 
 Not in v1: Citadel/swift-nio-ssh (E12), libghostty-vt (watch item), anything GPL (INV-6).
@@ -653,7 +662,7 @@ Specs to be written by the owning epic's `arch-epic`. These paths do not exist y
 | Push path (OQ-2) | Token auth (`.p8`, ES256 JWT cached 40 min) from the host, key in the macOS Keychain, content-free alerts; a sleeping Mac pushes once awake, and AD-17 keeps it awake while agents work. | AD-11, AD-17 |
 | Push in the open-source build (OQ-3) | Bring your own key: self-builders set their team and bundle prefix in `project.yml` and import their `.p8` through the Mac UI. Without a key, approvals work in-app only. The `PushTransport` seam allows an opt-in self-hosted relay later. | AD-11 |
 | Terminal and SSH libraries (OQ-4) | SwiftTerm 1.99.4 (MIT), exact pin; no SSH in v1 (Citadel later); licence gate in CI. | AD-15, AD-16 |
-| Claude Code hook events (OQ-5) | `PermissionRequest` (http, blocking) for approvals; `SessionStart`, `Notification`, `Stop`, `SubagentStop`, `SessionEnd`, `PostToolUse` (http) for state. Codex through a `tether-hook` CLI later. | AD-10, AD-12 |
+| Claude Code hook events (OQ-5) | `PermissionRequest` (command, blocking) for approvals; `SessionStart`, `UserPromptSubmit`, `Notification`, `Stop`, `SubagentStop`, `SessionEnd`, `PostToolUse` (command) for state; all over the hook socket (amended 2026-12-03). Codex through a `tether-hook` CLI later. | AD-10, AD-12 |
 | Approving from a killed app (OQ-6) | Not in v1: the alert opens the app, which resumes and approves over TSP. Notification actions arrive with the NSE encrypted payload (D-2), after an E03 spike measures the background action path. | AD-11 |
 | Daemon packaging (OQ-7) | `SMAppService.agent` LaunchAgent with `BundleProgram` inside `Tether.app`; updates do not restart it while sessions run. | AD-3, AD-4 |
 | Pairing ceremony (OQ-8) | QR code with host SPKI, addresses, port and a 5-minute single-use OTP; HMAC proof bound to both SPKIs; revoke from the Mac UI. | AD-9 |
