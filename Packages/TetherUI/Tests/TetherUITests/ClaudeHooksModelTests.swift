@@ -93,6 +93,17 @@ final class FakeHookRunner: HookCommandRunning {
         #expect(hooks.lastBackupPath == "/tmp/fixture/settings.json.tether-backup-1")
     }
 
+    /// A migration install (old loopback-HTTP entries removed, socket entries added) does not claim it only adds lines.
+    @Test func theSheetSaysWhenAnInstallReplacesEarlierEntries() {
+        func proposal(_ action: HookChangeProposal.Action, _ diff: String) -> HookChangeProposal {
+            HookChangeProposal(action: action, settingsPath: "/s.json", diff: diff, events: [], originalSHA256: "0")
+        }
+        #expect(proposal(.install, "--- a\n+++ b\n+x\n").subtitle.hasPrefix("Tether adds these lines to /s.json."))
+        #expect(proposal(.install, "--- a\n+++ b\n-old\n+new\n").subtitle
+            .hasPrefix("Tether replaces its earlier hook entries in /s.json with these lines."))
+        #expect(proposal(.uninstall, "--- a\n+++ b\n-x\n").subtitle.hasPrefix("Tether removes these lines from /s.json."))
+    }
+
     @Test func cancelWritesNothing() async {
         let runner = FakeHookRunner()
         runner.answer("status", Self.on)

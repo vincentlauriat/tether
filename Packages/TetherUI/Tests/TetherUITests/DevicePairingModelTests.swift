@@ -155,8 +155,11 @@ private struct RenamingConnector: HostConnector {
         #expect(try directory.pairedHosts().last?.revoked == true, "kept across launches")
         #expect(PairedHostsModel.revokedText(device: "iPhone", host: laptop) == "This iPhone was removed from Laptop.")
 
+        // `connectAll` dials hosts concurrently, so only the counts are fixed, not the order.
+        #expect(await connector.dialled.sorted() == ["h1", "h2"])
         await model.connectAll()
-        #expect(await connector.dialled == ["h1", "h2", "h1"], "the revoked host is not retried")
+        #expect(await connector.dialled.sorted() == ["h1", "h1", "h2"], "the revoked host is not retried")
+        #expect(await connector.dialled.last == "h1")
     }
 
     @Test func aNameTheHostsWelcomeChangedShowsAfterConnecting() async throws {
