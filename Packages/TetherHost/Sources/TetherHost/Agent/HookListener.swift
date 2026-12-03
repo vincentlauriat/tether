@@ -113,10 +113,22 @@ public final class HookListener: Sendable {
         if lstat(path, &existing) == 0, (existing.st_mode & S_IFMT) != S_IFSOCK {
             throw .notASocket(path)
         }
+        // Bound in a fresh 0700 directory beside the target, set 0600, then renamed into place: the socket is never
+        // reachable at a mode wider than 0600, even with `--hook-socket` outside the 0700 data directory. No
+        // process-wide `umask` change, which would race every file other threads create meanwhile.
+        let directory = (path as NSString).deletingLastPathComponent
+        var template = Array("\(directory.isEmpty ? "." : directory)/.hXXXXXX".utf8CString)
+        guard let staging = template.withUnsafeMutableBufferPointer({ mkdtemp($0.baseAddress!) }).map({ String(cString: $0) })
+        else { throw .bindFailed("mkdtemp: \(String(cString: strerror(errno)))") }
+        let stagingPath = staging + "/s"
+        guard stagingPath.utf8.count < MemoryLayout.size(ofValue: sockaddr_un().sun_path) else {
+            rmdir(staging)
+            throw .pathTooLong(path)
+        }
         let server: NIOAsyncChannel<NIOAsyncChannel<HTTPServerRequestPart, HTTPServerResponsePart>, Never>
         do {
             server = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
-                .bind(unixDomainSocketPath: path, cleanupExistingSocketFile: true) { [self] channel in
+                .bind(unixDomainSocketPath: stagingPath) { [self] channel in
                     admit(channel).flatMapThrowing {
                         // No pipelining assistance: it stops reading while an answer is pending, and NIO has no early
                         // EOF for Unix sockets, so a hook that gives up (curl killed at Claude Code's timeout) would go
@@ -129,15 +141,19 @@ public final class HookListener: Sendable {
                     }
                 }
         } catch {
+            unlink(stagingPath)
+            rmdir(staging)
             throw .bindFailed(String(describing: error))
         }
         var bound = stat()
-        guard chmod(path, 0o600) == 0, lstat(path, &bound) == 0 else {
+        guard chmod(stagingPath, 0o600) == 0, rename(stagingPath, path) == 0, lstat(path, &bound) == 0 else {
             let reason = String(cString: strerror(errno))
             try? await server.channel.close()
-            unlink(path)
-            throw .bindFailed("chmod: \(reason)")
+            unlink(stagingPath)
+            rmdir(staging)
+            throw .bindFailed("chmod or rename: \(reason)")
         }
+        rmdir(staging)
         let task = Task { [self] in
             do {
                 try await server.executeThenClose { connections in

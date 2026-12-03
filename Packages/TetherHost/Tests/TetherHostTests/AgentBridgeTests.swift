@@ -148,6 +148,10 @@ extension AgentBridgeTests {
             }
             try await listener.start()
             #expect(posixMode(URL(filePath: listener.socketPath)) & 0o777 == 0o600)
+            // Bound in a private staging directory, then renamed into place: none is left behind.
+            let folder = (listener.socketPath as NSString).deletingLastPathComponent
+            let staging = try FileManager.default.contentsOfDirectory(atPath: folder).filter { $0.hasPrefix(".h") && $0.count == 8 }
+            #expect(staging.isEmpty, "\(staging)")
             _ = try await hookRequest(socket: listener.socketPath, token: token.value, session: nil,
                                       body: RecordedPayloads.userPromptSubmit)
             #expect(await handled.count == 1, "the owner's uid is served")
