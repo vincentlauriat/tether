@@ -125,7 +125,7 @@ struct PostureProbeOverlay: View {
             "interfaceOrientation": scene.map { Self.name($0.effectiveGeometry.interfaceOrientation) } ?? "-",
             "deviceOrientation": Self.name(UIDevice.current.orientation),
             "gravity": g,
-            "layout": "\(layout.shell)\(layout.tabletop ? "+tabletop" : "")",
+            "layout": "\(layout.shell)\(layout.tabletop ? "+tabletop" : "")\(layout.tent ? "+tent" : "")",
         ]
     }
 

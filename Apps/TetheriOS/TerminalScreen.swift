@@ -18,6 +18,8 @@ struct TerminalScreen: View {
     let navigation: WindowNavigation
     /// iPhone Duo half open, held laptop-style (story 2.7): the terminal above the hinge, the keyboard area below.
     var tabletop = false
+    /// iPhone Duo tent (outer display, landscape, folded into an A): the terminal alone to watch, no keyboard, no bars.
+    var tent = false
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -35,11 +37,13 @@ struct TerminalScreen: View {
         .navigationTitle(screen.terminal?.title ?? route.session.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
-        .toolbar(tabletop ? .hidden : .automatic, for: .navigationBar)
+        .toolbar(tabletop || tent ? .hidden : .automatic, for: .navigationBar)
+        .statusBarHidden(tent)
         .onAppear {
             screen.open(link: link, session: route.session, dark: colorScheme == .dark,
-                        cached: app.takeCachedScreen(for: route))
+                        cached: app.takeCachedScreen(for: route), keyboard: !tent)
         }
+        .onChange(of: tent) { _, tent in screen.surface?.setKeyboardVisible(!tent && screen.terminal?.exit == nil) }
         // Back, another session or Settings closes it through the window's navigation, not on disappear: the split
         // view and the stack swap views without closing the terminal.
         .onChange(of: colorScheme) { _, scheme in screen.surface?.theme = .forAppearance(dark: scheme == .dark) }
@@ -128,12 +132,14 @@ final class TerminalScreenState {
                        alpha: 1)
     }
 
-    func open(link: RemoteHostLink, session: SessionInfo, dark: Bool, cached: TerminalScreenCache? = nil) {
+    /// `keyboard`: raise the software keyboard (not in the tent posture, which only watches).
+    func open(link: RemoteHostLink, session: SessionInfo, dark: Bool, cached: TerminalScreenCache? = nil,
+              keyboard showKeyboard: Bool = true) {
         if let terminal {
             // The same terminal shown again (a layout swap re-parents its view): still attached; the moved view lost
             // first responder, so take the keys back.
             terminal.open()
-            if terminal.exit == nil { surface?.setKeyboardVisible(true) }
+            surface?.setKeyboardVisible(showKeyboard && terminal.exit == nil)
             return
         }
         // The font size the owner pinched to on this device (DESIGN.md: independent of Dynamic Type).
@@ -167,7 +173,7 @@ final class TerminalScreenState {
         self.terminal = terminal
         terminal.open()
         watchHardwareKeyboard()
-        if terminal.exit == nil { surface.setKeyboardVisible(true) }
+        if showKeyboard, terminal.exit == nil { surface.setKeyboardVisible(true) }
     }
 
     static let resizeSettle: Duration = .milliseconds(300)

@@ -24,11 +24,14 @@ struct AdaptiveShell: View {
         GeometryReader { proxy in
             // The whole window, safe areas and the keyboard included: the keyboard sliding up must not turn a portrait
             // window "landscape" and flip the fold axis.
-            let layout = layout(window: CGSize(
+            let proposed = layout(window: CGSize(
                 width: proxy.size.width + proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing,
                 height: proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom))
+            let settled = navigation.settledLayout
+            let layout = settled.isSet ? settled.layout : proposed
             shell(layout)
                 .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: layout)
+                .onChange(of: proposed, initial: true) { _, next in settled.propose(next) }
                 // A fold or a posture change: the app keeps its links through a brief `inactive` (story 2.7).
                 .onChange(of: layout) { _, _ in app.noteDisplayTransition() }
                 #if DEBUG
@@ -38,8 +41,11 @@ struct AdaptiveShell: View {
                 }
                 #endif
         }
-        .background { HingeObserver { navigation.hinge = $0 } }
-        .onChange(of: navigation.hinge) { _, _ in app.noteDisplayTransition() }
+        .background {
+            HingeObserver(onChange: { navigation.hinge = $0 }, onScreen: { navigation.screenSize = $0 })
+        }
+        // A fold or an unfold, not every angle tick.
+        .onChange(of: navigation.hinge?.status) { _, _ in app.noteDisplayTransition() }
         // Review on a row or the terminal's banner: the full card over whatever the window shows.
         .sheet(item: Binding(get: { navigation.reviewSheet }, set: { navigation.reviewSheet = $0 })) { route in
             NavigationStack {
@@ -55,12 +61,13 @@ struct AdaptiveShell: View {
 
     @ViewBuilder private func shell(_ layout: WindowLayout) -> some View {
         let _ = (navigation.shownLayout = layout)
-        if layout.tabletop, let route = navigation.selected, let link = hosts.link(route.hostID),
+        if layout.tabletop || layout.tent, let route = navigation.selected, let link = hosts.link(route.hostID),
            let screen = navigation.screen {
             // Tabletop (story 2.7): the terminal alone, above the hinge; the keyboard area below it.
+            // Tent: the terminal alone, full screen, no keyboard and no bars, to watch the session.
             NavigationStack {
                 TerminalScreen(app: app, link: link, route: route, screen: screen, navigation: navigation,
-                               tabletop: true)
+                               tabletop: layout.tabletop, tent: layout.tent)
             }
         } else {
             switch layout.shell {
@@ -70,16 +77,19 @@ struct AdaptiveShell: View {
         }
     }
 
-    /// The policy's inputs: size class, hinge, and the fold's axis across the window. UIKit gives no fold geometry;
-    /// the inner display is taken to fold like a book, so the fold runs horizontally when the window is landscape.
+    /// The policy's inputs: size class, hinge, and the fold's axis from the screen's shape (UIKit gives no fold
+    /// geometry; measured on an iPhone Duo, the inner display folds across its long side). The window's size stands in
+    /// until the screen is known.
     private func layout(window: CGSize) -> WindowLayout {
         var hinge = navigation.hinge
-        var fold: FoldAxis = window.width > window.height ? .horizontal : .vertical
+        let screen = navigation.screenSize ?? window
+        var fold = ShellLayoutPolicy.foldAxis(screenWidth: screen.width, screenHeight: screen.height)
         #if DEBUG
         if let forced = navigation.forcedHinge { hinge = forced }
         if let forced = navigation.forcedFold { fold = forced }
         #endif
-        return ShellLayoutPolicy.layout(width: widthClass, hinge: hinge, fold: fold)
+        return ShellLayoutPolicy.layout(width: widthClass, hinge: hinge, fold: fold,
+                                        screenLandscape: screen.width > screen.height)
     }
 
     private var widthClass: WidthClass {
