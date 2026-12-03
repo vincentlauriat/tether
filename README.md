@@ -266,6 +266,8 @@ Notes:
 
 - The first build asks you to trust the SwiftTerm build-tool plugins in Xcode.
 - `project.yml` ships with ad-hoc signing (`CODE_SIGN_IDENTITY: "-"`, empty `DEVELOPMENT_TEAM`). To run on a real iPhone, or to use push, set your own team and bundle identifiers.
+- On a real iPhone or iPad: register the App ID `fr.lauriat.tether.ios` (App Groups with `group.fr.lauriat.tether`, Push Notifications, Time Sensitive Notifications) and the device on the developer portal, download an iOS App Development profile, then run `Scripts/install-ios-device.sh <device-udid> <profile.mobileprovision>`. It builds, re-signs with the profile and its entitlements, and installs with `devicectl`; no Xcode account is needed.
+- The app icon is a layered Icon Composer file, `Resources/AppIcon.icon` (the tether glyph in teal on the night field), shared by the Mac and iOS targets.
 - The packages build on their own: `swift build --package-path Packages/TetherHost`.
 
 ## Run
@@ -291,6 +293,7 @@ For development, `tetherd` runs headless with isolation flags: `--data-dir DIR`,
 | `Scripts/check-boundaries.sh` | Module dependency direction |
 | `Scripts/check-licenses.sh` | Every resolved or vendored package is in `THIRD_PARTY.md` with an allowed licence |
 | `Scripts/check-telemetry.sh` | No telemetry SDK, no outbound URL except APNs and loopback |
+| `Scripts/install-ios-device.sh` | Builds TetheriOS and installs it on a real device with a downloaded development profile |
 | `Scripts/resume-report.sh` | Median and p90 resume time per address kind, from a local `metrics.jsonl` |
 
 The end-to-end scripts create their own temporary data directory, simulator and shell, and delete them afterwards.
@@ -311,6 +314,7 @@ Tether/
 │   ├── TetherClient/
 │   └── TetherUI/
 ├── Vendor/SwiftTerm/           pinned SwiftTerm 1.99.4 (MIT)
+├── Resources/AppIcon.icon/     layered app icon (Icon Composer), Mac and iOS
 ├── Scripts/                    gates, smoke and end-to-end scripts
 ├── docs/
 │   ├── protocol/               tsp-v1.md, pairing-v1.md
