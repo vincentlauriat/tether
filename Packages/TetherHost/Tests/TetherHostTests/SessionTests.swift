@@ -47,6 +47,28 @@ extension HostSessionTests {
             }
         }
 
+        /// The child holds only its terminal: a descriptor of the host without close-on-exec (what swift-nio opens on
+        /// Darwin) does not cross `execve`.
+        @Test func theChildInheritsNoDescriptorBeyondItsTerminal() async throws {
+            let planted: Int32 = 200
+            let opened = open("/dev/null", O_RDONLY)
+            try #require(opened >= 0)
+            try #require(dup2(opened, planted) == planted)
+            close(opened)
+            defer { close(planted) }
+            #expect(fcntl(planted, F_GETFD, 0) & FD_CLOEXEC == 0, "the planted descriptor is inheritable")
+            try await withRegistry { registry, _ in
+                // `[ -e /dev/fd/N ]` is a shell builtin, so it probes the shell's own descriptors, 3 to 1023.
+                let script = "n=3; while [ $n -lt 1024 ]; do [ -e /dev/fd/$n ] && printf 'fd%s ' $n; n=$((n+1)); done;"
+                    + " echo END"
+                let session = try await registry.create(argv: ["/bin/sh", "-c", script])
+                try await waitForOutput(session, containing: "END")
+                let text = await session.ringText()
+                #expect(!text.contains("fd\(planted) "), "the planted descriptor crossed execve: \(text)")
+                #expect(!text.contains("fd"), "the child holds only its terminal: \(text)")
+            }
+        }
+
         @Test func badCommandThrowsWithoutLeakingDescriptors() async throws {
             try await withRegistry { registry, storage in
                 let before = openDescriptorCount()
