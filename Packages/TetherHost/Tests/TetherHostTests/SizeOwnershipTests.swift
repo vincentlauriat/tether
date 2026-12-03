@@ -44,6 +44,27 @@ import TetherTransport
         }
     }
 
+    @Test func oversizedSizesAreClamped() async throws {
+        try await withRegistry { registry, _ in
+            let session = try await registry.create(argv: ["/bin/sh", "-c", Self.winchProbe], cols: 65535, rows: 65535)
+            try await waitForOutput(session, containing: "probe-ready")
+            #expect(await (session.info.cols, session.info.rows) == (1000, 500), "SessionCreate is clamped")
+
+            await session.resize(cols: 40, rows: 20, device: "phone")
+            try await waitForOutput(session, containing: "20 40")
+            await session.resize(cols: 65535, rows: 9000, device: "phone")
+            try await waitForOutput(session, containing: "500 1000")
+            #expect(await (session.info.cols, session.info.rows) == (1000, 500), "Resize is clamped")
+
+            // The clamped size is the one the device claims back after another device took the size.
+            await session.resize(cols: 80, rows: 24, device: "mac")
+            _ = await session.acceptInput(device: "phone", seq: 0, bytes: Data())
+            #expect(await (session.info.cols, session.info.rows) == (1000, 500))
+            #expect(SessionActor.clampedSize(cols: 1000, rows: 500) == (1000, 500))
+            #expect(SessionActor.clampedSize(cols: 0, rows: 0) == (1, 1))
+        }
+    }
+
     @Test func onlyChangesAreAnnounced() async throws {
         let updates = UpdateLog()
         try await withRegistry { registry, _ in

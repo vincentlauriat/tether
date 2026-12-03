@@ -123,15 +123,15 @@ def project_packages(path):
             yield current, value
 
 
-# Outbound destinations the shipped code may name (AD-19). The hook installer writes the loopback
-# listener's URL through `HookListener.loopbackHost` (127.0.0.1).
+# Outbound destinations the shipped code may name (AD-19). The hooks post to `http://localhost/v1/claude/`
+# through the host's Unix socket (curl --unix-socket: the name is never resolved); the installer still names
+# the earlier loopback listener (127.0.0.1) to replace its entries.
 ALLOWED_HOSTS = {
     "api.push.apple.com",
     "api.sandbox.push.apple.com",
     "127.0.0.1",
     "localhost",
     "[::1]",
-    "\\(HookListener.loopbackHost)",
 }
 URL_RX = re.compile(r"\b(?:https?|wss?)://(\\\([^)]*\)|\[[^\]]*\]|[^/\s\"'`:<>\\]+)", re.IGNORECASE)
 

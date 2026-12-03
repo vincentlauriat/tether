@@ -29,6 +29,16 @@ public actor SessionActor {
     static let shutdownGrace: Duration = .seconds(2)
     /// Chunks a tap buffers for a slow consumer before it is dropped (its stream finishes).
     public static let tapBufferLimit = 512
+    /// Widest terminal the host applies (TSP §6): a larger `cols` is clamped, so a peer cannot make the headless
+    /// screen allocate 65535×65535 cells.
+    public static let maxColumns: UInt16 = 1000
+    /// Tallest terminal the host applies (TSP §6).
+    public static let maxRows: UInt16 = 500
+
+    /// `cols`×`rows` clamped to `1...maxColumns` × `1...maxRows`.
+    public static func clampedSize(cols: UInt16, rows: UInt16) -> (cols: UInt16, rows: UInt16) {
+        (min(max(cols, 1), maxColumns), min(max(rows, 1), maxRows))
+    }
 
     private let pty: PTYProcess
     private let storage: HostStorage
@@ -185,12 +195,13 @@ public actor SessionActor {
     /// host's own callers) resizes without touching ownership.
     public func resize(cols: UInt16, rows: UInt16, device: String?) {
         guard cols > 0, rows > 0, !finalized, !shuttingDown else { return }
+        let size = Self.clampedSize(cols: cols, rows: rows)
         guard let device else {
-            resize(cols: cols, rows: rows)
+            resize(cols: size.cols, rows: size.rows)
             return
         }
-        requestedSizes[device] = (cols, rows)
-        resize(cols: cols, rows: rows)
+        requestedSizes[device] = size
+        resize(cols: size.cols, rows: size.rows)
         claimSize(device)
     }
 
@@ -204,9 +215,10 @@ public actor SessionActor {
         onChange(SessionUpdate(sessionID: id, sizeOwner: device))
     }
 
-    /// Resizes the terminal and the screen model.
+    /// Resizes the terminal and the screen model, clamped to `maxColumns`×`maxRows`.
     public func resize(cols: UInt16, rows: UInt16) {
         guard cols > 0, rows > 0, !finalized, !shuttingDown else { return }
+        let (cols, rows) = Self.clampedSize(cols: cols, rows: rows)
         pty.resize(cols: cols, rows: rows)
         screen.resize(columns: Int(cols), rows: Int(rows))
         guard (meta.cols, meta.rows) != (cols, rows) else { return }

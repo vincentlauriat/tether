@@ -181,7 +181,7 @@ import TetherTransport
     }
 
     /// Risk-high extra check: a QR whose SPKI is not the certificate of the host that answers never sends a proof.
-    /// Proven by the code staying unused: the same code then pairs normally (a code serves one `PairComplete`).
+    /// Proven by the code staying unused: the same code then pairs normally (a successful `PairComplete` would consume it).
     @Test func aHostWhoseCertificateDiffersFromTheQRNeverReceivesAProof() async throws {
         let clock = TestClock()
         let device = try Device()

@@ -32,7 +32,7 @@ Vincent veut que ces fichiers restent toujours synchronisés sans avoir à le de
 - Fichiers de doc : **anglais**
 
 ## Convention de commits
-Pas encore initialisé en repo git. Quand ce sera le cas :
+Dépôt public github.com/vincentlauriat/tether, branche par défaut `main` :
 - Messages courts en anglais, présent ("add", "fix", "update")
 
 ## Périmètre actuel

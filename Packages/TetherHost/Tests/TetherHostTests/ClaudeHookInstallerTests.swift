@@ -178,11 +178,57 @@ enum HookFixture {
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// The §5 entries as `docs/contracts/hook-api-v1.md` spells them, independent of the installer's code.
-    static func contractHTTP(path: String, timeout: Int) -> String {
-        #"{"type":"http","url":"http://127.0.0.1:7342\#(path)","timeout":\#(timeout),"#
+    /// The §5 commands as `docs/contracts/hook-api-v1.md` spells them, independent of the installer's code.
+    static let contractEventCommand = #"[ -n "$TETHER_SESSION_ID" ] && [ -S "$TETHER_HOOK_SOCKET" ] || exit 0; "#
+        + #"/usr/bin/curl -s -o /dev/null -m 2 --unix-socket "$TETHER_HOOK_SOCKET" -X POST --variable %TETHER_HOOK_TOKEN "#
+        + #"--variable %TETHER_SESSION_ID --expand-header 'Authorization: Bearer {{TETHER_HOOK_TOKEN}}' "#
+        + #"--expand-header 'X-Tether-Session: {{TETHER_SESSION_ID}}' -H 'Content-Type: application/json' "#
+        + #"--data-binary @- http://localhost/v1/claude/event >/dev/null 2>&1; exit 0"#
+    static let contractPermissionCommand = #"[ -n "$TETHER_SESSION_ID" ] && [ -S "$TETHER_HOOK_SOCKET" ] || exit 0; "#
+        + #"out=$(/usr/bin/curl -sf -m 590 --unix-socket "$TETHER_HOOK_SOCKET" -X POST --variable %TETHER_HOOK_TOKEN "#
+        + #"--variable %TETHER_SESSION_ID --expand-header 'Authorization: Bearer {{TETHER_HOOK_TOKEN}}' "#
+        + #"--expand-header 'X-Tether-Session: {{TETHER_SESSION_ID}}' -H 'Content-Type: application/json' "#
+        + #"--data-binary @- http://localhost/v1/claude/permission 2>/dev/null) && printf '%s' "$out"; exit 0"#
+
+    static func contractEntry(command: String, timeout: Int) throws -> Any {
+        try foundation(JSONSerialization.data(withJSONObject: ["type": "command", "command": command, "timeout": timeout]))
+    }
+
+    /// The loopback-TCP entries an earlier Tether installed, as that version's contract spelled them.
+    static func legacyHTTP(path: String, timeout: Int, port: Int = 7342) -> String {
+        #"{"type":"http","url":"http://127.0.0.1:\#(port)\#(path)","timeout":\#(timeout),"#
             + #""headers":{"Authorization":"Bearer $TETHER_HOOK_TOKEN","X-Tether-Session":"$TETHER_SESSION_ID"},"#
             + #""allowedEnvVars":["TETHER_HOOK_TOKEN","TETHER_SESSION_ID"]}"#
+    }
+
+    static let legacySessionStart = #"{"type":"command","command":"[ -n \"$TETHER_SESSION_ID\" ] || exit 0; "#
+        + #"/usr/bin/curl -s -o /dev/null -m 2 -X POST --variable %TETHER_HOOK_TOKEN --variable %TETHER_SESSION_ID "#
+        + #"--expand-header 'Authorization: Bearer {{TETHER_HOOK_TOKEN}}' --expand-header 'X-Tether-Session: "#
+        + #"{{TETHER_SESSION_ID}}' -H 'Content-Type: application/json' --data-binary @- "#
+        + #"http://127.0.0.1:7342/v1/claude/event >/dev/null 2>&1; exit 0","timeout":5}"#
+
+    /// `rich` with the earlier Tether's eight entries appended, one matcher-less group per event.
+    static var richWithLegacyHooks: String {
+        var root = try! SettingsJSON.parse(Data(rich.utf8))
+        guard case .object(var members) = root, let i = members.firstIndex(where: { $0.key == "hooks" }),
+              case .object(var events) = members[i].value else { return rich }
+        for event in ClaudeHookInstaller.events {
+            let text = switch event {
+            case "PermissionRequest": legacyHTTP(path: "/v1/claude/permission", timeout: 600)
+            case "SessionStart": legacySessionStart
+            default: legacyHTTP(path: "/v1/claude/event", timeout: 2)
+            }
+            let group = SettingsJSON.object([.init("hooks", .array([try! SettingsJSON.parse(Data(text.utf8))]))])
+            if let j = events.firstIndex(where: { $0.key == event }), case .array(var groups) = events[j].value {
+                groups.append(group)
+                events[j].value = .array(groups)
+            } else {
+                events.append(.init(event, .array([group])))
+            }
+        }
+        members[i].value = .object(events)
+        root = .object(members)
+        return root.printed() + "\n"
     }
 
     static func handlers(_ root: Any, _ event: String) -> [NSDictionary] {
@@ -276,19 +322,17 @@ extension ClaudeHookInstallerTests {
             try HookFixture.withSettings(nil) { url, installer in
                 try installer.apply(try installer.planInstall())
                 let root = try HookFixture.foundation(Data(contentsOf: url))
-                let permission = try HookFixture.foundation(Data(HookFixture.contractHTTP(
-                    path: "/v1/claude/permission", timeout: 600).utf8))
-                let event = try HookFixture.foundation(Data(HookFixture.contractHTTP(path: "/v1/claude/event", timeout: 2).utf8))
+                let permission = try HookFixture.contractEntry(command: HookFixture.contractPermissionCommand, timeout: 600)
+                let event = try HookFixture.contractEntry(command: HookFixture.contractEventCommand, timeout: 5)
                 #expect(ClaudeHookInstaller.deepEqual(HookFixture.handlers(root, "PermissionRequest") as NSArray, [permission] as NSArray))
-                for name in ["UserPromptSubmit", "PostToolUse", "Notification", "Stop", "SubagentStop", "SessionEnd"] {
+                for name in ["SessionStart", "UserPromptSubmit", "PostToolUse", "Notification", "Stop", "SubagentStop",
+                             "SessionEnd"] {
                     #expect(ClaudeHookInstaller.deepEqual(HookFixture.handlers(root, name) as NSArray, [event] as NSArray), "\(name)")
                 }
-                let start = try #require(HookFixture.handlers(root, "SessionStart").first)
-                #expect(start["type"] as? String == "command")
-                #expect((start["command"] as? String)?.contains("http://127.0.0.1:7342/v1/claude/event") == true)
 
                 let text = try String(contentsOf: url, encoding: .utf8)
                 #expect(!text.contains("onFailure"))
+                #expect(!text.contains("\"http\"") && !text.contains("127.0.0.1"), "no loopback TCP hook")
                 #expect(text.range(of: "[0-9a-f]{64}", options: .regularExpression) == nil, "no token is written")
                 #expect(!text.contains(HookToken.random().value))
             }
@@ -421,12 +465,71 @@ extension ClaudeHookInstallerTests {
             #expect(try HookFixture.listing(dir).isEmpty)
         }
 
-        @Test func anotherPortIsNotTether() throws {
-            try HookFixture.withSettings(HookFixture.rich) { _, installer in
-                try installer.apply(try installer.planInstall())
-                let other = ClaudeHookInstaller(settingsURL: installer.settingsURL, port: 7343)
+        @Test func anEarlierEntryOnAnotherPortIsNotTether() throws {
+            try HookFixture.withSettings(HookFixture.richWithLegacyHooks) { _, installer throws in
+                #expect(try installer.status().state == .partial)
+                let other = ClaudeHookInstaller(settingsURL: installer.settingsURL, legacyPort: 7343)
                 #expect(try other.status().state == .notInstalled)
                 #expect(try other.planUninstall().isNoOp)
+            }
+        }
+    }
+}
+
+// MARK: - Migration from the loopback-TCP hooks
+
+extension ClaudeHookInstallerTests {
+    @Suite struct MigrationTests {
+        @Test func earlierEntriesReadOutdatedAndInstallReplacesThem() throws {
+            try HookFixture.withSettings(HookFixture.richWithLegacyHooks) { url, installer in
+                let status = try installer.status()
+                #expect(status.state == .partial)
+                #expect(status.outdatedEvents == ClaudeHookInstaller.events)
+                #expect(status.missingEvents == ClaudeHookInstaller.events && status.installedEvents.isEmpty)
+
+                let change = try installer.planInstall()
+                #expect(change.events == ClaudeHookInstaller.events)
+                #expect(change.diff.contains("-") && change.diff.contains("http://127.0.0.1:7342/v1/claude/permission"),
+                        "the diff shows the old entries going")
+                #expect(change.diff.contains("+") && change.diff.contains("--unix-socket"), "and the new ones coming")
+                try installer.apply(change)
+
+                // Exactly what a fresh install on the owner's file gives.
+                let migrated = try HookFixture.foundation(Data(contentsOf: url))
+                let fresh = try HookFixture.withSettings(HookFixture.rich) { freshURL, freshInstaller in
+                    try freshInstaller.apply(try freshInstaller.planInstall())
+                    return try HookFixture.foundation(Data(contentsOf: freshURL))
+                }
+                #expect(ClaudeHookInstaller.deepEqual(migrated, fresh))
+                let text = try String(contentsOf: url, encoding: .utf8)
+                #expect(!text.contains("127.0.0.1:7342"), "no earlier entry is left")
+                #expect(try installer.status().state == .installed)
+                #expect(try installer.planInstall().isNoOp)
+            }
+        }
+
+        @Test func uninstallRemovesEarlierEntriesToo() throws {
+            try HookFixture.withSettings(HookFixture.richWithLegacyHooks) { url, installer in
+                let removal = try installer.planUninstall()
+                #expect(Set(removal.events) == Set(ClaudeHookInstaller.events))
+                try installer.apply(removal)
+                #expect(try Data(contentsOf: url) == Data(HookFixture.rich.utf8))
+            }
+        }
+
+        @Test func aMixOfCurrentAndEarlierEntriesKeepsOnlyTheCurrentOne() throws {
+            let probe = ClaudeHookInstaller(settingsURL: URL(filePath: "/unused"))
+            let current = probe.handler(for: "Stop").printed()
+            let start = #"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"mine"},"#
+                + HookFixture.legacyHTTP(path: "/v1/claude/event", timeout: 2) + "," + current + "]}]}}"
+            try HookFixture.withSettings(start) { url, installer throws in
+                #expect(try installer.status().outdatedEvents == ["Stop"])
+                try installer.apply(try installer.planInstall())
+                let root = try HookFixture.foundation(Data(contentsOf: url))
+                let stop = HookFixture.handlers(root, "Stop")
+                #expect(stop.count == 2 && stop.first?["command"] as? String == "mine")
+                #expect(stop.last?["command"] as? String == ClaudeHookInstaller.eventCommand)
+                #expect(try installer.status().state == .installed)
             }
         }
     }
@@ -549,44 +652,107 @@ extension ClaudeHookInstallerTests {
         return ShellResult(code: process.terminationStatus, stdout: data)
     }
 
-    @Suite struct SessionStartCommandTests {
-        @Test func postsStdinWithTheTokenFromTheEnvironmentAndPrintsNothing() async throws {
+    /// The installed commands, run as Claude Code runs them (`sh -c`, hook input on stdin, the session's
+    /// environment), against a real listener on a Unix socket whose path has a space.
+    @Suite(.serialized) struct CommandHookTests {
+        static let sessionID = "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
+        static let allow = Data(#"{"hookSpecificOutput":{"decision":{"behavior":"allow"},"hookEventName":"PermissionRequest"}}"#.utf8)
+
+        static func withListener(answer: Data?, _ body: (HookToken, String, Received) async throws -> Void) async throws {
             let token = HookToken.random()
             let received = Received()
-            let listener = try HookListener(port: 0, token: token) { request in
+            let path = "/tmp/tth-\(UUID().uuidString.prefix(8).lowercased()) hooks.sock"
+            let listener = HookListener(socketPath: path, token: token) { request in
                 received.requests.withLock { $0.append(request) }
-                return nil
+                return request.route == .permission ? answer : nil
             }
-            let port = try await listener.start()
-            let installer = ClaudeHookInstaller(settingsURL: URL(filePath: "/unused"), port: port)
-            let command = installer.sessionStartCommand
-            #expect(!command.contains(token.value))
-            let sessionID = "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
-            let env = ["PATH": "/usr/bin:/bin", HookToken.environmentKey: token.value,
-                       SessionRegistry.sessionEnvironmentKey: sessionID]
-
-            let hosted = try await ClaudeHookInstallerTests.runShell(command, environment: env, stdin: RecordedPayloads.sessionStart)
-            #expect(hosted.code == 0 && hosted.stdout.isEmpty)
-            try await waitUntil("the SessionStart post") { !received.all.isEmpty }
-            let request = try #require(received.all.first)
-            #expect(request.route == .event)
-            #expect(request.sessionHeader == sessionID)
-            #expect(request.body == RecordedPayloads.sessionStart)
-
-            var outside = env
-            outside[SessionRegistry.sessionEnvironmentKey] = ""
-            let foreign = try await ClaudeHookInstallerTests.runShell(command, environment: outside, stdin: RecordedPayloads.sessionStart)
-            #expect(foreign.code == 0 && foreign.stdout.isEmpty)
-
-            var wrong = env
-            wrong[HookToken.environmentKey] = HookToken.random().value
-            let unauthorized = try await ClaudeHookInstallerTests.runShell(command, environment: wrong, stdin: RecordedPayloads.sessionStart)
-            #expect(unauthorized.code == 0 && unauthorized.stdout.isEmpty)
-
+            try await listener.start()
+            do {
+                try await body(token, path, received)
+            } catch {
+                await listener.stop()
+                throw error
+            }
             await listener.stop()
-            let down = try await ClaudeHookInstallerTests.runShell(command, environment: env, stdin: RecordedPayloads.sessionStart)
-            #expect(down.code == 0 && down.stdout.isEmpty, "a stopped daemon is silent")
-            #expect(received.all.count == 1, "only the hosted, authorized post reached the handler")
+        }
+
+        static func environment(token: HookToken, socket: String) -> [String: String] {
+            ["PATH": "/usr/bin:/bin", HookToken.environmentKey: token.value,
+             SessionRegistry.sessionEnvironmentKey: sessionID, SessionRegistry.hookSocketEnvironmentKey: socket]
+        }
+
+        @Test func everyEventHookPostsItsInputAndPrintsNothing() async throws {
+            try await Self.withListener(answer: nil) { token, path, received in
+                let installer = ClaudeHookInstaller(settingsURL: URL(filePath: "/unused"))
+                for (index, event) in ClaudeHookInstaller.events.enumerated() where event != "PermissionRequest" {
+                    let command = try #require(installer.handler(for: event)["command"]?.stringValue)
+                    #expect(!command.contains(token.value))
+                    let result = try await ClaudeHookInstallerTests.runShell(
+                        command, environment: Self.environment(token: token, socket: path), stdin: RecordedPayloads.sessionStart)
+                    #expect(result.code == 0 && result.stdout.isEmpty, "\(event)")
+                    try await waitUntil("the \(event) post") { received.all.count == index }
+                    let request = try #require(received.all.last)
+                    #expect(request.route == .event && request.sessionHeader == Self.sessionID)
+                    #expect(request.body == RecordedPayloads.sessionStart)
+                }
+            }
+        }
+
+        @Test func thePermissionHookPrintsTheHostsAnswerOnly() async throws {
+            try await Self.withListener(answer: Self.allow) { token, path, received in
+                let env = Self.environment(token: token, socket: path)
+                let decided = try await ClaudeHookInstallerTests.runShell(
+                    ClaudeHookInstaller.permissionCommand, environment: env, stdin: RecordedPayloads.permissionRequest)
+                #expect(decided.code == 0 && decided.stdout == Self.allow, "the decision JSON, byte for byte")
+                #expect(received.all.first?.route == .permission && received.all.first?.body == RecordedPayloads.permissionRequest)
+
+                var wrong = env
+                wrong[HookToken.environmentKey] = HookToken.random().value
+                let unauthorized = try await ClaudeHookInstallerTests.runShell(
+                    ClaudeHookInstaller.permissionCommand, environment: wrong, stdin: RecordedPayloads.permissionRequest)
+                #expect(unauthorized.code == 0 && unauthorized.stdout.isEmpty, "a 401 prints nothing: no decision")
+                #expect(received.all.count == 1)
+            }
+            try await Self.withListener(answer: nil) { token, path, _ in
+                let silent = try await ClaudeHookInstallerTests.runShell(
+                    ClaudeHookInstaller.permissionCommand, environment: Self.environment(token: token, socket: path),
+                    stdin: RecordedPayloads.permissionRequest)
+                #expect(silent.code == 0 && silent.stdout.isEmpty, "no decision prints nothing")
+            }
+        }
+
+        @Test func outsideATetherSessionNothingIsReached() async throws {
+            try await Self.withListener(answer: Self.allow) { token, path, received in
+                let env = Self.environment(token: token, socket: path)
+                var noSession = env
+                noSession[SessionRegistry.sessionEnvironmentKey] = nil
+                var emptySession = env
+                emptySession[SessionRegistry.sessionEnvironmentKey] = ""
+                var noSocket = env
+                noSocket[SessionRegistry.hookSocketEnvironmentKey] = nil
+                var notASocket = env
+                notASocket[SessionRegistry.hookSocketEnvironmentKey] = "/etc/hosts"
+                for (label, environment) in [("no session", noSession), ("empty session", emptySession),
+                                             ("no socket", noSocket), ("not a socket", notASocket)] {
+                    for command in [ClaudeHookInstaller.permissionCommand, ClaudeHookInstaller.eventCommand] {
+                        let result = try await ClaudeHookInstallerTests.runShell(
+                            command, environment: environment, stdin: RecordedPayloads.permissionRequest)
+                        #expect(result.code == 0 && result.stdout.isEmpty, "\(label)")
+                    }
+                }
+                #expect(received.all.isEmpty, "no request reached the listener")
+            }
+        }
+
+        @Test func aStoppedDaemonIsSilent() async throws {
+            var stopped: (HookToken, String)?
+            try await Self.withListener(answer: Self.allow) { token, path, _ in stopped = (token, path) }
+            let (token, path) = try #require(stopped)
+            for command in [ClaudeHookInstaller.permissionCommand, ClaudeHookInstaller.eventCommand] {
+                let result = try await ClaudeHookInstallerTests.runShell(
+                    command, environment: Self.environment(token: token, socket: path), stdin: RecordedPayloads.permissionRequest)
+                #expect(result.code == 0 && result.stdout.isEmpty)
+            }
         }
     }
 }

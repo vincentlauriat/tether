@@ -22,7 +22,7 @@ flowchart TB
         CC["Claude Code / Codex / shell in PTYs"]
         MacApp -- "TSP over Unix socket (0600, same uid)" --> D
         D -- "forkpty + execve" --> CC
-        CC -- "PermissionRequest http hook (127.0.0.1)" --> D
+        CC -- "command hooks: curl over the hook socket (0600, same uid)" --> D
     end
     iOS["Tether iOS / iPadOS (client)"] -- "TSP over TCP + mutual TLS 1.3 (LAN / Tailscale)" --> D
     D -- "HTTP/2 + ES256 JWT (content-free alert)" --> APNs["Apple APNs"]
@@ -37,7 +37,7 @@ All logic lives in local SwiftPM packages, so it can be tested with `swift test`
 |---|---|---|
 | `TetherCore` | iOS, macOS | Domain models, IDs, TSP frame codec, sequence and ring-buffer math, approval state machine, crypto helpers. No I/O. |
 | `TetherTransport` | iOS, macOS | Network.framework framed connection, mutual TLS with SPKI pinning, identities, Bonjour, Unix socket |
-| `TetherHost` | macOS | PTYs, `SessionActor`, ring buffer and journal, headless screen (SwiftTerm), TSP server, `ApprovalBroker`, hook listener (swift-nio), APNs, pairing, installers, power assertion |
+| `TetherHost` | macOS | PTYs, `SessionActor`, ring buffer and journal, headless screen (SwiftTerm), TSP server, `ApprovalBroker`, hook listener (swift-nio, Unix socket), APNs, pairing, installers, power assertion |
 | `TetherClient` | iOS, macOS | `HostConnection`: connect, resume, reconnect, client-side pairing |
 | `TetherUI` | iOS, macOS | `TerminalSurface` protocol with its SwiftTerm adapter; shared cockpit and approval views |
 | `TetherMac` / `tetherd` / `TetheriOS` | apps | Thin shells. Later: `TetherNotificationService` (encrypted push) |
@@ -56,7 +56,7 @@ Dependencies point one way: apps → `TetherUI` / `TetherClient` / `TetherHost` 
 | AD-7 | Resume works the way Eternal Terminal does: a u64 byte offset per session, an 8 MiB ring, a fallback snapshot from a headless terminal, and per-device deduplication of keystrokes. |
 | AD-8 | Terminal size belongs to the client that was active most recently. |
 | AD-9 | Self-signed P-256 identities with mutual SPKI pinning. The pairing QR code carries the SPKI, the addresses and a one-time code valid 5 minutes. The HMAC proof is bound to both SPKIs. Devices are revocable from the Mac. Fallback is TLS-PSK. |
-| AD-10 | Claude Code `PermissionRequest` http hook to `127.0.0.1` (swift-nio), authenticated with a bearer token and `X-Tether-Session`. The daemon answers "no decision" immediately when the session is unknown or no device can answer. It never fails closed. |
+| AD-10 | Claude Code `command` hooks (`PermissionRequest` and the session events) that exit 0 silently outside a Tether session and otherwise post to `tetherd` with `curl --unix-socket` on `<data dir>/hooks.sock` (swift-nio, mode 0600 in the 0700 data dir, peer uid checked), authenticated with a bearer token and `X-Tether-Session`. No TCP port: another local process cannot bind it first. The daemon answers "no decision" immediately when the session is unknown or no device can answer. It never fails closed, and a socket that cannot be bound leaves the TSP listeners and PTYs running. Contract: [`docs/contracts/hook-api-v1.md`](docs/contracts/hook-api-v1.md). |
 | AD-11 | Push goes from the Mac straight to APNs; the `.p8` key stays in the Keychain. v1 sends content-free alerts **without Approve/Deny actions**, and the decision is made in the app. Encrypted payloads, the NSE and notification actions come later. |
 | AD-12 | Agent state is derived only on the host, from one normalized `AgentEvent` model. |
 | AD-13 | Persistence uses JSON files and a scrollback journal in `~/Library/Application Support/Tether/`. Secrets live only in the Keychain. No database. Layout contract: [`docs/contracts/host-storage.md`](docs/contracts/host-storage.md). |
@@ -87,4 +87,6 @@ Dependencies point one way: apps → `TetherUI` / `TetherClient` / `TetherHost` 
   - building a `SecIdentity` from a generated key, for mutual TLS;
   - what Claude Code does when a hook times out;
   - what Claude Code does with an empty 2xx response.
-- **Placeholders:** the bundle prefix `fr.lauriat.tether` and ports 7341 (TSP) and 7342 (hooks).
+- **Placeholders:** the bundle prefix `fr.lauriat.tether` and port 7341 (TSP). The hooks no longer use a TCP port
+  (AD-10); 7342 identifies the earlier hook entries that the installer replaces, and `tetherd` holds it (answering
+  "no decision") only while Claude Code's settings still carry them (`hook-api-v1.md` §2, upgrade window).

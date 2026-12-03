@@ -47,9 +47,47 @@ extension HostSessionTests {
             }
         }
 
+        /// The child holds only its terminal: a descriptor of the host without close-on-exec (what swift-nio opens on
+        /// Darwin) does not cross `execve`.
+        @Test func theChildInheritsNoDescriptorBeyondItsTerminal() async throws {
+            let planted: Int32 = 200
+            let opened = open("/dev/null", O_RDONLY)
+            try #require(opened >= 0)
+            try #require(dup2(opened, planted) == planted)
+            close(opened)
+            defer { close(planted) }
+            #expect(fcntl(planted, F_GETFD, 0) & FD_CLOEXEC == 0, "the planted descriptor is inheritable")
+            try await withRegistry { registry, _ in
+                // `[ -e /dev/fd/N ]` is a shell builtin, so it probes the shell's own descriptors, 3 to 1023.
+                let script = "n=3; while [ $n -lt 1024 ]; do [ -e /dev/fd/$n ] && printf 'fd%s ' $n; n=$((n+1)); done;"
+                    + " echo END"
+                let session = try await registry.create(argv: ["/bin/sh", "-c", script])
+                try await waitForOutput(session, containing: "END")
+                let text = await session.ringText()
+                #expect(!text.contains("fd\(planted) "), "the planted descriptor crossed execve: \(text)")
+                #expect(!text.contains("fd"), "the child holds only its terminal: \(text)")
+            }
+        }
+
+        /// The child closes up to the highest open descriptor plus a margin, not the whole descriptor table.
+        @Test func theCloseBoundFollowsTheOpenDescriptors() throws {
+            let opened = open("/dev/null", O_RDONLY)
+            try #require(opened >= 0)
+            let planted: Int32 = 900
+            try #require(dup2(opened, planted) == planted)
+            close(opened)
+            let withPlanted = PTYProcess.closeBound()
+            close(planted)
+            #expect(withPlanted > planted, "a descriptor open now is inside the closed range")
+            #expect(withPlanted <= PTYProcess.descriptorLimit())
+            let without = PTYProcess.closeBound()
+            #expect(without < withPlanted || without == PTYProcess.descriptorLimit())
+            #expect(without <= 4096, "a few hundred closes per spawn, not kern.maxfilesperproc: \(without)")
+        }
+
         @Test func badCommandThrowsWithoutLeakingDescriptors() async throws {
             try await withRegistry { registry, storage in
-                let before = openDescriptorCount()
+                let before = openDescriptorCount(under: storage.root)
                 await #expect(throws: HostSessionError.executableNotFound("/nonexistent/tether-no-such-binary")) {
                     _ = try await registry.create(argv: ["/nonexistent/tether-no-such-binary"])
                 }
@@ -65,7 +103,7 @@ extension HostSessionTests {
                 await #expect(throws: HostSessionError.invalidWorkingDirectory("/nonexistent/dir")) {
                     _ = try await registry.create(argv: ["/bin/sh"], cwd: "/nonexistent/dir")
                 }
-                #expect(openDescriptorCount() == before)
+                #expect(openDescriptorCount(under: storage.root) == before)
                 #expect(await registry.list().isEmpty)
                 #expect(storage.sessionIDs().isEmpty)
             }
@@ -93,14 +131,15 @@ extension HostSessionTests {
                 let script = dir.appending(path: "not-a-program")
                 try Data("\u{7f}garbage".utf8).write(to: script)
                 chmod(script.path(percentEncoded: false), 0o755)
-                try await withRegistry { registry, _ in
-                    let before = openDescriptorCount()
+                try await withRegistry { registry, storage in
+                    let before = openDescriptorCount(under: storage.root)
                     let session = try await registry.create(argv: [script.path(percentEncoded: false)])
                     let phase = await session.waitForExit()
                     #expect(phase == .exited(reason: .processExited, code: 127))
                     #expect(!isAlive(session.pid))
-                    // Only the closed journal and master are gone; nothing stays open.
-                    #expect(openDescriptorCount() == before)
+                    // The journal is closed: nothing of the session's stays open (counted under its root only, so
+                    // suites running in parallel do not move the count).
+                    #expect(openDescriptorCount(under: storage.root) == before)
                 }
             }
         }

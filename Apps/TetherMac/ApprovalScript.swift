@@ -15,7 +15,9 @@ import TetherUI
 /// - Settings (E03 stories 2 and 4): `settings devices|notifications|agents` opens that Settings tab;
 ///   `hooks refresh|install|uninstall|confirm|cancel` call what the Agents row's buttons and its diff sheet call
 ///   (`install`/`uninstall` only prepare the reviewed diff; `confirm` writes it); the row is dumped to `hooks.txt`;
-///   `snapshot NAME` writes `NAME.png` (and `NAME-sheet.png`) of the front window, drawn by the app;
+///   `snapshot NAME` writes `NAME.png` (and `NAME-sheet.png`) of the front window, and `NAME-alert.png` of a modal
+///   alert, drawn by the app; `alert review|later` answers the launch alert about outdated hooks (`update` in
+///   `hooks.txt` says whether the menu bar panel shows its row);
 ///   `push refresh|import TEAM KEY PATH` drive the iPhone push row, dumped to `push.txt`.
 @MainActor
 final class ApprovalScript {
@@ -68,6 +70,11 @@ final class ApprovalScript {
             } else {
                 await model.refresh()
             }
+            return
+        case "alert":
+            // The launch alert runs a modal loop; this ends it with the button's answer.
+            guard NSApp.modalWindow != nil else { return }
+            NSApp.stopModal(withCode: argument == "review" ? .alertFirstButtonReturn : .alertSecondButtonReturn)
             return
         case "snapshot":
             DevSnapshots.write(named: argument, to: folder.path(percentEncoded: false))
@@ -135,7 +142,8 @@ final class ApprovalScript {
         guard let hooks = controller?.hooks else { return }
         var lines = ["headline\t\(hooks.headline)", "detail\t\(hooks.detail ?? "")", "busy\t\(hooks.busy)",
                      "install\t\(hooks.canInstall)", "remove\t\(hooks.canRemove)",
-                     "settings\t\(hooks.settingsPath ?? "")", "backup\t\(hooks.lastBackupPath ?? "")"]
+                     "settings\t\(hooks.settingsPath ?? "")", "backup\t\(hooks.lastBackupPath ?? "")",
+                     "update\t\(hooks.needsUpdate)", "alert\t\(NSApp.modalWindow != nil)"]
         if let failure = hooks.failure {
             lines.append("failure\t\(failure.message)")
             lines.append("details\t\(failure.details.replacingOccurrences(of: "\n", with: " "))")

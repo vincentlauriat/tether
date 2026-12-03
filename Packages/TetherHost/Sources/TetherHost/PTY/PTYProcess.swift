@@ -111,6 +111,7 @@ final class PTYProcess: @unchecked Sendable {
         var emptyMask = sigset_t()
         sigemptyset(&emptyMask)
         var size = winsize(ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0)
+        let descriptorBound = closeBound()
 
         let result: Result<(pid_t, Int32), HostSessionError> = DescriptorCreationLock.shared.withLock { _ in
             // `forkpty` and the new master's close-on-exec under the process-wide descriptor lock, so a concurrent
@@ -135,6 +136,13 @@ final class PTYProcess: @unchecked Sendable {
                 if chdir(cCwd) != 0 {
                     _exit(126)
                 }
+                // Nothing but the terminal crosses execve: sockets swift-nio opened without FD_CLOEXEC (Darwin has
+                // no SOCK_CLOEXEC), the hook listener, other sessions' masters, the journal files.
+                var descriptor: Int32 = 3
+                while descriptor < descriptorBound {
+                    _ = close(descriptor)
+                    descriptor += 1
+                }
                 _ = execve(cExecutable, cArgs.base, cEnv.base)
                 _exit(127)
             }
@@ -155,6 +163,46 @@ final class PTYProcess: @unchecked Sendable {
         let process = PTYProcess(pid: pid, fd: master, label: label)
         process.startSources()
         return process
+    }
+
+    /// Descriptors any thread may open between this listing and `forkpty` take the lowest free numbers, so they land at
+    /// most this far above the highest one listed.
+    static let closeMargin: Int32 = 64
+
+    /// One past the highest descriptor the child closes: the highest one open now (`proc_pidinfo` `PROC_PIDLISTFDS`,
+    /// read before `forkpty`) plus `closeMargin`, capped by `descriptorLimit()`. A few hundred `close` calls per spawn,
+    /// not `kern.maxfilesperproc` (about 245 000) when `RLIMIT_NOFILE` is unlimited. When the listing fails, the
+    /// whole `descriptorLimit()` range.
+    static func closeBound() -> Int32 {
+        let limit = descriptorLimit()
+        let pid = getpid()
+        let needed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+        guard needed > 0 else { return limit }
+        let stride = MemoryLayout<proc_fdinfo>.stride
+        // Room for descriptors opened between the two calls.
+        var entries = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(needed) / stride + 32)
+        let filled = entries.withUnsafeMutableBytes {
+            proc_pidinfo(pid, PROC_PIDLISTFDS, 0, $0.baseAddress, Int32($0.count))
+        }
+        guard filled > 0 else { return limit }
+        let highest = entries.prefix(Int(filled) / stride).map(\.proc_fd).max() ?? 2
+        return min(limit, max(highest, 2) + 1 + closeMargin)
+    }
+
+    /// One past the highest descriptor this process can hold: the `RLIMIT_NOFILE` soft limit, or
+    /// `kern.maxfilesperproc` when that is unlimited (`RLIM_INFINITY` is past `Int32.max`). Read before `forkpty`,
+    /// because the child may only make async-signal-safe calls.
+    static func descriptorLimit() -> Int32 {
+        var limit = rlimit()
+        if getrlimit(RLIMIT_NOFILE, &limit) == 0, limit.rlim_cur <= rlim_t(Int32.max) {
+            return Int32(limit.rlim_cur)
+        }
+        var perProcess: Int32 = 0
+        var length = MemoryLayout<Int32>.size
+        if sysctlbyname("kern.maxfilesperproc", &perProcess, &length, nil, 0) == 0, perProcess > 0 {
+            return perProcess
+        }
+        return Int32(OPEN_MAX)
     }
 
     /// The absolute path `execve` will run: `argv[0]` when it holds a slash, otherwise the first executable match

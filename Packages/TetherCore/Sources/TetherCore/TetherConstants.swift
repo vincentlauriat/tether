@@ -11,7 +11,8 @@ public enum TetherConstants {
     /// TCP port of the Tether session protocol listener.
     public static let tspPort: UInt16 = 7341
 
-    /// Loopback TCP port of the agent hook endpoint.
+    /// Loopback TCP port of the earlier agent hook endpoint. The hooks now reach `tetherd` over a Unix socket in its
+    /// data directory; this port only lets the installer recognize, replace and remove the old entries.
     public static let hookPort: UInt16 = 7342
 
     /// Bonjour service type advertised by the host.

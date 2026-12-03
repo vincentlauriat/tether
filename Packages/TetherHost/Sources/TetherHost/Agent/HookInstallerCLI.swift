@@ -1,4 +1,5 @@
 import Foundation
+import TetherCore
 
 /// The `tether-hooks` command line, which the Mac app and `tetherd` call to show, install and remove Tether's
 /// Claude Code hooks (story 3.2; `docs/contracts/hook-api-v1.md` §5).
@@ -13,6 +14,8 @@ import Foundation
 /// A caller that shows the diff of a `--dry-run --json` passes its `original_sha256` back with `--if-sha256`, so
 /// the write happens only on the file the owner reviewed (exit 3 otherwise).
 /// The settings file is `--settings-path`, else `$CLAUDE_CONFIG_DIR/settings.json`, else `~/.claude/settings.json`.
+/// `--port` is the port of the earlier loopback-TCP hooks (7342 by default): their entries are recognized so that
+/// `install` replaces them and `uninstall` removes them.
 public enum HookInstallerCLI {
     public enum ExitCode: Int32 {
         case ok = 0
@@ -70,7 +73,7 @@ public enum HookInstallerCLI {
             return ExitCode.usage.rawValue
         }
         var settingsPath: String?
-        var port = HostSettings.defaultHookPort
+        var port = TetherConstants.hookPort
         var json = false
         var dryRun = false
         var yes = false
@@ -99,17 +102,19 @@ public enum HookInstallerCLI {
         if command == "status", dryRun || yes { return usageError("status takes no --dry-run or --yes", io) }
 
         let installer = ClaudeHookInstaller(settingsURL: resolveSettingsURL(explicit: settingsPath, environment: environment),
-                                            port: port)
+                                            legacyPort: port)
         do throws(ClaudeHookInstallerError) {
             if command == "status" {
                 let status = try installer.status()
                 if json {
                     io.out(encode(["settings_path": status.settingsPath, "file_exists": status.fileExists,
                                    "state": status.state.rawValue, "installed": status.installedEvents,
-                                   "missing": status.missingEvents]))
+                                   "missing": status.missingEvents, "outdated": status.outdatedEvents]))
                 } else {
                     let label = switch status.state {
                     case .installed: "installed"
+                    case .partial where !status.outdatedEvents.isEmpty:
+                        "outdated (install replaces: \(status.outdatedEvents.joined(separator: ", ")))"
                     case .partial: "partial (missing: \(status.missingEvents.joined(separator: ", ")))"
                     case .notInstalled: "not installed"
                     }

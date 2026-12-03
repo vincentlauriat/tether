@@ -13,7 +13,7 @@
 #   4. a cold launch on the alert's tap opens that approval's card (ios-push-2-card.png); approving it from the card
 #      answers the hook with exactly the allow JSON (ios-push-3-approved.png).
 #
-# Usage: Scripts/e2e-ios-push.sh --shots DIR [--binary PATH] [--app PATH] [--tsp-port N] [--hook-port N]
+# Usage: Scripts/e2e-ios-push.sh --shots DIR [--binary PATH] [--app PATH] [--tsp-port N]
 #   Build TetherMac (for tetherd) and TetheriOS for the simulator first. TETHER_IOS_RUNTIME (default 27.2).
 set -euo pipefail
 
@@ -22,7 +22,6 @@ BINARY=""
 APP=""
 SHOTS=""
 TSP_PORT=17481
-HOOK_PORT=17482
 RUNTIME_VERSION="${TETHER_IOS_RUNTIME:-27.2}"
 
 while [ $# -gt 0 ]; do
@@ -31,7 +30,6 @@ while [ $# -gt 0 ]; do
         --app) APP="$2"; shift 2 ;;
         --shots) SHOTS="$2"; shift 2 ;;
         --tsp-port) TSP_PORT="$2"; shift 2 ;;
-        --hook-port) HOOK_PORT="$2"; shift 2 ;;
         -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
         *) echo "e2e: unknown argument $1" >&2; exit 2 ;;
     esac
@@ -76,7 +74,8 @@ chmod 700 "$WORK/data"
 printf '{"prevent_idle_sleep": false}\n' > "$WORK/data/host.json"
 openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$WORK/key.p8" 2>/dev/null
 env -i HOME="$WORK/home" SHELL=/bin/sh PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG=en_US.UTF-8 TMPDIR="$WORK" \
-    "$BINARY" --data-dir "$WORK/data" --socket "$SOCKET" --tsp-port "$TSP_PORT" --hook-port "$HOOK_PORT" \
+    "$BINARY" --data-dir "$WORK/data" --socket "$SOCKET" --tsp-port "$TSP_PORT" \
+    --claude-settings "$WORK/claude-settings.json" \
     --keystore memory --no-bonjour --loopback-only --host-name "Smoke Mac" --push-record "$WORK/pushes.jsonl" \
     > "$WORK/tetherd.out" 2>&1 &
 PID=$!
@@ -106,12 +105,12 @@ echo "e2e: throwaway APNs key imported over host.key_import; host.push_status re
 printf '%s' '{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"make secret-target","description":"Run the secret target"}}' > "$WORK/body1.json"
 POST="post() { /usr/bin/curl -s -o /dev/null -m 2 -X POST -H \"Authorization: Bearer \$TETHER_HOOK_TOKEN\" \
 -H \"X-Tether-Session: \$TETHER_SESSION_ID\" -H 'Content-Type: application/json' --data-binary \"\$1\" \
-http://127.0.0.1:$HOOK_PORT/v1/claude/event; }"
+--unix-socket \"\$TETHER_HOOK_SOCKET\" http://localhost/v1/claude/event; }"
 LOOP="$POST; post '{\"hook_event_name\":\"SessionStart\",\"source\":\"startup\"}'; post '{\"hook_event_name\":\"UserPromptSubmit\"}'; \
 while [ ! -f '$WORK/go1' ]; do sleep 0.2; done; \
 /usr/bin/curl -s -m 600 -o '$WORK/resp1' -w '%{http_code}' -X POST -H \"Authorization: Bearer \$TETHER_HOOK_TOKEN\" \
 -H \"X-Tether-Session: \$TETHER_SESSION_ID\" -H 'Content-Type: application/json' --data-binary @'$WORK/body1.json' \
-http://127.0.0.1:$HOOK_PORT/v1/claude/permission > '$WORK/code1'; sleep 3600"
+--unix-socket \"\$TETHER_HOOK_SOCKET\" http://localhost/v1/claude/permission > '$WORK/code1'; sleep 3600"
 ARGV="$(python3 -I -c 'import json,sys; print(json.dumps(["/bin/sh","-c",sys.argv[1]]))' "$LOOP")"
 TETHER_E2E_NAME="api-private-name" TETHER_E2E_CWD="$WORK/api" TETHER_E2E_ARGV="$ARGV" host_action create
 SESSION_ID="$(cat "$WORK/out")"

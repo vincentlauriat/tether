@@ -22,6 +22,8 @@ public struct HostStorage: Sendable {
     public var devicesURL: URL { root.appending(path: "devices.json") }
     public var eventsURL: URL { root.appending(path: "events.jsonl") }
     public var metricsURL: URL { root.appending(path: "metrics.jsonl") }
+    /// The Claude Code hook listener's Unix socket (AD-10, `hook-api-v1.md` §2).
+    public var hookSocketURL: URL { root.appending(path: "hooks.sock") }
     /// The previous event log, kept after one rotation.
     public var rotatedEventsURL: URL { root.appending(path: "events.1.jsonl") }
     public var sessionsURL: URL { root.appending(path: "sessions", directoryHint: .isDirectory) }

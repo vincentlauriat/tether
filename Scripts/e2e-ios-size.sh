@@ -10,7 +10,7 @@
 #   3. the phone types again (the Mac attached, listening): the phone owns the size, the Mac hears it;
 #   4. the Mac types without resizing: it owns the size and the PTY takes the Mac's last size again.
 #
-# Usage: Scripts/e2e-ios-size.sh --shots DIR [--binary PATH] [--tsp-port N] [--hook-port N]
+# Usage: Scripts/e2e-ios-size.sh --shots DIR [--binary PATH] [--tsp-port N]
 #   Build TetherMac (for tetherd) and TetheriOS for the simulator first. Screenshots: DIR/ios-size-*.png.
 set -euo pipefail
 
@@ -18,7 +18,6 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BINARY=""
 SHOTS=""
 TSP_PORT=17361
-HOOK_PORT=17362
 RUNTIME_VERSION="${TETHER_IOS_RUNTIME:-27.2}"
 
 while [ $# -gt 0 ]; do
@@ -26,7 +25,6 @@ while [ $# -gt 0 ]; do
         --binary) BINARY="$2"; shift 2 ;;
         --shots) SHOTS="$2"; shift 2 ;;
         --tsp-port) TSP_PORT="$2"; shift 2 ;;
-        --hook-port) HOOK_PORT="$2"; shift 2 ;;
         -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
         *) echo "e2e: unknown argument $1" >&2; exit 2 ;;
     esac
@@ -67,7 +65,8 @@ trap cleanup EXIT
 # Sessions run through `$SHELL -l`: a temp HOME and /bin/sh keep the owner's profile, prompt and paths out.
 mkdir -p "$WORK/home" "$WORK/project"
 env -i HOME="$WORK/home" SHELL=/bin/sh PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG=en_US.UTF-8 TMPDIR="$WORK" \
-    "$BINARY" --data-dir "$WORK/data" --socket "$SOCKET" --tsp-port "$TSP_PORT" --hook-port "$HOOK_PORT" \
+    "$BINARY" --data-dir "$WORK/data" --socket "$SOCKET" --tsp-port "$TSP_PORT" \
+    --claude-settings "$WORK/claude-settings.json" \
     --keystore memory --no-bonjour --loopback-only --host-name "Smoke Mac" > "$WORK/tetherd.out" 2>&1 &
 PID=$!
 for _ in $(seq 1 50); do

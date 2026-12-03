@@ -12,7 +12,7 @@ public enum PairingError: Error, Sendable, Equatable {
     case noLiveCode
     /// The live code is older than its lifetime (5 minutes).
     case expired
-    /// The code already served one attempt.
+    /// The code already paired a device, or reached its failed-attempt limit.
     case alreadyUsed
     /// The proof does not verify for this code, this host and the device's TLS certificate.
     case invalidProof
@@ -85,12 +85,17 @@ public struct PairedDevice: Sendable, Equatable, Codable {
 
 /// The single live pairing code, readable synchronously by the TLS verify block (which cannot await an actor).
 ///
-/// At most one code exists; issuing a new one replaces it. A code serves exactly one `PairComplete` attempt,
-/// right or wrong (fail closed: no online guessing, no second device on the same QR).
+/// At most one code exists; issuing a new one replaces it. A code is consumed by its first successful
+/// `PairComplete` (one QR pairs one device) or by its `maxFailedAttempts`-th failed one. The code is 128 random
+/// bits, so a handful of wrong proofs gives no useful online guessing; they only keep one stray attempt (a
+/// mistyped or stale QR) from forcing the owner to issue a new code.
 public final class PairingWindow: Sendable {
+    /// Failed `PairComplete` attempts a code survives; the last one consumes it.
+    public static let maxFailedAttempts = 5
+
     private enum State {
         case idle
-        case live(otp: Data, expiresAt: Date)
+        case live(otp: Data, expiresAt: Date, failures: Int)
         case used
     }
 
@@ -105,45 +110,53 @@ public final class PairingWindow: Sendable {
     public func isOpen() -> Bool {
         let now = now()
         return state.withLock { state in
-            if case .live(_, let expiresAt) = state { return now < expiresAt }
+            if case .live(_, let expiresAt, _) = state { return now < expiresAt }
             return false
         }
     }
 
     func open(otp: Data, expiresAt: Date) {
-        state.withLock { $0 = .live(otp: otp, expiresAt: expiresAt) }
+        state.withLock { $0 = .live(otp: otp, expiresAt: expiresAt, failures: 0) }
     }
 
     func close() {
         state.withLock { $0 = .idle }
     }
 
-    /// Consumes the live code for one attempt and returns it.
-    func take() throws(PairingError) -> Data {
+    /// Runs one attempt against the live code: `verify` gets the code and says whether the proof holds. Success
+    /// consumes the code; a failure counts, and the `maxFailedAttempts`-th consumes it. Checked and committed in
+    /// one locked step, so two racing attempts can never both succeed.
+    func attempt(_ verify: (Data) -> Bool) throws(PairingError) {
         let now = now()
-        let result: Result<Data, PairingError> = state.withLock { state in
+        let result: Result<Void, PairingError> = state.withLock { state in
             switch state {
             case .idle:
                 return .failure(.noLiveCode)
             case .used:
                 return .failure(.alreadyUsed)
-            case .live(let otp, let expiresAt):
+            case .live(let otp, let expiresAt, let failures):
                 guard now < expiresAt else {
                     state = .idle
                     return .failure(.expired)
                 }
-                state = .used
-                return .success(otp)
+                if verify(otp) {
+                    state = .used
+                    return .success(())
+                }
+                let failed = failures + 1
+                state = failed >= Self.maxFailedAttempts ? .used : .live(otp: otp, expiresAt: expiresAt, failures: failed)
+                return .failure(.invalidProof)
             }
         }
-        return try result.get()
+        try result.get()
     }
 }
 
 /// Owns pairing (AD-9, AD-14): the live code, `devices.json` and the pinned SPKIs the TLS listener reads.
 ///
-/// Order of a successful pairing: consume the code, verify the proof against the TLS-verified device SPKI, write
-/// `devices.json` atomically, then pin. A failed write pins nothing. Revocation unpins first, then rewrites the file.
+/// Order of a successful pairing: verify the proof against the live code and the TLS-verified device SPKI (which
+/// consumes the code), write `devices.json` atomically, then pin. A failed write pins nothing. Revocation unpins
+/// first, then rewrites the file.
 public actor PairingStore {
     /// Lifetime of a pairing code (AD-9).
     public static let codeLifetime: Duration = .seconds(300)
@@ -240,9 +253,13 @@ public actor PairingStore {
     /// Checks one `PairComplete` from a pairing-mode connection whose verified certificate has pin `devicePin`, and
     /// records the device on success.
     public func complete(_ request: PairComplete, devicePin: Data) throws(PairingError) -> PairedDevice {
-        let otp = try window.take()
-        guard PairingProof.isValid(request.proof.data, otp: otp, hostSPKI: hostSPKI, deviceSPKI: devicePin,
-                                   nonce: request.nonce.data) else {
+        let hostSPKI = hostSPKI
+        do {
+            try window.attempt { otp in
+                PairingProof.isValid(request.proof.data, otp: otp, hostSPKI: hostSPKI, deviceSPKI: devicePin,
+                                     nonce: request.nonce.data)
+            }
+        } catch .invalidProof {
             logger.notice("pairing refused: proof did not verify")
             throw .invalidProof
         }

@@ -26,18 +26,15 @@ extension AgentBridgeTests {
                 // The altered last character must differ from the real one: a fixed "0" is the real token 1 time in 16.
                 let last = host.token.value.last == "0" ? "1" : "0"
                 for token in [nil, "wrong", String(host.token.value.dropLast()) + last, host.token.value + "0"] {
-                    let result = try await hookRequest(port: host.port, token: token, session: session.id.string,
+                    let result = try await hookRequest(socket: host.socket, token: token, session: session.id.string,
                                                        body: RecordedPayloads.userPromptSubmit)
                     #expect(result.status == 401, "token \(token ?? "none")")
                     #expect(result.body.isEmpty)
                 }
                 // A token sent without the `Bearer ` scheme is not accepted either.
-                var request = URLRequest(url: URL(string: "http://127.0.0.1:\(host.port)\(HookListener.eventPath)")!)
-                request.httpMethod = "POST"
-                request.setValue(host.token.value, forHTTPHeaderField: "Authorization")
-                request.httpBody = RecordedPayloads.userPromptSubmit
-                let (_, response) = try await URLSession(configuration: .ephemeral).data(for: request)
-                #expect((response as? HTTPURLResponse)?.statusCode == 401)
+                let bare = try await hookRequest(socket: host.socket, token: nil, session: session.id.string,
+                                                 body: RecordedPayloads.userPromptSubmit, authorization: host.token.value)
+                #expect(bare.status == 401)
                 #expect(await session.agentState == nil, "a rejected request changes nothing")
                 #expect(host.eventLines().isEmpty)
             }
@@ -56,7 +53,7 @@ extension AgentBridgeTests {
                     (HookListener.eventPath, "PUT", RecordedPayloads.stop),
                 ]
                 for (path, method, body) in cases {
-                    let result = try await hookRequest(port: host.port, path: path, method: method,
+                    let result = try await hookRequest(socket: host.socket, path: path, method: method,
                                                        token: host.token.value, session: session.id.string, body: body)
                     #expect(result.status == 200, "\(method) \(path)")
                     #expect(result.body.isEmpty && result.contentLength == "0", "\(method) \(path)")
@@ -68,12 +65,12 @@ extension AgentBridgeTests {
 
         @Test func oversizedBodyIsDrainedAndAnswered200() async throws {
             let token = HookToken.random()
-            let listener = try HookListener(port: 0, token: token, maxBodyBytes: 64) { _ in
+            let listener = HookListener(socketPath: shortSocketPath(), token: token, maxBodyBytes: 64) { _ in
                 Issue.record("an oversized body must not reach the handler")
                 return nil
             }
-            let port = try await listener.start()
-            let result = try await hookRequest(port: port, token: token.value, session: nil,
+            try await listener.start()
+            let result = try await hookRequest(socket: listener.socketPath, token: token.value, session: nil,
                                                body: RecordedPayloads.postToolUse)
             #expect(result.status == 200 && result.body.isEmpty)
             await listener.stop()
@@ -115,46 +112,110 @@ extension AgentBridgeTests {
                 let keepAlive = "POST \(HookListener.eventPath) HTTP/1.1\r\nHost: 127.0.0.1\r\n"
                     + "Authorization: Bearer \(host.token.value)\r\nX-Tether-Session: \(session.id.string)\r\n"
                     + "Content-Length: \(stop.utf8.count)\r\nConnection: close\r\n\r\n" + stop
-                let answer = try rawHTTP(port: host.port, chunked + keepAlive)
+                let answer = try await rawHTTP(socket: host.socket, chunked + keepAlive)
                 #expect(answer.components(separatedBy: "HTTP/1.1 200 OK").count == 3, "\(answer)")
                 #expect(answer.contains("HTTP/1.1 100 Continue"))
                 #expect(await session.agentState == .idle, "prompt then stop folded in order")
                 #expect(host.eventLines().map { $0["kind"] as? String } == ["prompt_submitted", "turn_finished"])
 
                 // Garbage framing closes the connection; it never gets a 4xx/5xx.
-                let garbage = try rawHTTP(port: host.port, "NOT HTTP AT ALL\r\n\r\n")
+                let garbage = try await rawHTTP(socket: host.socket, "NOT HTTP AT ALL\r\n\r\n")
                 #expect(!garbage.contains("HTTP/1.1 4") && !garbage.contains("HTTP/1.1 5"))
             }
         }
 
-        @Test func nonLoopbackBindsAreRefused() async throws {
-            let token = HookToken.random()
-            for host in ["0.0.0.0", "::", "::1", "localhost", "192.168.1.10", "100.64.0.1", ""] {
-                #expect(throws: HookListenerError.nonLoopbackBind(host)) {
-                    _ = try HookListener(host: host, port: 0, token: token) { _ in nil }
-                }
+        @Test func aWrongTokenIsRefusedOnTheHeadWithoutReadingTheBody() async throws {
+            try await withAgentHost { host in
+                // A head that announces 8 MiB and sends none of it: the 401 comes at once and the connection closes.
+                let head = "POST \(HookListener.eventPath) HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer wrong\r\n"
+                    + "Content-Length: \(8 * 1024 * 1024)\r\nExpect: 100-continue\r\n\r\n"
+                let start = SuspendingClock.now
+                let answer = try await rawHTTP(socket: host.socket, head, timeout: 5)
+                #expect(SuspendingClock.now - start < .seconds(2), "answered on the head, not after a body or a timeout")
+                #expect(answer.hasPrefix("HTTP/1.1 401 Unauthorized\r\n"), "\(answer)")
+                #expect(!answer.contains("100 Continue"), "no body is invited")
+                #expect(answer.lowercased().contains("connection: close"))
+                #expect(host.eventLines().isEmpty)
             }
+        }
+
+        @Test func theSocketIsPrivateAndOnlyItsUIDIsServed() async throws {
+            let token = HookToken.random()
             let handled = HandledRequests()
-            let listener = try HookListener(port: 0, token: token) { _ in
+            let listener = HookListener(socketPath: shortSocketPath(), token: token) { _ in
                 await handled.record()
                 return nil
             }
-            let port = try await listener.start()
-            #expect(tcpConnects(host: "127.0.0.1", port: port))
-            let lan = HostAddresses.current().filter { !$0.hasPrefix("127.") }
-            for address in lan {
-                #expect(!tcpConnects(host: address, port: port), "port \(port) reachable on \(address)")
-            }
-            _ = try await hookRequest(port: port, token: token.value, session: WireID.makeV7(now: Date()).string,
+            try await listener.start()
+            #expect(posixMode(URL(filePath: listener.socketPath)) & 0o777 == 0o600)
+            // Bound in a private staging directory, then renamed into place: none is left behind.
+            let folder = (listener.socketPath as NSString).deletingLastPathComponent
+            let staging = try FileManager.default.contentsOfDirectory(atPath: folder)
+                .filter { $0.hasPrefix(".h") && $0.count == 8 }
+            #expect(staging.isEmpty, "\(staging)")
+            _ = try await hookRequest(socket: listener.socketPath, token: token.value, session: nil,
                                       body: RecordedPayloads.userPromptSubmit)
-            #expect(await handled.count == 1, "serving while started")
+            #expect(await handled.count == 1, "the owner's uid is served")
             await listener.stop()
-            #expect(listener.port == nil)
-            // The kernel may hand the freed port to any other socket of this busy process at once (even as the source
-            // port of a client), so "nothing accepts there" is not checkable; "this listener no longer serves" is.
-            _ = try? await hookRequest(port: port, token: token.value, session: WireID.makeV7(now: Date()).string,
+            #expect(!FileManager.default.fileExists(atPath: listener.socketPath), "stop removes the socket")
+            _ = try? await hookRequest(socket: listener.socketPath, token: token.value, session: nil,
                                        body: RecordedPayloads.userPromptSubmit)
             #expect(await handled.count == 1, "closed after stop")
+
+            // Another uid is closed before a byte is read.
+            let foreign = HookListener(socketPath: shortSocketPath(), allowedUID: getuid() + 1, token: token) { _ in
+                await handled.record()
+                return nil
+            }
+            try await foreign.start()
+            let start = SuspendingClock.now
+            let answer = try await rawHTTP(socket: foreign.socketPath, "POST \(HookListener.eventPath) HTTP/1.1\r\n"
+                + "Host: localhost\r\nAuthorization: Bearer \(token.value)\r\nContent-Length: 2\r\n\r\n{}")
+            #expect(answer.isEmpty, "a foreign uid only sees the close")
+            #expect(SuspendingClock.now - start < .seconds(2), "closed at once, not left open")
+            try await waitUntil("the refusal is counted") { foreign.refusedForUID == 1 }
+            #expect(await handled.count == 1)
+            await foreign.stop()
+        }
+
+        @Test func anotherFileAtThePathIsNeverReplaced() async throws {
+            let path = shortSocketPath()
+            try Data("mine".utf8).write(to: URL(filePath: path))
+            defer { unlink(path) }
+            let listener = HookListener(socketPath: path, token: HookToken.random()) { _ in nil }
+            await #expect(throws: HookListenerError.notASocket(path)) { try await listener.start() }
+            #expect(try String(contentsOfFile: path, encoding: .utf8) == "mine")
+            let long = "/tmp/" + String(repeating: "x", count: 120)
+            await #expect(throws: HookListenerError.pathTooLong(long)) {
+                try await HookListener(socketPath: long, token: HookToken.random()) { _ in nil }.start()
+            }
+        }
+
+        @Test func connectionsPastTheLimitAreClosedAtAccept() async throws {
+            let token = HookToken.random()
+            let listener = HookListener(socketPath: shortSocketPath(), token: token, maxConnections: 4) { _ in nil }
+            try await listener.start()
+            // Four idle connections fill the listener; the fifth is closed at once.
+            var idle: [UnixSocketConnection] = []
+            for _ in 0..<4 { idle.append(try UnixSocketConnection.connect(path: listener.socketPath)) }
+            try await Task.sleep(for: .milliseconds(200))
+            let start = SuspendingClock.now
+            let refused = try await rawHTTP(socket: listener.socketPath, "POST \(HookListener.eventPath) HTTP/1.1\r\n"
+                + "Host: localhost\r\nAuthorization: Bearer \(token.value)\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}")
+            #expect(refused.isEmpty, "\(refused)")
+            #expect(SuspendingClock.now - start < .seconds(2), "closed at once, not left open")
+            #expect(listener.refusedForLimit >= 1)
+            // Closing one frees a place.
+            idle.removeFirst().close()
+            try await waitUntil("a place frees up") {
+                let answer = try await rawHTTP(socket: listener.socketPath, "POST \(HookListener.eventPath) HTTP/1.1\r\n"
+                    + "Host: localhost\r\nAuthorization: Bearer \(token.value)\r\nConnection: close\r\n"
+                    + "Content-Length: 2\r\n\r\n{}")
+                return answer.hasPrefix("HTTP/1.1 200")
+            }
+            for connection in idle { connection.close() }
+            await listener.stop()
+            #expect(HookListener.defaultMaxConnections == 32)
         }
     }
 }
@@ -181,17 +242,18 @@ extension AgentBridgeTests {
         @Test func sessionsCarryTheHookEnvironment() async throws {
             try await withAgentHost { host in
                 let session = try await host.registry.create(
-                    argv: ["/bin/sh", "-c", "echo \"tok=$TETHER_HOOK_TOKEN sid=$TETHER_SESSION_ID\"; cat"])
-                try await waitForOutput(session, containing: "tok=\(host.token.value) sid=\(session.id.string)")
+                    argv: ["/bin/sh", "-c", "echo \"tok=$TETHER_HOOK_TOKEN sid=$TETHER_SESSION_ID sock=$TETHER_HOOK_SOCKET\"; cat"])
+                try await waitForOutput(session,
+                                        containing: "tok=\(host.token.value) sid=\(session.id.string) sock=\(host.socket)")
             }
         }
 
         @Test func noTokenMeansNoTokenVariable() async throws {
             try await withRegistry { registry, _ in
                 let session = try await registry.create(
-                    argv: ["/bin/sh", "-c", "echo \"tok=[${TETHER_HOOK_TOKEN-unset}]\"; cat"],
-                    environment: [HookToken.environmentKey: "leaked"])
-                try await waitForOutput(session, containing: "tok=[unset]")
+                    argv: ["/bin/sh", "-c", "echo \"tok=[${TETHER_HOOK_TOKEN-unset}] sock=[${TETHER_HOOK_SOCKET-unset}]\"; cat"],
+                    environment: [HookToken.environmentKey: "leaked", SessionRegistry.hookSocketEnvironmentKey: "/tmp/leaked"])
+                try await waitForOutput(session, containing: "tok=[unset] sock=[unset]")
             }
         }
     }
@@ -274,7 +336,7 @@ extension AgentBridgeTests {
             try await withAgentHost { host in
                 let session = try await host.catSession()
                 for header in [nil, "", "not-a-uuid", WireID.makeV7().string] as [String?] {
-                    let result = try await hookRequest(port: host.port, token: host.token.value, session: header,
+                    let result = try await hookRequest(socket: host.socket, token: host.token.value, session: header,
                                                        body: RecordedPayloads.userPromptSubmit)
                     #expect(result.status == 200 && result.body.isEmpty)
                 }
@@ -491,10 +553,10 @@ extension AgentBridgeTests {
         @Test func thresholdComesFromHostJSON() throws {
             let decoded = try JSONDecoder().decode(HostSettings.self, from: Data(
                 #"{"hook_silent_seconds": 0.25, "hook_port": 7400, "prevent_idle_sleep": false}"#.utf8))
-            #expect(decoded.hookSilentInterval == .milliseconds(250))
-            #expect(decoded.hookPort == 7400 && !decoded.preventIdleSleep)
+            #expect(decoded.hookSilentInterval == .milliseconds(250), "an earlier host.json with hook_port still reads")
+            #expect(!decoded.preventIdleSleep)
             let defaults = try JSONDecoder().decode(HostSettings.self, from: Data("{}".utf8))
-            #expect(defaults.hookSilentInterval == .seconds(60) && defaults.hookPort == 7342 && defaults.preventIdleSleep)
+            #expect(defaults.hookSilentInterval == .seconds(60) && defaults.preventIdleSleep)
             #expect(HostSettings(hookSilentSeconds: -1).hookSilentInterval == .seconds(60))
             #expect(HostSettings(hookSilentSeconds: .nan).hookSilentInterval == .seconds(60))
         }
@@ -574,7 +636,7 @@ extension AgentBridgeTests {
                     try await host.post(body, session: session.id, path: path)
                     try await host.post(body, session: WireID.makeV7(), path: path)
                 }
-                _ = try await hookRequest(port: host.port, token: "wrong-\(toolInputSentinel)", session: nil,
+                _ = try await hookRequest(socket: host.socket, token: "wrong-\(toolInputSentinel)", session: nil,
                                           body: RecordedPayloads.postToolUse)
                 let log = try String(contentsOf: host.storage.eventsURL, encoding: .utf8)
                 #expect(!log.contains(toolInputSentinel) && !log.contains(token))

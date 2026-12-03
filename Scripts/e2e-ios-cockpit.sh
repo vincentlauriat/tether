@@ -19,7 +19,7 @@
 #   3. iPhone Duo, inner display (`width regular`, the existing DEBUG override): the split view with the Inbox count;
 #      denied → deny JSON. Screenshot ios-cockpit-8.
 #
-# Usage: Scripts/e2e-ios-cockpit.sh --shots DIR [--binary PATH] [--tsp-port N] [--hook-port N] [--only iphone|ipad|duo]
+# Usage: Scripts/e2e-ios-cockpit.sh --shots DIR [--binary PATH] [--tsp-port N] [--only iphone|ipad|duo]
 #   Build TetherMac (for tetherd) and TetheriOS for the simulator first. Screenshots: DIR/ios-cockpit-*.png.
 #   TETHER_IOS_RUNTIME (default 27.2) picks the iPhone and iPad runtime; the iPhone Duo needs 27.1 or later
 #   (TETHER_IOS_DUO_RUNTIME, default 27.1).
@@ -30,7 +30,6 @@ BINARY=""
 SHOTS=""
 ONLY=""
 TSP_PORT=17401
-HOOK_PORT=17402
 RUNTIME_VERSION="${TETHER_IOS_RUNTIME:-27.2}"
 DUO_RUNTIME="${TETHER_IOS_DUO_RUNTIME:-27.1}"
 
@@ -39,7 +38,6 @@ while [ $# -gt 0 ]; do
         --binary) BINARY="$2"; shift 2 ;;
         --shots) SHOTS="$2"; shift 2 ;;
         --tsp-port) TSP_PORT="$2"; shift 2 ;;
-        --hook-port) HOOK_PORT="$2"; shift 2 ;;
         --only) ONLY="$2"; shift 2 ;;
         -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
         *) echo "e2e: unknown argument $1" >&2; exit 2 ;;
@@ -88,7 +86,8 @@ mkdir -p "$WORK/home" "$WORK/data"
 chmod 700 "$WORK/data"
 printf '{"prevent_idle_sleep": false}\n' > "$WORK/data/host.json"
 env -i HOME="$WORK/home" SHELL=/bin/sh PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG=en_US.UTF-8 TMPDIR="$WORK" \
-    "$BINARY" --data-dir "$WORK/data" --socket "$SOCKET" --tsp-port "$TSP_PORT" --hook-port "$HOOK_PORT" \
+    "$BINARY" --data-dir "$WORK/data" --socket "$SOCKET" --tsp-port "$TSP_PORT" \
+    --claude-settings "$WORK/claude-settings.json" \
     --keystore memory --no-bonjour --loopback-only --host-name "Smoke Mac" > "$WORK/tetherd.out" 2>&1 &
 PID=$!
 for _ in $(seq 1 50); do
@@ -97,7 +96,7 @@ for _ in $(seq 1 50); do
     sleep 0.2
 done
 [ -S "$SOCKET" ] || { echo "e2e: no socket after 10 s" >&2; exit 1; }
-echo "e2e: tetherd pid $PID on 127.0.0.1:$TSP_PORT, hook listener 127.0.0.1:$HOOK_PORT"
+echo "e2e: tetherd pid $PID on 127.0.0.1:$TSP_PORT, hook socket $WORK/data/hooks.sock"
 
 host_action() { # host_action ACTION -> result in $WORK/out (TETHER_E2E_* extras from the environment)
     rm -f "$WORK/out"
@@ -112,7 +111,7 @@ host_action() { # host_action ACTION -> result in $WORK/out (TETHER_E2E_* extras
 # post BODY: one Claude Code hook post from inside the session, as the installed hook sends it.
 POST="post() { /usr/bin/curl -s -o /dev/null -m 2 -X POST -H \"Authorization: Bearer \$TETHER_HOOK_TOKEN\" \
 -H \"X-Tether-Session: \$TETHER_SESSION_ID\" -H 'Content-Type: application/json' --data-binary \"\$1\" \
-http://127.0.0.1:$HOOK_PORT/v1/claude/event; }"
+--unix-socket \"\$TETHER_HOOK_SOCKET\" http://localhost/v1/claude/event; }"
 START='{"hook_event_name":"SessionStart","source":"startup"}'
 PROMPT='{"hook_event_name":"UserPromptSubmit"}'
 TOOL='{"hook_event_name":"PostToolUse","tool_name":"Bash"}'
@@ -125,7 +124,7 @@ done
 PERMS="for n in 1 2 3 4; do while [ ! -f '$WORK/go'\$n ]; do sleep 0.2; done; \
 /usr/bin/curl -s -m 600 -o '$WORK/resp'\$n -w '%{http_code}' -X POST -H \"Authorization: Bearer \$TETHER_HOOK_TOKEN\" \
 -H \"X-Tether-Session: \$TETHER_SESSION_ID\" -H 'Content-Type: application/json' --data-binary @'$WORK/body'\$n.json \
-http://127.0.0.1:$HOOK_PORT/v1/claude/permission > '$WORK/code'\$n; done; sleep 3600"
+--unix-socket \"\$TETHER_HOOK_SOCKET\" http://localhost/v1/claude/permission > '$WORK/code'\$n; done; sleep 3600"
 
 session() { # session NAME SCRIPT: a session in $WORK/NAME running SCRIPT through /bin/sh
     local argv

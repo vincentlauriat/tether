@@ -105,6 +105,13 @@ Bulk is chunked to 64 KiB before queuing, so an `ApprovalRequest` waits behind a
 `SnapshotBegin`/`SnapshotEnd` ride bulk to stay ordered with their chunks and with `Replay`; `Resize`
 rides input with `Input` because both make the sender the size owner (AD-8).
 
+The host bounds what a peer that stops reading can make it queue on the control and input lanes (answers to its own
+`Ping`, `Input`, … included). It closes the connection, without an `Error`, when more than 1 MiB of encoded frames
+(in more than one frame) is queued there while one socket write has been in flight for 10 s, or when more than
+32 MiB is queued at all. The `Hello` burst (`Welcome`, the event replay, the pending approvals) does not count: the
+host's own state bounds it. A peer that reads, however slowly, keeps completing writes and is never cut. Bulk is
+already bounded by the attachment windows.
+
 ## 5. Message catalogue
 
 Direction: C→H client to host, H→C host to client. Codes are grouped by area and never reused.
@@ -241,6 +248,10 @@ last completed `Hello`/`Welcome` since tetherd started; absent before that).
 | SessionCreated | request_id | uuid | R | |
 | | session | SessionInfo | R | |
 | SessionKill | session_id | uuid | R | |
+
+Sizes: the host clamps every `cols` to 1–1000 and every `rows` to 1–500, in `SessionCreate` and in `Resize`
+(a zero in `Resize` is ignored). The clamped size is the one the PTY gets, the one `SessionInfo`/`SessionUpdate`
+report, and the one a device gets back when it claims the size again (AD-8).
 
 `SessionKill` sends `SIGHUP` to the session's process group (the host keeps reading its output), then `SIGKILL`
 after 5 s if the child is still alive. The session then becomes `exited` with `exit_reason` `killed` and `exit_code`

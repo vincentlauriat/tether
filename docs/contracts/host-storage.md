@@ -30,6 +30,7 @@ When this document and the code disagree, that is a bug in one of them.
 ├── host.json                                  0600  settings (non-secret)          read: 1.4, written: 1.6
 ├── devices.json                               0600  paired devices, push tokens     owner: 1.9 (pairing), E03 (push)
 ├── tetherd.sock                               0600  local TSP socket (AD-3)         owner: 1.5
+├── hooks.sock                                 0600  Claude Code hook socket (AD-10)  owner: E03 story 1
 ├── events.jsonl                               0600  host event log                  owner: E03 story 1
 ├── events.1.jsonl                             0600  previous event log (rotation)   owner: E03 story 1
 ├── metrics.jsonl                              0600  local OKR metrics               owner: 1.10 (soak), E03
@@ -55,6 +56,17 @@ The local TSP socket (`docs/protocol/tsp-v1.md` §1), served by `TSPServer` over
   is the device `local`.
 - The host unlinks the path when it stops listening (only if it is still the socket it bound).
 
+### `hooks.sock` (E03 story 1, amended by the 2026-12-03 security review)
+
+The Claude Code hook listener (`docs/contracts/hook-api-v1.md` §2), served by `HookListener` with swift-nio. The
+installed command hooks reach it with `curl --unix-socket "$TETHER_HOOK_SOCKET"`; there is no TCP port for hooks.
+
+- Same rules as `tetherd.sock`: at most 103 bytes, an existing socket is replaced and any other file refused,
+  mode 0600 right after `bind` (inside the 0700 root), a peer of another uid closed at accept, unlinked on stop
+  only if it is still the socket the listener bound. `tetherd --hook-socket PATH` moves it (tests, e2es).
+- When it cannot be bound, `tetherd` keeps running without hooks: sessions get no `TETHER_HOOK_SOCKET`, and Claude
+  Code shows its own prompts.
+
 ## 3. `host.json`
 
 A JSON object. Story 1.4 reads the session keys below and story 1.8 `tsp_port`; a missing file, a missing key or an unreadable file
@@ -66,7 +78,7 @@ gives the default. Other stories add keys (ports, power assertion and so on) to 
 | `journal_cap_bytes` | int | 67 108 864 (64 MiB) | Maximum size of each `scrollback.log` (§6) |
 | `retention_days` | int | 7 | Exited sessions older than this are pruned at host start (§7) |
 | `tsp_port` | int | 7341 | TCP port of the remote mutual-TLS TSP listener (AD-5, story 1.8) |
-| `hook_port` | int | 7342 | Loopback port of the Claude Code hook listener (AD-10, `docs/contracts/hook-api-v1.md`) |
+| `hook_port` | int | — | Ignored since the 2026-12-03 security review: the hooks use `hooks.sock` (§2), not a TCP port. An older file that has it still reads |
 | `hook_silent_seconds` | number | 60 | Seconds without a hook event before a `working` session is marked hook-silent (UXQ-5); a value that is not positive gives 60 |
 | `prevent_idle_sleep` | bool | true | Hold the idle-sleep assertion while an agent works or waits (AD-17) |
 

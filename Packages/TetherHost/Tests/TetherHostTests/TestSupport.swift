@@ -97,9 +97,16 @@ func isAlive(_ pid: pid_t) -> Bool {
     kill(pid, 0) == 0 || errno == EPERM
 }
 
-/// Open file descriptors of this process.
-func openDescriptorCount() -> Int {
-    (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count) ?? -1
+/// Open descriptors of this process on files under `root` (`F_GETPATH`). A process-wide count would move with every
+/// suite running in parallel (sockets, other registries); this one only with the files of the test's own root.
+func openDescriptorCount(under root: URL) -> Int {
+    let prefix = realPath(root)
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd")) ?? []
+    return names.compactMap(Int32.init).filter { fd in
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(fd, F_GETPATH, &buffer) == 0 else { return false }
+        return buffer.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }.hasPrefix(prefix)
+    }.count
 }
 
 func posixMode(_ url: URL) -> mode_t {

@@ -15,7 +15,7 @@
 #   at each step the terminal object, the link and the resume log are unchanged, and the transcript goes on at its
 #   offsets with no replay (nothing dropped, nothing twice).
 #
-# Usage: Scripts/e2e-ios-duo.sh --shots DIR [--binary PATH] [--tsp-port N] [--hook-port N]
+# Usage: Scripts/e2e-ios-duo.sh --shots DIR [--binary PATH] [--tsp-port N]
 #   Build TetherMac (for tetherd) and TetheriOS for the simulator first. Screenshots: DIR/ios-duo-*.png.
 #   TETHER_IOS_RUNTIME (default 27.1) and TETHER_IOS_DEVICE (default "iPhone Duo") pick the simulator.
 set -euo pipefail
@@ -24,7 +24,6 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BINARY=""
 SHOTS=""
 TSP_PORT=17381
-HOOK_PORT=17382
 RUNTIME_VERSION="${TETHER_IOS_RUNTIME:-27.1}"   # iPhone Duo exists from the iOS 27.1 runtime
 DEVICE_KIND="${TETHER_IOS_DEVICE:-iPhone Duo}"
 
@@ -33,7 +32,6 @@ while [ $# -gt 0 ]; do
         --binary) BINARY="$2"; shift 2 ;;
         --shots) SHOTS="$2"; shift 2 ;;
         --tsp-port) TSP_PORT="$2"; shift 2 ;;
-        --hook-port) HOOK_PORT="$2"; shift 2 ;;
         -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
         *) echo "e2e: unknown argument $1" >&2; exit 2 ;;
     esac
@@ -74,7 +72,8 @@ trap cleanup EXIT
 # Sessions run through `$SHELL -l`: a temp HOME and /bin/sh keep the owner's profile, prompt and paths out.
 mkdir -p "$WORK/home" "$WORK/project"
 env -i HOME="$WORK/home" SHELL=/bin/sh PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG=en_US.UTF-8 TMPDIR="$WORK" \
-    "$BINARY" --data-dir "$WORK/data" --socket "$SOCKET" --tsp-port "$TSP_PORT" --hook-port "$HOOK_PORT" \
+    "$BINARY" --data-dir "$WORK/data" --socket "$SOCKET" --tsp-port "$TSP_PORT" \
+    --claude-settings "$WORK/claude-settings.json" \
     --keystore memory --no-bonjour --loopback-only --host-name "Smoke Mac" > "$WORK/tetherd.out" 2>&1 &
 PID=$!
 for _ in $(seq 1 50); do
