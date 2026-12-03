@@ -174,7 +174,12 @@ import TetherCore
         model.receive(.output(sessionID: info.sessionID, seq: 0, bytes: Data("a".utf8)))
         model.connectionLost()
         #expect(model.capsuleText == nil, "no chrome during the 1 s grace")
-        try await Task.sleep(for: .milliseconds(300))
+        // The grace runs on the main actor: under a loaded parallel run it can fire late, so wait for it (bounded)
+        // instead of a fixed 300 ms.
+        let deadline = ContinuousClock.now + .seconds(5)
+        while model.capsuleText == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         #expect(model.capsuleText == "Reconnecting…")
         model.willAttach()
         #expect(model.link == .reconnecting)

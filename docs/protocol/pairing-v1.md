@@ -122,6 +122,10 @@ Test vector (`PairingProofTests`): `otp` = bytes 0x00…0x0F, `host_spki` = 32 �
 
 Without a running remote endpoint with pairing, these four answer `Error(internal, fatal)`.
 
+While the pairing panel is open the Mac app sends `host.device_list` once a second. A device id that was not listed when
+the panel opened means the code was used: the panel says who paired, with the way to remove it. Codes live only while
+the panel is open (closing it sends `host.pairing_cancel`), so every pairing is seen this way.
+
 ## 7. Revocation
 
 `host.device_revoke` (Settings → Devices → Remove):

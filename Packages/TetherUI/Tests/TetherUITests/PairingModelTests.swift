@@ -18,6 +18,9 @@ actor FakePairingControl: PairingControl {
 
     func setFailIssue(_ fail: Bool) { failIssue = fail }
 
+    /// A device completed `PairComplete` with the live code.
+    func pair(_ row: PairedDeviceRow) { rows.append(row) }
+
     func issuePairingCode() async throws -> PairingCode {
         struct Refused: Error {}
         if failIssue { throw Refused() }
@@ -130,6 +133,72 @@ actor FakePairingControl: PairingControl {
         await panel.cancel()
     }
 
+    /// The panel learns a code was used: it says who paired, stops counting down and clears the copied link.
+    @Test func aNewDeviceEndsThePanelWithWhoPaired() async {
+        let old = PairedDeviceRow(id: "old", name: "iPad", pairedAt: base)
+        let control = FakePairingControl(base: base, rows: [old])
+        let clipboard = FakeClipboard()
+        let clock = ManualClock(base)
+        let panel = PairingPanelModel(control: control, clipboard: clipboard, tickInterval: .seconds(3600),
+                                      now: { clock.now })
+        var reported: [PairedDeviceRow] = []
+        panel.onPaired = { reported.append($0) }
+        await panel.open()
+        panel.copyLink()
+        await panel.tick()
+        guard case .showing = panel.phase else {
+            Issue.record("an already-paired device must not end the panel")
+            return
+        }
+        let phone = PairedDeviceRow(id: "new", name: "Vincent's iPhone", pairedAt: base)
+        await control.pair(phone)
+        await panel.tick()
+        #expect(panel.phase == .paired(phone))
+        #expect(reported == [phone])
+        #expect(clipboard.contents == nil, "the used code's link is cleared")
+        #expect(!panel.canCopyLink)
+        #expect(PairingPanelModel.pairedText(phone) == "Paired with Vincent's iPhone.")
+        clock.now = base.addingTimeInterval(600)
+        await panel.tick()
+        #expect(await control.issued == 1, "no new code after a pairing")
+        await panel.cancel()
+    }
+
+    /// Review HIGH: Esc while the host answers the first `host.device_list` leaves no live code and no ticker.
+    @Test func cancellingDuringTheSnapshotIssuesNothing() async {
+        let control = GatedPairingControl()
+        let panel = PairingPanelModel(control: control, tickInterval: .milliseconds(10))
+        let opening = Task { await panel.open() }
+        await control.waitUntilAsked()
+        await panel.cancel()
+        await control.release()
+        await opening.value
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(await control.issued == 0)
+        #expect(panel.phase == .idle)
+    }
+
+    /// A device that pairs again keeps its id; its new `paired_at` still counts as a pairing. A revocation does not.
+    @Test func aRepairCountsAndARevocationDoesNot() async {
+        let phone = PairedDeviceRow(id: "p", name: "iPhone", pairedAt: base)
+        let ipad = PairedDeviceRow(id: "i", name: "iPad", pairedAt: base)
+        let control = FakePairingControl(base: base, rows: [phone, ipad])
+        let panel = PairingPanelModel(control: control, tickInterval: .seconds(3600))
+        await panel.open()
+        try? await control.revokeDevice("i")
+        await panel.tick()
+        guard case .showing = panel.phase else {
+            Issue.record("a revocation is not a pairing")
+            return
+        }
+        try? await control.revokeDevice("p")
+        let again = PairedDeviceRow(id: "p", name: "iPhone", pairedAt: base.addingTimeInterval(60))
+        await control.pair(again)
+        await panel.tick()
+        #expect(panel.phase == .paired(again))
+        await panel.cancel()
+    }
+
     @Test func noClipboardMeansNoCopyButton() async {
         let panel = PairingPanelModel(control: FakePairingControl(base: base), tickInterval: .seconds(3600))
         await panel.open()
@@ -185,4 +254,37 @@ private final class FakeClipboard: PairingLinkClipboard {
         changeCount += 1
         contents = text
     }
+}
+
+/// Holds the first `pairedDevices()` until released, to cancel the panel mid-open.
+private actor GatedPairingControl: PairingControl {
+    private(set) var issued = 0
+    private var asked: CheckedContinuation<Void, Never>?
+    private var gate: CheckedContinuation<Void, Never>?
+    private var wasAsked = false
+
+    func waitUntilAsked() async {
+        if wasAsked { return }
+        await withCheckedContinuation { asked = $0 }
+    }
+
+    func release() { gate?.resume(); gate = nil }
+
+    func pairedDevices() async throws -> [PairedDeviceRow] {
+        if !wasAsked {
+            wasAsked = true
+            asked?.resume()
+            asked = nil
+            await withCheckedContinuation { gate = $0 }
+        }
+        return []
+    }
+
+    func issuePairingCode() async throws -> PairingCode {
+        issued += 1
+        return PairingCode(uri: "tether://pair?v=1", expiresAt: Date().addingTimeInterval(300))
+    }
+
+    func cancelPairingCode() async throws {}
+    func revokeDevice(_ id: String) async throws {}
 }
