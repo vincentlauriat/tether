@@ -25,7 +25,7 @@ import TetherTransport
         #expect(options.dataDirectory == HostStorage.defaultRoot)
         #expect(options.socketPath == nil)
         #expect(options.tspPort == nil)
-        #expect(options.hookPort == nil)
+        #expect(options.hookSocketPath == nil)
         #expect(options.keyStore == .keychain)
         #expect(options.advertise)
         #expect(!options.loopbackOnly)
@@ -34,7 +34,7 @@ import TetherTransport
 
     @Test func everyFlagParses() throws {
         let options = try HostDaemon.Options.parse(
-            ["--data-dir", "/tmp/x", "--socket", "/tmp/x.sock", "--tsp-port", "17341", "--hook-port", "0",
+            ["--data-dir", "/tmp/x", "--socket", "/tmp/x.sock", "--tsp-port", "17341", "--hook-socket", "/tmp/x.hooks.sock",
              "--keystore", "memory", "--no-bonjour", "--loopback-only", "--host-version", "42",
              "--host-name", "Smoke Mac", "--push-record", "/tmp/x/pushes.jsonl"],
             environment: [:])
@@ -42,7 +42,7 @@ import TetherTransport
         #expect(options.dataDirectory.path(percentEncoded: false).hasPrefix("/tmp/x"))
         #expect(options.socketPath == "/tmp/x.sock")
         #expect(options.tspPort == 17341)
-        #expect(options.hookPort == 0)
+        #expect(options.hookSocketPath == "/tmp/x.hooks.sock")
         #expect(options.keyStore == .memory)
         #expect(!options.advertise)
         #expect(options.loopbackOnly)
@@ -59,7 +59,8 @@ import TetherTransport
         (["--bogus"], HostDaemon.OptionsError.unknownArgument("--bogus")),
         (["--socket"], .missingValue("--socket")),
         (["--tsp-port", "x"], .invalidValue("--tsp-port", "x")),
-        (["--hook-port", "70000"], .invalidValue("--hook-port", "70000")),
+        (["--hook-socket"], .missingValue("--hook-socket")),
+        (["--hook-port", "7342"], .unknownArgument("--hook-port")),
         (["--keystore", "files"], .invalidValue("--keystore", "files")),
     ])
     func badCommandLinesAreRefused(arguments: [String], expected: HostDaemon.OptionsError) {
@@ -69,19 +70,23 @@ import TetherTransport
     // MARK: - Boot
 
     private func options(root: URL) -> HostDaemon.Options {
-        HostDaemon.Options(dataDirectory: root, socketPath: shortSocketPath(), tspPort: 0, hookPort: 0,
+        HostDaemon.Options(dataDirectory: root, socketPath: shortSocketPath(), tspPort: 0, hookSocketPath: shortSocketPath(),
                            keyStore: .memory, advertise: false, loopbackOnly: true, hostVersion: "9", hostName: "Smoke Mac")
     }
 
     @Test func bootServesEveryListenerAndStopsClean() async throws {
         try await withTempRoot { root in
             let assertion = FakeAssertion()
-            let host = try await HostDaemon.start(options(root: root), idleSleepAssertion: assertion)
+            let options = options(root: root)
+            let host = try await HostDaemon.start(options, idleSleepAssertion: assertion)
             #expect(host.idleSleep != nil, "prevent_idle_sleep is on by default")
             #expect(host.tspPort != 0)
-            #expect(host.hookPort != 0)
             #expect(tcpConnects(host: "127.0.0.1", port: host.tspPort))
-            #expect(tcpConnects(host: "127.0.0.1", port: host.hookPort))
+            let hookSocket = try #require(await host.hookSocketPath)
+            #expect(hookSocket == options.hookSocketPath)
+            #expect(posixMode(URL(filePath: hookSocket)) & 0o777 == 0o600, "the hook socket is 0600")
+            let probe = try UnixSocketConnection.connect(path: hookSocket)
+            probe.close()
 
             let client = HostConnection(appVersion: "test")
             let log = EventLog(client)
@@ -89,18 +94,20 @@ import TetherTransport
             #expect(welcome.hostID == host.identity.id)
             #expect(welcome.hostVersion == "9")
             #expect(welcome.hostName == "Smoke Mac")
-            let session = try await client.createSession(argv: ["/bin/echo", "daemon-boot-ok"])
+            let session = try await client.createSession(
+                argv: ["/bin/sh", "-c", "echo daemon-boot-ok \"hook=$TETHER_HOOK_SOCKET\""])
             try await client.attach(session.sessionID)
-            try await waitUntil("echo output") { await log.text(session.sessionID).contains("daemon-boot-ok") }
+            try await waitUntil("echo output") {
+                await log.text(session.sessionID).contains("daemon-boot-ok hook=\(hookSocket)")
+            }
             await client.disconnect()
             await log.stop()
 
             await host.stop()
             #expect(!FileManager.default.fileExists(atPath: host.socketPath), "socket removed on stop")
-            // Listener teardown completes asynchronously in Network.framework and NIO.
-            try await waitUntil("listeners closed") {
-                !tcpConnects(host: "127.0.0.1", port: host.tspPort) && !tcpConnects(host: "127.0.0.1", port: host.hookPort)
-            }
+            #expect(!FileManager.default.fileExists(atPath: hookSocket), "hook socket removed on stop")
+            // Listener teardown completes asynchronously in Network.framework.
+            try await waitUntil("listeners closed") { !tcpConnects(host: "127.0.0.1", port: host.tspPort) }
             #expect(!assertion.held)
         }
     }
@@ -132,24 +139,28 @@ import TetherTransport
         }
     }
 
-    @Test func aTakenHookPortFailsBootAndUnwinds() async throws {
+    @Test func aHookSocketThatCannotBindLeavesTheRestRunning() async throws {
         try await withTempRoot { root in
-            let first = try await HostDaemon.start(options(root: root), idleSleepAssertion: FakeAssertion())
-            var second = options(root: root.appending(path: "second", directoryHint: .isDirectory))
-            second.hookPort = first.hookPort
-            do throws(HostDaemon.BootError) {
-                let host = try await HostDaemon.start(second, idleSleepAssertion: FakeAssertion())
-                await host.stop()
-                Issue.record("boot should fail on a taken hook port")
-            } catch {
-                guard case .hookListener = error else {
-                    Issue.record("unexpected boot error \(error.message)")
-                    await first.stop()
-                    return
-                }
-            }
-            #expect(!FileManager.default.fileExists(atPath: second.socketPath ?? ""), "failed boot removed its socket")
-            await first.stop()
+            let options = options(root: root)
+            let blocker = try #require(options.hookSocketPath)
+            try Data("not a socket".utf8).write(to: URL(filePath: blocker))
+            defer { unlink(blocker) }
+            let host = try await HostDaemon.start(options, idleSleepAssertion: FakeAssertion())
+            #expect(await host.hookSocketPath == nil)
+            #expect(await host.bridge.listenerFailure == .notASocket(blocker))
+            #expect(try String(contentsOfFile: blocker, encoding: .utf8) == "not a socket", "the file is never removed")
+
+            // The TSP listeners and the PTYs run; sessions get no hook socket, so their hooks stay silent.
+            #expect(tcpConnects(host: "127.0.0.1", port: host.tspPort))
+            let client = HostConnection(appVersion: "test")
+            let log = EventLog(client)
+            _ = try await client.connect(socketPath: host.socketPath)
+            let session = try await client.createSession(argv: ["/bin/sh", "-c", "echo \"hook=[$TETHER_HOOK_SOCKET]\""])
+            try await client.attach(session.sessionID)
+            try await waitUntil("echo output") { await log.text(session.sessionID).contains("hook=[]") }
+            await client.disconnect()
+            await log.stop()
+            await host.stop()
         }
     }
 }

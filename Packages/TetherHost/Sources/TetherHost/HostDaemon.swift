@@ -15,7 +15,7 @@ public enum HostDaemon {
     /// `os.Logger` category used by the host module.
     public static let logCategory = "host"
 
-    /// HTTP version the loopback hook listener speaks.
+    /// HTTP version the hook listener speaks.
     public static let hookHTTPVersion: HTTPVersion = .http1_1
 
     /// `sysexits.h` `EX_USAGE`: bad command line.
@@ -40,8 +40,8 @@ public enum HostDaemon {
         public var socketPath: String?
         /// Overrides `host.json` `tsp_port`.
         public var tspPort: UInt16?
-        /// Overrides `host.json` `hook_port`.
-        public var hookPort: UInt16?
+        /// The hook listener's Unix socket; `<data dir>/hooks.sock` when `nil`.
+        public var hookSocketPath: String?
         public var keyStore: KeyStoreChoice
         /// Advertise `_tether._tcp` over Bonjour.
         public var advertise: Bool
@@ -55,13 +55,13 @@ public enum HostDaemon {
         public var pushRecordFile: URL?
 
         public init(dataDirectory: URL = HostStorage.defaultRoot, socketPath: String? = nil, tspPort: UInt16? = nil,
-                    hookPort: UInt16? = nil, keyStore: KeyStoreChoice = .keychain, advertise: Bool = true,
+                    hookSocketPath: String? = nil, keyStore: KeyStoreChoice = .keychain, advertise: Bool = true,
                     loopbackOnly: Bool = false, hostVersion: String = "0", hostName: String? = nil,
                     pushRecordFile: URL? = nil) {
             self.dataDirectory = dataDirectory
             self.socketPath = socketPath
             self.tspPort = tspPort
-            self.hookPort = hookPort
+            self.hookSocketPath = hookSocketPath
             self.keyStore = keyStore
             self.advertise = advertise
             self.loopbackOnly = loopbackOnly
@@ -71,7 +71,7 @@ public enum HostDaemon {
         }
 
         public static let usage = """
-            usage: tetherd [--data-dir DIR] [--socket PATH] [--tsp-port N] [--hook-port N]
+            usage: tetherd [--data-dir DIR] [--socket PATH] [--tsp-port N] [--hook-socket PATH]
                            [--keystore keychain|memory] [--no-bonjour] [--loopback-only] [--host-version V]
                            [--host-name NAME] [--push-record FILE]
             """
@@ -99,7 +99,7 @@ public enum HostDaemon {
                 case "--data-dir": options.dataDirectory = URL(filePath: try value(flag), directoryHint: .isDirectory)
                 case "--socket": options.socketPath = try value(flag)
                 case "--tsp-port": options.tspPort = try port(flag)
-                case "--hook-port": options.hookPort = try port(flag)
+                case "--hook-socket": options.hookSocketPath = try value(flag)
                 case "--keystore":
                     let text = try value(flag)
                     guard let choice = KeyStoreChoice(rawValue: text) else { throw .invalidValue(flag, text) }
@@ -138,7 +138,6 @@ public enum HostDaemon {
         case localSocket(UnixSocketError)
         case pairing(PairingError)
         case remoteListener(TLSTransportError)
-        case hookListener(HookListenerError)
 
         public var message: String {
             switch self {
@@ -147,7 +146,6 @@ public enum HostDaemon {
             case .localSocket(let error): "local socket: \(error)"
             case .pairing(let error): "paired devices: \(error.message)"
             case .remoteListener(let error): "remote listener: \(error)"
-            case .hookListener(let error): "hook listener: \(error)"
             }
         }
     }
@@ -165,12 +163,14 @@ public enum HostDaemon {
         public let idleSleep: IdleSleepPolicy?
         /// Bound TCP port of the remote listener.
         public let tspPort: UInt16
-        /// Bound loopback port of the hook listener.
-        public let hookPort: UInt16
+        /// The hook listener's socket while it serves; `nil` when it could not start (approvals then stay local).
+        public var hookSocketPath: String? {
+            get async { await bridge.hookSocketPath }
+        }
 
         init(storage: HostStorage, settings: HostSettings, identity: TLSIdentity, registry: SessionRegistry,
              server: TSPServer, pairing: PairingStore, bridge: AgentBridge, push: PushService,
-             idleSleep: IdleSleepPolicy?, tspPort: UInt16, hookPort: UInt16) {
+             idleSleep: IdleSleepPolicy?, tspPort: UInt16) {
             self.storage = storage
             self.settings = settings
             self.identity = identity
@@ -181,7 +181,6 @@ public enum HostDaemon {
             self.push = push
             self.idleSleep = idleSleep
             self.tspPort = tspPort
-            self.hookPort = hookPort
         }
 
         public var socketPath: String { server.socketPath }
@@ -229,7 +228,6 @@ public enum HostDaemon {
         }
         var settings = storage.readSettings()
         if let port = options.tspPort { settings.tspPort = port }
-        if let port = options.hookPort { settings.hookPort = port }
 
         let stores = KeyStores(options.keyStore)
         let identity: TLSIdentity
@@ -251,8 +249,7 @@ public enum HostDaemon {
             socketPath: options.socketPath, hostID: identity.id, hostVersion: options.hostVersion,
             hostName: options.hostName ?? computerName()))
 
-        func unwind(_ bridge: AgentBridge? = nil) async {
-            await bridge?.stop()
+        func unwind() async {
             await server.stop()
             policy?.releaseNow()
             await registry.shutdown()
@@ -280,24 +277,20 @@ public enum HostDaemon {
             await unwind()
             throw .remoteListener(error)
         }
-        let bridge: AgentBridge
-        do {
-            bridge = try await AgentBridge.start(registry: registry, server: server, token: token)
-        } catch {
-            await unwind()
-            throw .hookListener(error)
-        }
+        // A hook socket that cannot be bound leaves the TSP listeners and the PTYs running (approvals stay local).
+        let bridge = await AgentBridge.start(registry: registry, server: server, token: token,
+                                             socketPath: options.hookSocketPath)
         let push = PushService(hostID: identity.id, devices: pairing,
                                credentials: APNsCredentialStore(store: stores.apns),
                                transport: options.pushRecordFile.map { RecordingPushTransport(file: $0) as any PushTransport }
                                    ?? DirectAPNsTransport(credentials: nil))
         await push.start()
         await server.servePush(push)
-        let hookPort = await bridge.port ?? settings.hookPort
-        logger.info("tetherd booted: host \(identity.id, privacy: .public), TSP \(tspPort), hooks 127.0.0.1:\(hookPort)")
+        let hooks = await bridge.hookSocketPath != nil ? "on" : "off"
+        logger.info("tetherd booted: host \(identity.id, privacy: .public), TSP \(tspPort), hooks \(hooks, privacy: .public)")
         return RunningHost(storage: storage, settings: settings, identity: identity, registry: registry,
                            server: server, pairing: pairing, bridge: bridge, push: push, idleSleep: policy,
-                           tspPort: tspPort, hookPort: hookPort)
+                           tspPort: tspPort)
     }
 
     /// The Mac's computer name (System Settings → General → Sharing), read from the dynamic store: no DNS lookup,

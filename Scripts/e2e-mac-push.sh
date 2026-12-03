@@ -14,7 +14,7 @@
 #      (mac-push-3-relaunched.png);
 #   5. neither the app's nor tetherd's output holds the key.
 #
-# Usage: Scripts/e2e-mac-push.sh --shots DIR [--app PATH] [--tsp-port N] [--hook-port N]
+# Usage: Scripts/e2e-mac-push.sh --shots DIR [--app PATH] [--tsp-port N]
 #   Build TetherMac (Debug) first. PATH defaults to TetherMac.app in xcodebuild's products.
 set -euo pipefail
 
@@ -22,14 +22,12 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP=""
 SHOTS=""
 TSP_PORT=17461
-HOOK_PORT=17462
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --app) APP="$2"; shift 2 ;;
         --shots) SHOTS="$2"; shift 2 ;;
         --tsp-port) TSP_PORT="$2"; shift 2 ;;
-        --hook-port) HOOK_PORT="$2"; shift 2 ;;
         -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
         *) echo "e2e: unknown argument $1" >&2; exit 2 ;;
     esac
@@ -76,7 +74,7 @@ head -1 "$WORK/AuthKey_E2EKEY0001.p8" | grep -q "BEGIN PRIVATE KEY" || { echo "e
 printf 'this is not a key\n' > "$WORK/not-a-key.p8"
 
 env -i HOME="$WORK/home" SHELL=/bin/sh PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG=en_US.UTF-8 TMPDIR="$WORK" \
-    "$BINARY" --data-dir "$WORK/data" --socket "$SOCKET" --tsp-port "$TSP_PORT" --hook-port "$HOOK_PORT" \
+    "$BINARY" --data-dir "$WORK/data" --socket "$SOCKET" --tsp-port "$TSP_PORT" \
     --keystore memory --no-bonjour --loopback-only --host-name "Smoke Mac" --push-record "$WORK/pushes.jsonl" \
     > "$WORK/tetherd.out" 2>&1 &
 PID=$!

@@ -26,6 +26,11 @@ public actor SessionRegistry {
 
     /// Exported into every launched session as `TETHER_HOOK_TOKEN` (AD-10).
     public nonisolated let hookToken: HookToken?
+    /// Environment variable that carries the hook socket's path into its PTY, read back by the hooks (AD-10).
+    public static let hookSocketEnvironmentKey = "TETHER_HOOK_SOCKET"
+    /// Exported into every session launched while it is set, as `TETHER_HOOK_SOCKET`: the hook listener's socket,
+    /// set once it serves (`AgentBridge`).
+    public private(set) var hookSocketPath: String?
     /// Fed every delta, so idle sleep follows agent states (AD-17).
     public nonisolated let idleSleep: IdleSleepPolicy?
 
@@ -63,6 +68,11 @@ public actor SessionRegistry {
         (updates, updatesContinuation) = AsyncStream.makeStream(of: SessionUpdate.self,
                                                                 bufferingPolicy: .bufferingNewest(4096))
         past = Self.boot(storage: storage, settings: settings, now: clock())
+    }
+
+    /// Sets (or clears) the hook socket path exported to sessions launched from now on.
+    public func setHookSocketPath(_ path: String?) {
+        hookSocketPath = path
     }
 
     /// Marks sessions left `starting`/`running` as `exited(host_restarted)`, then prunes old exited ones.
@@ -107,7 +117,8 @@ public actor SessionRegistry {
     ///   - argv: the command, run as is (`argv[0]` is a path or a name found in `PATH`).
     ///   - cwd: working directory; the user's home when `nil`.
     ///   - environment: extra variables; the child also gets the host's environment, `TERM=xterm-256color`,
-    ///     `TETHER_SESSION_ID` and, when the registry has a hook token, `TETHER_HOOK_TOKEN`.
+    ///     `TETHER_SESSION_ID`, `TETHER_HOOK_TOKEN` when the registry has a hook token, and `TETHER_HOOK_SOCKET` while
+    ///     the hook listener serves (an inherited value of either is removed otherwise).
     ///   - name: the listed name until the program sets a title (not persisted).
     public func create(argv: [String], cwd: String? = nil, cols: UInt16 = UInt16(SwiftTermScreenModel.defaultColumns),
                        rows: UInt16 = UInt16(SwiftTermScreenModel.defaultRows),
@@ -132,6 +143,7 @@ public actor SessionRegistry {
         } else {
             env[HookToken.environmentKey] = nil
         }
+        env[Self.hookSocketEnvironmentKey] = hookSocketPath
         let envp = env.map { "\($0.key)=\($0.value)" }.sorted()
 
         guard PTYProcess.resolveExecutable(command, environment: envp, cwd: workingDirectory) != nil else {

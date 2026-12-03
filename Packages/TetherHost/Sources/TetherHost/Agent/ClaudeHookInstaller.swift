@@ -1,14 +1,19 @@
 import CryptoKit
 import Darwin
 import Foundation
+import TetherCore
 
 /// Installs and removes Tether's Claude Code hooks in a `settings.json`, merge-only, idempotent and reversible
 /// (AD-18; entry shapes in `docs/contracts/hook-api-v1.md` §5).
 ///
-/// - A Tether entry is a hook handler whose `url` starts with `http://127.0.0.1:<port>/v1/`, or whose `command`
-///   contains that prefix (the `SessionStart` command hook).
-/// - Install appends one matcher-less group per event that has no Tether entry yet. Uninstall removes every Tether
-///   handler and drops only the groups, event arrays and `hooks` object that the removal emptied.
+/// - Every entry is a `command` hook that exits 0 at once, printing nothing, unless the environment carries
+///   `TETHER_SESSION_ID` and a `TETHER_HOOK_SOCKET` that is a socket: it then posts its stdin to `tetherd` with
+///   `curl --unix-socket`. Claude Code sessions Tether did not launch never reach anything.
+/// - A Tether entry is a command hook that posts to `http://localhost/v1/claude/` through `$TETHER_HOOK_SOCKET`, or an
+///   entry of the earlier loopback-TCP shape (`url` or `command` with `http://127.0.0.1:<legacyPort>/v1/`).
+/// - Install removes every Tether entry that is not exactly the current one for its event (the migration from the
+///   loopback-TCP hooks), then appends one matcher-less group per event that has no current entry. Uninstall removes
+///   every Tether handler and drops only the groups, event arrays and `hooks` object that the removal emptied.
 /// - Nothing is written for a file that is not JSON or not shaped like Claude Code settings, and nothing is written
 ///   when the file changed after it was read. A write backs the file up first and replaces it atomically.
 ///
@@ -19,70 +24,92 @@ public struct ClaudeHookInstaller: Sendable {
                                 "Notification", "Stop", "SubagentStop", "SessionEnd"]
     /// Seconds Claude Code waits on the `PermissionRequest` hook (AD-10).
     public static let permissionTimeout = 600
-    /// Seconds Claude Code waits on an event hook: the listener answers at once, and a wedged daemon must not stall
+    /// Seconds the `PermissionRequest` command gives curl: below `permissionTimeout`, above the broker's
+    /// `permissionTimeout − 30 s` expiry, so the host's answer (or its "no decision") always lands first.
+    public static let permissionCurlTimeout = 590
+    /// Seconds Claude Code waits on an event hook. The listener answers at once, and a wedged daemon must not stall
     /// every prompt (`UserPromptSubmit` defaults to 30 s) or every exit (a `SessionEnd` timeout raises its budget).
-    public static let eventTimeout = 2
-    /// Seconds for the `SessionStart` command hook; its curl gives up after `eventTimeout`.
-    public static let sessionStartTimeout = 5
+    public static let eventTimeout = 5
+    /// Seconds an event hook gives curl.
+    public static let eventCurlTimeout = 2
     public static let backupInfix = ".tether-backup-"
+    /// The URL the hooks post to; curl reaches it through the Unix socket, so the host name is never resolved.
+    public static let socketURLPrefix = "http://localhost/v1/claude/"
 
     public let settingsURL: URL
-    public let port: UInt16
+    /// The port of the earlier loopback-TCP hooks, recognized so install replaces them and uninstall removes them.
+    public let legacyPort: UInt16
     /// Test seam: runs after the new file is staged and before the final check and rename.
     public var beforeCommit: (@Sendable () -> Void)?
 
-    public init(settingsURL: URL, port: UInt16 = HostSettings.defaultHookPort) {
+    public init(settingsURL: URL, legacyPort: UInt16 = TetherConstants.hookPort) {
         self.settingsURL = settingsURL
-        self.port = port
+        self.legacyPort = legacyPort
     }
 
-    public var urlPrefix: String { "http://\(HookListener.loopbackHost):\(port)/v1/" }
-    private var eventURL: String { "http://\(HookListener.loopbackHost):\(port)\(HookListener.eventPath)" }
-    private var permissionURL: String { "http://\(HookListener.loopbackHost):\(port)\(HookListener.permissionPath)" }
+    /// Prefix of the earlier loopback-TCP hook URLs.
+    public var legacyURLPrefix: String { "http://127.0.0.1:\(legacyPort)/v1/" }
 
     // MARK: Entries
 
     /// The hook handler Tether installs for `event`.
     public func handler(for event: String) -> SettingsJSON {
-        switch event {
-        case "PermissionRequest": return httpHandler(url: permissionURL, timeout: Self.permissionTimeout)
-        case "SessionStart":
-            return .object([.init("type", .string("command")), .init("command", .string(sessionStartCommand)),
-                            .init("timeout", .number(String(Self.sessionStartTimeout)))])
-        default: return httpHandler(url: eventURL, timeout: Self.eventTimeout)
-        }
-    }
-
-    private func httpHandler(url: String, timeout: Int) -> SettingsJSON {
-        let token = HookToken.environmentKey
-        let session = SessionRegistry.sessionEnvironmentKey
+        let permission = event == "PermissionRequest"
         return .object([
-            .init("type", .string("http")),
-            .init("url", .string(url)),
-            .init("timeout", .number(String(timeout))),
-            .init("headers", .object([.init("Authorization", .string("Bearer $\(token)")),
-                                      .init(HookListener.sessionHeader, .string("$\(session)"))])),
-            .init("allowedEnvVars", .array([.string(token), .string(session)])),
+            .init("type", .string("command")),
+            .init("command", .string(permission ? Self.permissionCommand : Self.eventCommand)),
+            .init("timeout", .number(String(permission ? Self.permissionTimeout : Self.eventTimeout))),
         ])
     }
 
-    /// `SessionStart` accepts only command hooks, so this one posts its stdin to the event route. It prints nothing
-    /// (Claude Code adds SessionStart stdout to the context), always exits 0, does nothing outside a Tether session,
-    /// and takes the token from the environment with curl's `--variable %NAME` so it never appears in argv.
-    public var sessionStartCommand: String {
+    /// Exits 0 with no output unless this is a Tether session whose hook socket exists.
+    private static var guardClause: String {
+        "[ -n \"$\(SessionRegistry.sessionEnvironmentKey)\" ] && [ -S \"$\(SessionRegistry.hookSocketEnvironmentKey)\" ]"
+            + " || exit 0; "
+    }
+
+    /// curl posting stdin to `route` through the hook socket. The token and the session id come from the environment
+    /// through `--variable %NAME` (curl ≥ 8.3), so neither appears in argv; an unset one makes curl fail, silently.
+    private static func curl(flags: String, timeout: Int, route: String) -> String {
         let token = HookToken.environmentKey
         let session = SessionRegistry.sessionEnvironmentKey
-        return "[ -n \"$\(session)\" ] || exit 0; /usr/bin/curl -s -o /dev/null -m \(Self.eventTimeout) -X POST"
+        return "/usr/bin/curl \(flags) -m \(timeout) --unix-socket \"$\(SessionRegistry.hookSocketEnvironmentKey)\" -X POST"
             + " --variable %\(token) --variable %\(session)"
             + " --expand-header 'Authorization: Bearer {{\(token)}}'"
             + " --expand-header '\(HookListener.sessionHeader): {{\(session)}}'"
-            + " -H 'Content-Type: application/json' --data-binary @- \(eventURL) >/dev/null 2>&1; exit 0"
+            + " -H 'Content-Type: application/json' --data-binary @- \(socketURLPrefix)\(route)"
     }
 
+    /// Every event but `PermissionRequest`: posts the hook input and prints nothing (`SessionStart` and
+    /// `UserPromptSubmit` stdout would be added to Claude's context), always exits 0.
+    public static var eventCommand: String {
+        guardClause + curl(flags: "-s -o /dev/null", timeout: eventCurlTimeout, route: "event")
+            + " >/dev/null 2>&1; exit 0"
+    }
+
+    /// `PermissionRequest`: prints the host's answer, the decision JSON or nothing, and always exits 0. curl's output
+    /// is printed only when curl succeeded with a 2xx (`-f`), so a 401, a dead daemon or a timeout prints nothing:
+    /// "no decision", and Claude Code shows its own prompt.
+    public static var permissionCommand: String {
+        guardClause + "out=$(" + curl(flags: "-sf", timeout: permissionCurlTimeout, route: "permission")
+            + " 2>/dev/null) && printf '%s' \"$out\"; exit 0"
+    }
+
+    /// Whether `handler` is one of Tether's, current or earlier.
     public func isTetherHandler(_ handler: SettingsJSON) -> Bool {
-        if let url = handler["url"]?.stringValue, url.hasPrefix(urlPrefix) { return true }
-        if let command = handler["command"]?.stringValue, command.contains(urlPrefix) { return true }
-        return false
+        isTether(url: handler["url"]?.stringValue, command: handler["command"]?.stringValue)
+    }
+
+    /// Whether `handler` is exactly the entry Tether installs for `event` now.
+    public func isCurrentHandler(_ handler: SettingsJSON, event: String) -> Bool {
+        handler == self.handler(for: event)
+    }
+
+    private func isTether(url: String?, command: String?) -> Bool {
+        if let url, url.hasPrefix(legacyURLPrefix) { return true }
+        guard let command else { return false }
+        if command.contains(legacyURLPrefix) { return true }
+        return command.contains(Self.socketURLPrefix) && command.contains("$\(SessionRegistry.hookSocketEnvironmentKey)")
     }
 
     // MARK: Status
@@ -96,12 +123,16 @@ public struct ClaudeHookInstaller: Sendable {
     public struct Status: Sendable, Equatable {
         public var settingsPath: String
         public var fileExists: Bool
+        /// Events whose hooks are exactly Tether's current entry.
         public var installedEvents: [String]
+        /// Events without the current entry, or with an earlier Tether entry still there: Install fixes them.
         public var missingEvents: [String]
+        /// Events that still carry an earlier Tether entry (the loopback-TCP shape), which Install replaces.
+        public var outdatedEvents: [String] = []
 
         public var state: State {
             if missingEvents.isEmpty { return .installed }
-            return installedEvents.isEmpty ? .notInstalled : .partial
+            return installedEvents.isEmpty && outdatedEvents.isEmpty ? .notInstalled : .partial
         }
     }
 
@@ -109,9 +140,11 @@ public struct ClaudeHookInstaller: Sendable {
         let url = resolvedURL
         let data = try Self.read(url)
         let root = try data.map { data throws(ClaudeHookInstallerError) in try parseSettings(data, url: url) } ?? .object([])
-        let installed = Self.events.filter { tetherHandlers(in: root, event: $0) > 0 }
-        return Status(settingsPath: url.path(percentEncoded: false), fileExists: data != nil, installedEvents: installed,
-                      missingEvents: Self.events.filter { !installed.contains($0) })
+        let outdated = Self.events.filter { outdatedHandlers(in: root, event: $0) > 0 }
+        let missing = Self.events.filter { currentHandlers(in: root, event: $0) == 0 || outdated.contains($0) }
+        return Status(settingsPath: url.path(percentEncoded: false), fileExists: data != nil,
+                      installedEvents: Self.events.filter { !missing.contains($0) }, missingEvents: missing,
+                      outdatedEvents: outdated)
     }
 
     // MARK: Planning
@@ -143,10 +176,13 @@ public struct ClaudeHookInstaller: Sendable {
     public func planInstall() throws(ClaudeHookInstallerError) -> Change {
         let url = resolvedURL
         let original = try Self.read(url)
-        let root = try original.map { data throws(ClaudeHookInstallerError) in try parseSettings(data, url: url) } ?? .object([])
+        let parsed = try original.map { data throws(ClaudeHookInstallerError) in try parseSettings(data, url: url) } ?? .object([])
+        let outdated = Self.events.filter { outdatedHandlers(in: parsed, event: $0) > 0 }
+        // The migration: every Tether entry that is not the current one goes first.
+        let (root, _) = strip(parsed) { handler, event in self.isTetherHandler(handler) && !self.isCurrentHandler(handler, event: event) }
         guard case .object(var members) = root else { throw .unexpectedShape(url.path(percentEncoded: false), "not an object") }
-        let missing = Self.events.filter { tetherHandlers(in: root, event: $0) == 0 }
-        guard !missing.isEmpty else { return Self.noChange(.install, url: url, original: original) }
+        let missing = Self.events.filter { currentHandlers(in: root, event: $0) == 0 }
+        guard !missing.isEmpty || !outdated.isEmpty else { return Self.noChange(.install, url: url, original: original) }
 
         var hooks: [SettingsJSON.Member] = []
         let hooksIndex = members.firstIndex { $0.key == "hooks" }
@@ -162,10 +198,11 @@ public struct ClaudeHookInstaller: Sendable {
         }
         if let hooksIndex {
             members[hooksIndex].value = .object(hooks)
-        } else {
+        } else if !hooks.isEmpty {
             members.append(.init("hooks", .object(hooks)))
         }
-        return try makeChange(.install, url: url, original: original, value: .object(members), events: missing)
+        let touched = Self.events.filter { missing.contains($0) || outdated.contains($0) }
+        return try makeChange(.install, url: url, original: original, value: .object(members), events: touched)
     }
 
     public func planUninstall() throws(ClaudeHookInstallerError) -> Change {
@@ -175,7 +212,7 @@ public struct ClaudeHookInstaller: Sendable {
         var eventKeys: [String] = []
         if case .object(let events)? = root["hooks"] { eventKeys = events.map(\.key) }
         let present = eventKeys.filter { tetherHandlers(in: root, event: $0) > 0 }
-        let (stripped, removed) = strip(root)
+        let (stripped, removed) = strip(root) { handler, _ in self.isTetherHandler(handler) }
         guard removed > 0 else { return Self.noChange(.uninstall, url: url, original: original) }
         return try makeChange(.uninstall, url: url, original: original, value: stripped, events: present)
     }
@@ -294,15 +331,29 @@ public struct ClaudeHookInstaller: Sendable {
     }
 
     func tetherHandlers(in root: SettingsJSON, event: String) -> Int {
+        handlers(in: root, event: event, where: isTetherHandler)
+    }
+
+    func currentHandlers(in root: SettingsJSON, event: String) -> Int {
+        handlers(in: root, event: event) { isCurrentHandler($0, event: event) }
+    }
+
+    func outdatedHandlers(in root: SettingsJSON, event: String) -> Int {
+        handlers(in: root, event: event) { isTetherHandler($0) && !isCurrentHandler($0, event: event) }
+    }
+
+    private func handlers(in root: SettingsJSON, event: String, where matches: (SettingsJSON) -> Bool) -> Int {
         guard case .array(let groups)? = root["hooks"]?[event] else { return 0 }
         return groups.reduce(0) { count, group in
             guard case .array(let handlers)? = group["hooks"] else { return count }
-            return count + handlers.filter(isTetherHandler).count
+            return count + handlers.filter(matches).count
         }
     }
 
-    /// `root` without Tether handlers, dropping only the containers that their removal emptied.
-    func strip(_ root: SettingsJSON) -> (value: SettingsJSON, removed: Int) {
+    /// `root` without the handlers `remove` picks (given the handler and its event), dropping only the containers
+    /// that their removal emptied.
+    func strip(_ root: SettingsJSON,
+               removing remove: (SettingsJSON, String) -> Bool) -> (value: SettingsJSON, removed: Int) {
         guard case .object(var members) = root, let hooksIndex = members.firstIndex(where: { $0.key == "hooks" }),
               case .object(let events) = members[hooksIndex].value else { return (root, 0) }
         var removed = 0
@@ -320,7 +371,7 @@ public struct ClaudeHookInstaller: Sendable {
                     newGroups.append(group)
                     continue
                 }
-                let kept = handlers.filter { !isTetherHandler($0) }
+                let kept = handlers.filter { !remove($0, event.key) }
                 removed += handlers.count - kept.count
                 if kept.isEmpty, !handlers.isEmpty { continue }
                 groupMembers[i].value = .array(kept)
@@ -362,16 +413,12 @@ public struct ClaudeHookInstaller: Sendable {
             case .uninstall:
                 guard added.isEmpty else { throw fail("a Tether hook on \(event) would remain") }
             case .install:
-                let before = foundationTetherHandlers(originalValue, event: event)
-                let expected: [Any]
-                if before.isEmpty {
-                    guard let desired = try? JSONSerialization.jsonObject(with: Data(handler(for: event).printed().utf8)) else {
-                        throw fail("the \(event) entry does not parse")
-                    }
-                    expected = [desired]
-                } else {
-                    expected = before
+                guard let desired = try? JSONSerialization.jsonObject(with: Data(handler(for: event).printed().utf8)) else {
+                    throw fail("the \(event) entry does not parse")
                 }
+                // Earlier entries are gone; current ones stay as they were, or the current entry is added.
+                let kept = foundationTetherHandlers(originalValue, event: event).filter { Self.deepEqual($0, desired) }
+                let expected: [Any] = kept.isEmpty ? [desired] : kept
                 guard Self.deepEqual(added as NSArray, expected as NSArray) else {
                     throw fail("the Tether hook on \(event) is not the expected entry")
                 }
@@ -381,9 +428,7 @@ public struct ClaudeHookInstaller: Sendable {
 
     private func foundationIsTether(_ handler: Any) -> Bool {
         guard let handler = handler as? NSDictionary else { return false }
-        if let url = handler["url"] as? String, url.hasPrefix(urlPrefix) { return true }
-        if let command = handler["command"] as? String, command.contains(urlPrefix) { return true }
-        return false
+        return isTether(url: handler["url"] as? String, command: handler["command"] as? String)
     }
 
     private func foundationTetherHandlers(_ root: Any, event: String) -> [Any] {

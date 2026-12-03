@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import os
 import TetherCore
@@ -42,27 +43,33 @@ public actor AgentBridge {
     }
 
     /// Starts the bridge: the event log on the registry's storage, served by `server`, the `ApprovalBroker` (E03
-    /// story 3) wired to `server`, and the hook listener on `127.0.0.1:<port>` (`host.json` `hook_port`, 7342, when
-    /// `port` is `nil`; 0 picks an ephemeral port).
-    public static func start(registry: SessionRegistry, server: TSPServer, token: HookToken, port: UInt16? = nil,
+    /// story 3) wired to `server`, and the hook listener on the Unix socket `socketPath` (`<data dir>/hooks.sock` when
+    /// `nil`).
+    ///
+    /// A listener that cannot start does not stop the rest: events and approvals stay wired, `listenerFailure` says
+    /// why, sessions get no `TETHER_HOOK_SOCKET`, and the installed hooks stay silent (Claude Code shows its own
+    /// prompts). Once the listener serves, the registry exports its path to every session launched from then on.
+    public static func start(registry: SessionRegistry, server: TSPServer, token: HookToken, socketPath: String? = nil,
+                             allowedUID: uid_t = getuid(),
                              approvals: ApprovalBroker.Configuration = ApprovalBroker.Configuration(),
-                             clock: @escaping @Sendable () -> Date = { Date() }) async throws(HookListenerError) -> AgentBridge {
+                             clock: @escaping @Sendable () -> Date = { Date() }) async -> AgentBridge {
         let log = AgentEventLog(storage: registry.storage)
         let bridge = AgentBridge(registry: registry, log: log, clock: clock)
         let broker = ApprovalBroker(registry: registry, log: log, configuration: approvals, clock: clock)
         await server.serveApprovals(broker)
         await bridge.serveApprovals(broker)
-        let listener = try HookListener(port: port ?? registry.settings.hookPort, token: token) { [weak bridge] request in
+        let path = socketPath ?? registry.storage.hookSocketURL.path(percentEncoded: false)
+        let listener = HookListener(socketPath: path, allowedUID: allowedUID, token: token) { [weak bridge] request in
             await bridge?.handle(request)
         }
         await server.serveEvents(from: log)
         do {
             try await listener.start()
+            await bridge.attach(listener)
+            await registry.setHookSocketPath(path)
         } catch {
-            await log.close()
-            throw error
+            await bridge.recordListenerFailure(error)
         }
-        await bridge.attach(listener)
         return bridge
     }
 
@@ -70,12 +77,21 @@ public actor AgentBridge {
         self.listener = listener
     }
 
-    /// The listener's bound port, once started.
-    public var port: UInt16? { listener?.port }
+    private func recordListenerFailure(_ error: HookListenerError) {
+        listenerFailure = error
+        logger.error("hook listener not started, approvals stay local: \(String(describing: error), privacy: .public)")
+    }
+
+    /// The hook socket's path while the listener serves.
+    public var hookSocketPath: String? { listener?.socketPath }
+
+    /// Why the hook listener did not start, if it did not.
+    public private(set) var listenerFailure: HookListenerError?
 
     /// Cancels pending Approvals, stops the listener and ends the event stream.
     public func stop() async {
         await broker?.shutdown()
+        await registry.setHookSocketPath(nil)
         await listener?.stop()
         listener = nil
         await log.close()

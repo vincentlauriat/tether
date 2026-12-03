@@ -73,7 +73,7 @@ struct ClaudeHooksRow: View {
         switch hooks.state {
         case .on:
             Image(systemName: "checkmark.circle.fill").foregroundStyle(SessionStatus.Tone.running.color)
-        case .off, .partial:
+        case .off, .partial, .outdated:
             Image(systemName: "hand.raised.slash").foregroundStyle(.secondary)
         case .checking:
             Image(systemName: "ellipsis.circle").foregroundStyle(.secondary)

@@ -1,4 +1,4 @@
-# Hook API v1 — the loopback listener Claude Code posts to
+# Hook API v1 — the hook socket Claude Code posts to
 
 Status: canonical (spine contract index, "Hook API", owner E03 story 1).
 Governing decisions: arch spine AD-10, AD-13, AD-19; spine open question Q-3 (settled below).
@@ -23,36 +23,57 @@ Markdown at https://code.claude.com/docs/en/hooks.md). Quotes are verbatim.
 | Header variables | "References to unlisted variables are replaced with empty strings. Required for any env var interpolation to work" (§ HTTP hook fields, `allowedEnvVars`) | An empty `X-Tether-Session` (a Claude session Tether did not launch) is treated as missing. |
 | `-p` runs | "In a `-p` run outside `dontAsk` mode with neither a `--permission-prompt-tool` nor a `canUseTool` callback, nobody can answer a prompt. A call that would prompt you is denied there unless something approves it" (§ PermissionRequest) | Caveat, not a conflict: in a non-interactive run, "no decision" ends as a deny, exactly as without Tether. |
 
+**Command hooks (2026-12-03).** The hooks are now `command` hooks (§5) that run curl against a Unix socket. The
+same page (read 2026-12-03) says, for that handler type:
+
+| Question | The docs say | What it means for Tether |
+|---|---|---|
+| Exit 0, no output | "Exit code 0 with no output means the hook has no decision to report, so the tool call continues through the normal permission flow. The hook can deny the call, but staying silent doesn't approve it." (§ How a hook resolves) | Every path that is not a host decision prints nothing and exits 0: the local prompt shows. |
+| The decision | "`PermissionRequest` hooks can allow or deny permission requests. In addition to the JSON output fields available to all hooks, your hook script can return a `decision` object" and "Claude Code applies any JSON output fields your hook printed" on exit 0 (§ PermissionRequest decision control, § Exit code output) | The permission command prints the host's body (the §6 JSON) on stdout and exits 0. |
+| Other exit codes | "**Non-blocking error**: your hook exits with any other code, or fails in some other way, such as not starting or printing invalid JSON. The action goes ahead" (§ Exit code output); on `PermissionRequest`, "Claude Code doesn't read exit code 2 as a decision on this event." | A failing curl could only fall back to the prompt; the commands exit 0 anyway. |
+| Timeout | "Claude Code cancels a `command`, `http`, or `mcp_tool` hook that reaches its `timeout`, discarding the hook's output, so on most events a timed-out hook renders no decision." Default "600 for `command`" (§ Timeouts, § Common fields) | The permission hook keeps `"timeout":600`; its curl gives up at 590 s, after the broker's own expiry at 570 s. |
+| Non-JSON stdout | "Output that doesn't start with `{` … plain text"; plain text is added as context only on `UserPromptSubmit`, `UserPromptExpansion`, `SessionStart` and `PostModelSwitch` (§ Exit code 0) | Event commands send curl's output to `/dev/null`: nothing reaches Claude's context. |
+| `onFailure` | "With `"block"` set, a failure does what exit code 2 does on that event, except on `PermissionRequest`, where it denies the request." | Never set: a dead daemon must never deny. |
+| Environment, shell | "A hook process inherits the parent environment"; the shell form runs through "`sh -c` on macOS" (§ Hook input and output, § Exec form and shell form) | `TETHER_SESSION_ID`, `TETHER_HOOK_TOKEN` and `TETHER_HOOK_SOCKET` reach the command from the session's PTY. |
+
 **Verdict:** the docs agree with AD-10 — empty 2xx is "no decision" and the local prompt shows; a timeout, a non-2xx
 answer and a connection failure all let the normal flow go ahead. No `Source conflict`. Story 3 adds the live check
 on a real Claude Code session (with the daemon stopped, the local prompt still shows).
 
-**One discrepancy with the spine (not the Q-3 stop condition):** "SessionStart runs on every session, so keep these
-hooks fast. Only `type: "command"` and `type: "mcp_tool"` hooks are supported." (§ SessionStart). AD-10 lists
-`SessionStart` among the http event hooks. The listener still accepts a `SessionStart` payload on
-`/v1/claude/event`; the installer (E03 story 2) must forward it with a `command` hook that posts the same body, or
-leave it out. The other event hooks in AD-10 accept `http`.
+"SessionStart runs on every session, so keep these hooks fast. Only `type: "command"` and `type: "mcp_tool"` hooks
+are supported." (§ SessionStart). Every Tether hook is now a command hook, `SessionStart` included.
 
 ## 2. Endpoint
 
-- HTTP/1.1 on `127.0.0.1:<hook_port>` (`host.json`, default 7342), served with swift-nio (`NIOHTTP1`). The listener
-  binds `127.0.0.1` only; any other bind address is refused at construction (`HookListenerError.nonLoopbackBind`),
-  so the port is not reachable from another interface.
-- Content-Length and chunked bodies are both read; `Expect: 100-continue` gets an interim `100 Continue`;
-  keep-alive connections are served request after request.
+- HTTP/1.1 on a Unix socket, `<data dir>/hooks.sock` (`~/Library/Application Support/Tether/hooks.sock`;
+  `tetherd --hook-socket PATH` for tests and e2es), served with swift-nio (`NIOHTTP1`). **No TCP port.** The earlier
+  listener on `127.0.0.1:7342` could be bound first by any local process (another user, a sandboxed app with the
+  network-server entitlement), which would then have received every Claude Code session's prompts and tool I/O and
+  could have answered `allow`.
+- The socket sits in the 0700 data directory and is set to 0600 right after `bind`. A connection whose peer uid
+  (`LOCAL_PEERCRED`) is not the daemon's is closed before a byte is read. An existing socket at the path is replaced;
+  any other file there is refused (`HookListenerError.notASocket`) and never removed. `stop` removes the socket only if
+  it is still the listener's (same inode).
+- At most 32 connections at once; one past that is closed at accept.
+- Content-Length and chunked bodies are both read; `Expect: 100-continue` gets an interim `100 Continue` (after the
+  token check); keep-alive connections are served request after request, in order. The listener keeps reading while
+  a request is parked, so a client that closes (curl killed at Claude Code's timeout) cancels its request at once.
 - Bodies over 8 MiB are drained and dropped (answered 200, empty).
-- Unparseable HTTP framing closes the connection without an answer (a connection failure for Claude Code, hence a
-  non-blocking error). No 400 is ever sent.
+- Unparseable HTTP framing closes the connection without an answer. No 400 is ever sent.
+- A socket that cannot be bound (path too long, another file there) does not stop `tetherd`: the TSP listeners and
+  the PTYs run, sessions get no `TETHER_HOOK_SOCKET`, the hooks stay silent, and Claude Code shows its own prompts.
 
 ## 3. Authentication
 
 - Every request needs `Authorization: Bearer <hook token>` (exactly, scheme case included). Otherwise the answer is
-  **401** with an empty body and nothing is recorded.
+  **401** with an empty body and `Connection: close`, sent as soon as the request head arrives: the body is never
+  read or buffered, and nothing is recorded.
 - The hook token is 256 random bits, created once and stored only in the Keychain: a generic password, service
   `fr.lauriat.tether.hook`, account `hook`, accessible after first unlock, this device only (AD-13, INV-8).
 - It reaches Claude Code through the environment of each session the host launches: `TETHER_HOOK_TOKEN` (64
-  lowercase hex digits) beside `TETHER_SESSION_ID` (the session's UUIDv7). A registry without a token removes any
-  inherited `TETHER_HOOK_TOKEN`.
+  lowercase hex digits) beside `TETHER_SESSION_ID` (the session's UUIDv7) and `TETHER_HOOK_SOCKET` (the socket's
+  path, exported only while the listener serves). A registry without a token removes any inherited
+  `TETHER_HOOK_TOKEN`, and an inherited `TETHER_HOOK_SOCKET` is removed when the listener does not serve.
 - The token is compared in constant time and is never logged (its `description` is redacted).
 
 ## 4. Routes
@@ -73,37 +94,40 @@ hosted.
 ## 5. Hook configuration (installed by E03 story 2)
 
 Installed by `ClaudeHookInstaller` (`Packages/TetherHost/Sources/TetherHost/Agent/ClaudeHookInstaller.swift`)
-through the `tether-hooks` command (AD-18). None of the entries sets `onFailure` (AD-10).
+through the `tether-hooks` command (AD-18). Every entry is a `command` hook; none sets `onFailure` (AD-10). Claude
+Code runs it with `sh -c`, the session's environment and the hook input on stdin. Outside a Tether session (no
+`TETHER_SESSION_ID`, or no socket at `TETHER_HOOK_SOCKET`) it exits 0 at once and prints nothing, so the hooks cost
+other Claude Code sessions one shell start and reach nothing. curl reads the token and the session id from the
+environment through `--variable %NAME` (curl ≥ 8.3; macOS ships 8.14), so neither appears in argv, and an unset one
+makes curl fail silently.
 
-`PermissionRequest`, exactly as AD-10:
-
-```json
-{"type":"http","url":"http://127.0.0.1:7342/v1/claude/permission","timeout":600,
- "headers":{"Authorization":"Bearer $TETHER_HOOK_TOKEN","X-Tether-Session":"$TETHER_SESSION_ID"},
- "allowedEnvVars":["TETHER_HOOK_TOKEN","TETHER_SESSION_ID"]}
-```
-
-`UserPromptSubmit`, `PostToolUse`, `Notification`, `Stop`, `SubagentStop`, `SessionEnd`: the same shape with
-`/v1/claude/event` and `"timeout":2`. The listener answers at once. A short timeout keeps a wedged daemon from
-stalling every prompt (`UserPromptSubmit` defaults to 30 s) or every exit (a per-hook timeout raises the
-`SessionEnd` budget, which is 1.5 s by default; hooks reference § SessionEnd).
-
-`SessionStart` takes only `command` and `mcp_tool` hooks (§1), so it gets a command hook. Claude Code runs it in a
-shell with the session's environment and passes the hook input on stdin:
+`PermissionRequest`, `"timeout":600`. It prints the host's answer only when curl got a 2xx (`-f`): the §6 decision
+JSON, or nothing (no decision). A 401, a stopped daemon or a timeout prints nothing either:
 
 ```sh
-[ -n "$TETHER_SESSION_ID" ] || exit 0; /usr/bin/curl -s -o /dev/null -m 2 -X POST --variable %TETHER_HOOK_TOKEN --variable %TETHER_SESSION_ID --expand-header 'Authorization: Bearer {{TETHER_HOOK_TOKEN}}' --expand-header 'X-Tether-Session: {{TETHER_SESSION_ID}}' -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:7342/v1/claude/event >/dev/null 2>&1; exit 0
+[ -n "$TETHER_SESSION_ID" ] && [ -S "$TETHER_HOOK_SOCKET" ] || exit 0; out=$(/usr/bin/curl -sf -m 590 --unix-socket "$TETHER_HOOK_SOCKET" -X POST --variable %TETHER_HOOK_TOKEN --variable %TETHER_SESSION_ID --expand-header 'Authorization: Bearer {{TETHER_HOOK_TOKEN}}' --expand-header 'X-Tether-Session: {{TETHER_SESSION_ID}}' -H 'Content-Type: application/json' --data-binary @- http://localhost/v1/claude/permission 2>/dev/null) && printf '%s' "$out"; exit 0
 ```
 
-It has `"timeout":5`. It prints nothing, because SessionStart stdout is added to Claude's context. It always exits
-0, so a stopped daemon is silent. It does nothing outside a Tether session. It reads the token from the
-environment through curl's `--variable %NAME` (curl ≥ 8.3), so the token never appears in argv.
+`SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Notification`, `Stop`, `SubagentStop`, `SessionEnd`,
+`"timeout":5`. It never prints (`SessionStart` and `UserPromptSubmit` stdout is added to Claude's context) and always
+exits 0. Its curl gives up after 2 s, so a wedged daemon cannot stall every prompt (`UserPromptSubmit` defaults to
+30 s) or every exit (a per-hook timeout raises the `SessionEnd` budget, 1.5 s by default):
 
-**What counts as a Tether entry:** a hook handler whose `url` starts with `http://127.0.0.1:<hook_port>/v1/`, or
-whose `command` contains that prefix. Install appends one matcher-less group `{"hooks":[<entry>]}` to each event
-that has no Tether entry yet, and never edits the owner's groups. Uninstall removes every Tether handler wherever
-it is, and drops only the groups, event arrays and `hooks` object that the removal emptied. An empty `hooks` object
-or event array the owner had before install does not come back, because it has no effect in Claude Code.
+```sh
+[ -n "$TETHER_SESSION_ID" ] && [ -S "$TETHER_HOOK_SOCKET" ] || exit 0; /usr/bin/curl -s -o /dev/null -m 2 --unix-socket "$TETHER_HOOK_SOCKET" -X POST --variable %TETHER_HOOK_TOKEN --variable %TETHER_SESSION_ID --expand-header 'Authorization: Bearer {{TETHER_HOOK_TOKEN}}' --expand-header 'X-Tether-Session: {{TETHER_SESSION_ID}}' -H 'Content-Type: application/json' --data-binary @- http://localhost/v1/claude/event >/dev/null 2>&1; exit 0
+```
+
+`localhost` is never resolved: `--unix-socket` carries the request.
+
+**What counts as a Tether entry:** a command hook that posts to `http://localhost/v1/claude/` through
+`$TETHER_HOOK_SOCKET`, or an entry of the earlier loopback-TCP shape: a handler whose `url` starts with
+`http://127.0.0.1:<legacy port>/v1/`, or whose `command` contains that prefix (`--port`, 7342 by default). An entry
+that is not exactly the current one for its event is *outdated*. Install removes every outdated Tether entry (the
+migration from the `http` hooks), then appends one matcher-less group `{"hooks":[<entry>]}` to each event that has
+no current entry; it never edits the owner's handlers. Uninstall removes every Tether handler, current or earlier,
+wherever it is, and drops only the groups, event arrays and `hooks` object that the removal emptied. An empty
+`hooks` object or event array the owner had before install does not come back, because it has no effect in Claude
+Code.
 
 **Safety:**
 - The file is parsed as strict JSON, with object key order and number lexemes kept. A file that is not JSON, or
@@ -111,8 +135,9 @@ or event array the owner had before install does not come back, because it has n
   duplicate keys), is refused and nothing is written.
 - Before any write, the file is copied to `settings.json.tether-backup-<yyyyMMddTHHmmss.SSSZ>` (mode 0600)
   beside it.
-- The new bytes go through an independent `JSONSerialization` check: the file minus Tether's entries must equal
-  the original, and the entries must equal the shapes above. Otherwise nothing is written.
+- The new bytes go through an independent `JSONSerialization` check: the file minus Tether's entries (current and
+  earlier) must equal the original minus them, and each event's Tether entries must be exactly the current entry
+  (or the current entries that were already there). Otherwise nothing is written.
 - The new bytes are staged in a temp file in the same folder and renamed over the file, keeping its mode. A
   symlinked file is written through to its target.
 - When the file changed after it was read, the write is abandoned and its backup removed.
@@ -134,18 +159,21 @@ tether-hooks uninstall [--settings-path P] [--port N] [--json] [--dry-run | --ye
   reviewed; if the file changed in between, the command exits 3.
 - Exit codes: 0 done or nothing to do; 1 not confirmed, so nothing was written; 2 the settings were refused;
   3 the file changed while it was being edited; 4 I/O error; 64 usage.
-- `--json` prints one object: `state`, `installed` and `missing` for status, or `diff`, `events`, `written`,
+- `--port N` is the port of the earlier loopback-TCP hooks, so their entries are recognized (7342 by default).
+- `--json` prints one object: `state`, `installed`, `missing` and `outdated` for status (`partial` with a non-empty
+  `outdated` means an earlier Tether's entries are there), or `diff`, `events`, `written`,
   `original_sha256` (dry run) and `backup_path` for an edit, or `error` and `message` on failure.
 
 **Mac Settings → Agents** (story 2): the Claude Code row runs `Tether.app/Contents/MacOS/tetherd hooks status --json`
-and shows "Claude Code: approvals off. Install hook.", "approvals partly set up" (with the missing events) or
-"approvals on.". Install and Remove run `install|uninstall --dry-run --json`, show the returned `diff` verbatim in a
+and shows "Claude Code: approvals off. Install hook.", "approvals partly set up" (with the missing events),
+"approvals need an update. Install hook." (earlier Tether entries, which Install replaces) or "approvals on.". Install and Remove run `install|uninstall --dry-run --json`, show the returned `diff` verbatim in a
 sheet, and write only on the sheet's confirm button with `--yes --if-sha256 <original_sha256> --json`. Exit 3 reads
 "Claude Code's settings changed after you reviewed them. Nothing was written."; a refused file reads "Claude Code:
 settings can't be read." with the installer's `message` under Details. The app passes `--settings-path` and `--port`
 only when launched with `-TetherHookSettingsPath` / `-TetherHookPort` (the e2e's temp file); hosted by XCTest it runs
-no installer at all. `Scripts/e2e-mac-hooks.sh` drives install, a changed-after-review refusal, remove and a
-malformed file through the app on a temp copy of `Scripts/fixtures/claude-settings/settings.json`.
+no installer at all. `Scripts/e2e-mac-hooks.sh` drives install, a changed-after-review refusal, remove, the
+migration of seeded earlier entries and a malformed file through the app on a temp copy of
+`Scripts/fixtures/claude-settings/settings.json`.
 
 ## 6. Approvals (E03 story 3)
 

@@ -16,7 +16,7 @@
 # Screenshots use `screencapture -l` when the terminal has Screen Recording, else the app's own drawing (whose
 # sidebar glass comes out blank).
 #
-# Usage: Scripts/e2e-mac-cockpit.sh --shots DIR [--app PATH] [--tsp-port N] [--hook-port N]
+# Usage: Scripts/e2e-mac-cockpit.sh --shots DIR [--app PATH] [--tsp-port N]
 #   Build TetherMac first. PATH defaults to TetherMac.app in xcodebuild's products. Screenshots: DIR/mac-cockpit-*.png.
 set -euo pipefail
 
@@ -24,14 +24,12 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP=""
 SHOTS=""
 TSP_PORT=17381
-HOOK_PORT=17382
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --app) APP="$2"; shift 2 ;;
         --shots) SHOTS="$2"; shift 2 ;;
         --tsp-port) TSP_PORT="$2"; shift 2 ;;
-        --hook-port) HOOK_PORT="$2"; shift 2 ;;
         -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
         *) echo "e2e: unknown argument $1" >&2; exit 2 ;;
     esac
@@ -78,7 +76,7 @@ printf '{"hook_silent_seconds": 3, "prevent_idle_sleep": false}\n' > "$WORK/data
 for project in billing-svc tether-api infra deploy web-app docs-site scratch notes; do mkdir -p "$WORK/$project"; done
 
 env -i HOME="$WORK/home" SHELL=/bin/sh PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG=en_US.UTF-8 TMPDIR="$WORK" \
-    "$BINARY" --data-dir "$WORK/data" --socket "$SOCKET" --tsp-port "$TSP_PORT" --hook-port "$HOOK_PORT" \
+    "$BINARY" --data-dir "$WORK/data" --socket "$SOCKET" --tsp-port "$TSP_PORT" \
     --keystore memory --no-bonjour --loopback-only --host-name "Smoke Mac" > "$WORK/tetherd.out" 2>&1 &
 PID=$!
 for _ in $(seq 1 50); do
@@ -87,7 +85,7 @@ for _ in $(seq 1 50); do
     sleep 0.2
 done
 [ -S "$SOCKET" ] || { echo "e2e: no socket after 10 s" >&2; exit 1; }
-echo "e2e: tetherd pid $PID, hook listener 127.0.0.1:$HOOK_PORT"
+echo "e2e: tetherd pid $PID, hook socket $WORK/data/hooks.sock"
 
 host_action() { # host_action ACTION -> result in $WORK/out (TETHER_E2E_* extras from the environment)
     rm -f "$WORK/out"
@@ -109,7 +107,7 @@ capture() {
 # post BODY: one Claude Code hook post from inside the session, as the installed hook sends it.
 POST="post() { /usr/bin/curl -s -o /dev/null -m 2 -X POST -H \"Authorization: Bearer \$TETHER_HOOK_TOKEN\" \
 -H \"X-Tether-Session: \$TETHER_SESSION_ID\" -H 'Content-Type: application/json' --data-binary \"\$1\" \
-http://127.0.0.1:$HOOK_PORT/v1/claude/event; }"
+--unix-socket \"\$TETHER_HOOK_SOCKET\" http://localhost/v1/claude/event; }"
 START='{"hook_event_name":"SessionStart","source":"startup"}'
 PROMPT='{"hook_event_name":"UserPromptSubmit"}'
 TOOL='{"hook_event_name":"PostToolUse","tool_name":"Bash"}'

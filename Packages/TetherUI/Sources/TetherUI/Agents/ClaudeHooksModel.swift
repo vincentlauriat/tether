@@ -62,6 +62,8 @@ public final class ClaudeHooksModel {
         case off
         /// Some of Tether's entries are there; Install adds the missing ones.
         case partial(missing: [String])
+        /// Entries of an earlier Tether (loopback-TCP hooks) are there; Install replaces them.
+        case outdated
         /// "Claude Code: approvals on."
         case on
         /// The settings file could not be read as settings (the failure says why).
@@ -103,6 +105,7 @@ public final class ClaudeHooksModel {
         case .checking: "Claude Code: checking…"
         case .off: "Claude Code: approvals off. Install hook."
         case .partial: "Claude Code: approvals partly set up. Install hook."
+        case .outdated: "Claude Code: approvals need an update. Install hook."
         case .on: "Claude Code: approvals on."
         case .unreadable: "Claude Code: settings can't be read."
         }
@@ -112,6 +115,7 @@ public final class ClaudeHooksModel {
     public var detail: String? {
         switch state {
         case .partial(let missing): "Missing: \(missing.joined(separator: ", "))."
+        case .outdated: "Install replaces the hooks an earlier Tether added with the current ones."
         case .on: "Claude Code sends permission requests and session events to Tether."
         case .off: "Install adds Tether's entries to Claude Code's settings and keeps everything else."
         case .checking, .unreadable: nil
@@ -120,14 +124,14 @@ public final class ClaudeHooksModel {
 
     public var canInstall: Bool {
         switch state {
-        case .off, .partial, .unreadable: !busy
+        case .off, .partial, .outdated, .unreadable: !busy
         default: false
         }
     }
 
     public var canRemove: Bool {
         switch state {
-        case .on, .partial: !busy
+        case .on, .partial, .outdated: !busy
         default: false
         }
     }
@@ -146,6 +150,7 @@ public final class ClaudeHooksModel {
         settingsPath = object["settings_path"] as? String
         switch raw {
         case "installed": state = .on
+        case "partial" where !(object["outdated"] as? [String] ?? []).isEmpty: state = .outdated
         case "partial": state = .partial(missing: object["missing"] as? [String] ?? [])
         default: state = .off
         }

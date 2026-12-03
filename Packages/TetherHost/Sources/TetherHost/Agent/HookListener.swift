@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import NIOCore
 import NIOHTTP1
@@ -8,44 +9,53 @@ import TetherCore
 
 /// Why the hook listener could not start.
 public enum HookListenerError: Error, Equatable, Sendable {
-    /// AD-10: the listener binds `127.0.0.1` only.
-    case nonLoopbackBind(String)
-    /// The bind failed (port in use, …).
+    /// The path does not fit in `sun_path` (103 bytes on Darwin).
+    case pathTooLong(String)
+    /// Something other than a socket exists at the path; it is never removed.
+    case notASocket(String)
+    /// The bind failed.
     case bindFailed(String)
 }
 
 /// One authenticated hook request on a known route.
 public struct HookRequest: Sendable {
     public var route: ClaudeAdapter.Route
-    /// `X-Tether-Session`, `nil` when missing or empty (Claude Code interpolates an unlisted variable as "").
+    /// `X-Tether-Session`, `nil` when missing or empty.
     public var sessionHeader: String?
     public var body: Data
 }
 
-/// The Claude Code hook listener (AD-10, `docs/contracts/hook-api-v1.md`): HTTP/1.1 on `127.0.0.1` with swift-nio.
+/// The Claude Code hook listener (AD-10, `docs/contracts/hook-api-v1.md`): HTTP/1.1 with swift-nio on a Unix socket
+/// in the host's 0700 data directory, reached by the installed command hooks through `curl --unix-socket`.
 ///
-/// - `POST /v1/claude/event` and `POST /v1/claude/permission`; a request without `Authorization: Bearer <token>`
-///   gets 401. Every other request (bad JSON, unknown route or method, oversized body) gets 200 with an empty body,
-///   which Claude Code reads as success with no decision. Nothing ever answers 4xx/5xx besides the 401.
+/// - The socket is mode 0600, and a peer whose uid (`LOCAL_PEERCRED`) is not `allowedUID` is closed before a byte is
+///   read. No TCP port: no other user, and no sandboxed app with a network-server entitlement, can bind it first.
+/// - `POST /v1/claude/event` and `POST /v1/claude/permission`. A request without `Authorization: Bearer <token>` gets
+///   401 as soon as its head arrives, and the connection closes without reading the body. Every other request (bad
+///   JSON, unknown route or method, oversized body) gets 200 with an empty body: no decision.
+/// - At most `maxConnections` connections at once; a connection past that is closed at accept.
 /// - The handler runs before the answer is written. It returns the answer body: `nil` for "no decision" (empty), or a
 ///   JSON body (the `PermissionRequest` decision, E03 story 3). When the client closes the connection first, the
 ///   handler's task is cancelled.
 /// - Unparseable HTTP framing closes the connection (a non-blocking error for Claude Code); no 400 is sent.
 public final class HookListener: Sendable {
-    /// The only host the listener binds (AD-10).
-    public static let loopbackHost = "127.0.0.1"
     public static let eventPath = "/v1/claude/event"
     public static let permissionPath = "/v1/claude/permission"
     public static let sessionHeader = "X-Tether-Session"
     /// Largest body read; a larger one is drained and dropped (still 200 empty).
     public static let defaultMaxBodyBytes = 8 * 1024 * 1024
+    /// Connections served at once: every hooked Claude Code session holds one per hook in flight, a parked
+    /// `PermissionRequest` included.
+    public static let defaultMaxConnections = 32
 
-    public let host: String
-    public let requestedPort: UInt16
+    public let socketPath: String
+    public let allowedUID: uid_t
+    public let maxConnections: Int
     private let token: HookToken
     private let maxBodyBytes: Int
     private let handler: @Sendable (HookRequest) async -> Data?
     private let state = Mutex<State>(State())
+    private let counters = Mutex<Counters>(Counters())
     private static let logger = Logger(subsystem: TetherConstants.logSubsystem, category: "hook")
 
     /// The request a connection is handling, and whether the connection has closed.
@@ -57,37 +67,63 @@ public final class HookListener: Sendable {
     private struct State {
         var channel: (any Channel)?
         var task: Task<Void, Never>?
-        var port: UInt16?
+        /// Inode of the bound socket file, so `stop()` removes only this listener's socket.
+        var inode: ino_t?
+    }
+
+    private struct Counters {
+        var open = 0
+        var refusedForUID = 0
+        var refusedForLimit = 0
     }
 
     /// - Parameters:
-    ///   - host: must be `127.0.0.1`; anything else throws `nonLoopbackBind`.
-    ///   - port: 7342 in `tetherd`, 0 for an ephemeral port (tests).
-    public init(host: String = HookListener.loopbackHost, port: UInt16, token: HookToken,
+    ///   - socketPath: `<data dir>/hooks.sock` in `tetherd`; must fit in `sun_path`.
+    ///   - allowedUID: the only uid served (the daemon's own).
+    public init(socketPath: String, allowedUID: uid_t = getuid(), token: HookToken,
                 maxBodyBytes: Int = HookListener.defaultMaxBodyBytes,
-                handler: @escaping @Sendable (HookRequest) async -> Data?) throws(HookListenerError) {
-        guard host == Self.loopbackHost else { throw .nonLoopbackBind(host) }
-        self.host = host
-        requestedPort = port
+                maxConnections: Int = HookListener.defaultMaxConnections,
+                handler: @escaping @Sendable (HookRequest) async -> Data?) {
+        self.socketPath = socketPath
+        self.allowedUID = allowedUID
         self.token = token
         self.maxBodyBytes = max(maxBodyBytes, 0)
+        self.maxConnections = max(maxConnections, 1)
         self.handler = handler
     }
 
-    /// The bound port once started.
-    public var port: UInt16? { state.withLock { $0.port } }
+    /// Whether the listener is serving.
+    public var isServing: Bool { state.withLock { $0.channel != nil } }
 
-    /// Binds and starts serving; returns the bound port.
-    @discardableResult
-    public func start() async throws(HookListenerError) -> UInt16 {
-        if let port { return port }
+    /// Peers closed at accept because their uid was not `allowedUID`.
+    public var refusedForUID: Int { counters.withLock { $0.refusedForUID } }
+
+    /// Peers closed at accept because `maxConnections` were open.
+    public var refusedForLimit: Int { counters.withLock { $0.refusedForLimit } }
+
+    /// Binds the socket (replacing a stale socket at the path, refusing any other file), sets it 0600 and starts
+    /// serving.
+    public func start() async throws(HookListenerError) {
+        if isServing { return }
+        let path = socketPath
+        guard !path.isEmpty, path.utf8.count < MemoryLayout.size(ofValue: sockaddr_un().sun_path) else {
+            throw .pathTooLong(path)
+        }
+        var existing = stat()
+        if lstat(path, &existing) == 0, (existing.st_mode & S_IFMT) != S_IFSOCK {
+            throw .notASocket(path)
+        }
         let server: NIOAsyncChannel<NIOAsyncChannel<HTTPServerRequestPart, HTTPServerResponsePart>, Never>
         do {
             server = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
-                .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
-                .bind(host: host, port: Int(requestedPort)) { channel in
-                    channel.eventLoop.makeCompletedFuture {
-                        try channel.pipeline.syncOperations.configureHTTPServerPipeline(withErrorHandling: false)
+                .bind(unixDomainSocketPath: path, cleanupExistingSocketFile: true) { [self] channel in
+                    admit(channel).flatMapThrowing {
+                        // No pipelining assistance: it stops reading while an answer is pending, and NIO has no early
+                        // EOF for Unix sockets, so a hook that gives up (curl killed at Claude Code's timeout) would go
+                        // unnoticed. Reading on lets the close cancel the parked request; NIOAsyncChannel's back
+                        // pressure still bounds what a client can queue, and requests are answered in order.
+                        try channel.pipeline.syncOperations.configureHTTPServerPipeline(withPipeliningAssistance: false,
+                                                                                         withErrorHandling: false)
                         return try NIOAsyncChannel<HTTPServerRequestPart, HTTPServerResponsePart>(
                             wrappingChannelSynchronously: channel)
                     }
@@ -95,10 +131,12 @@ public final class HookListener: Sendable {
         } catch {
             throw .bindFailed(String(describing: error))
         }
-        guard let address = server.channel.localAddress, address.ipAddress == Self.loopbackHost,
-              let bound = address.port, let port = UInt16(exactly: bound) else {
+        var bound = stat()
+        guard chmod(path, 0o600) == 0, lstat(path, &bound) == 0 else {
+            let reason = String(cString: strerror(errno))
             try? await server.channel.close()
-            throw .nonLoopbackBind(server.channel.localAddress?.ipAddress ?? "unknown")
+            unlink(path)
+            throw .bindFailed("chmod: \(reason)")
         }
         let task = Task { [self] in
             do {
@@ -120,21 +158,67 @@ public final class HookListener: Sendable {
         state.withLock {
             $0.channel = server.channel
             $0.task = task
-            $0.port = port
+            $0.inode = bound.st_ino
         }
-        Self.logger.info("hook listener on 127.0.0.1:\(port, privacy: .public)")
-        return port
+        Self.logger.info("hook listener on its Unix socket")
     }
 
-    /// Stops accepting and closes every connection.
+    /// Stops accepting, closes every connection and removes the socket file (only if it is still this listener's).
     public func stop() async {
-        let (channel, task) = state.withLock { state -> ((any Channel)?, Task<Void, Never>?) in
+        let (channel, task, inode) = state.withLock { state -> ((any Channel)?, Task<Void, Never>?, ino_t?) in
             defer { state = State() }
-            return (state.channel, state.task)
+            return (state.channel, state.task, state.inode)
         }
         try? await channel?.close()
         task?.cancel()
         await task?.value
+        var info = stat()
+        if let inode, lstat(socketPath, &info) == 0, (info.st_mode & S_IFMT) == S_IFSOCK, info.st_ino == inode {
+            unlink(socketPath)
+        }
+    }
+
+    /// Accept-time checks, on the child channel's event loop before any byte is read: the peer's uid, then the
+    /// connection limit. A refused peer only sees the close (a failed initializer alone leaves the channel open).
+    private func admit(_ channel: any Channel) -> EventLoopFuture<Void> {
+        checkPeer(channel).flatMapErrorThrowing { error in
+            channel.close(promise: nil)
+            throw error
+        }
+    }
+
+    private func checkPeer(_ channel: any Channel) -> EventLoopFuture<Void> {
+        guard let provider = channel as? any SocketOptionProvider else {
+            return channel.eventLoop.makeFailedFuture(Refused.noCredentials)
+        }
+        let credentials: EventLoopFuture<xucred> = provider.unsafeGetSocketOption(
+            level: SocketOptionLevel(SOL_LOCAL), name: SocketOptionName(LOCAL_PEERCRED))
+        return credentials.flatMapThrowing { [self] (credentials: xucred) in
+            guard credentials.cr_version == UInt32(XUCRED_VERSION), credentials.cr_uid == allowedUID else {
+                counters.withLock { $0.refusedForUID += 1 }
+                Self.logger.notice("closed a hook peer with a foreign uid")
+                throw Refused.foreignUID
+            }
+            let admitted = counters.withLock { counters -> Bool in
+                guard counters.open < maxConnections else {
+                    counters.refusedForLimit += 1
+                    return false
+                }
+                counters.open += 1
+                return true
+            }
+            guard admitted else {
+                Self.logger.notice("closed a hook connection: \(self.maxConnections) already open")
+                throw Refused.tooManyConnections
+            }
+            channel.closeFuture.whenComplete { [self] _ in counters.withLock { $0.open -= 1 } }
+        }
+    }
+
+    private enum Refused: Error {
+        case noCredentials
+        case foreignUID
+        case tooManyConnections
     }
 
     private func serve(_ connection: NIOAsyncChannel<HTTPServerRequestPart, HTTPServerResponsePart>) async {
@@ -155,6 +239,14 @@ public final class HookListener: Sendable {
                 for try await part in inbound {
                     switch part {
                     case .head(let requestHead):
+                        guard token.authorizes(requestHead.headers.first(name: "Authorization")) else {
+                            // Refused before the body is read: nothing of it is buffered.
+                            try await outbound.write(.head(HTTPResponseHead(
+                                version: requestHead.version, status: .unauthorized,
+                                headers: HTTPHeaders([("Content-Length", "0"), ("Connection", "close")]))))
+                            try await outbound.write(.end(nil))
+                            return
+                        }
                         head = requestHead
                         body.clear()
                         oversized = false
@@ -196,11 +288,10 @@ public final class HookListener: Sendable {
         }
     }
 
-    /// 401 for a bad token; otherwise runs the handler for a known route and answers 200 with its body (empty for
-    /// `nil`). The handler's task is cancelled if the connection closes while it runs (Claude Code gave up).
+    /// Runs the handler for a known route and answers 200 with its body (empty for `nil`); the token was checked on
+    /// the head. The handler's task is cancelled if the connection closes while it runs (Claude Code gave up).
     private func answer(_ head: HTTPRequestHead, body: Data?, inflight: borrowing Mutex<Inflight>) async
         -> (HTTPResponseStatus, Data?) {
-        guard token.authorizes(head.headers.first(name: "Authorization")) else { return (.unauthorized, nil) }
         let path = head.uri.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init)
         let route: ClaudeAdapter.Route? = switch path {
         case Self.eventPath: .event

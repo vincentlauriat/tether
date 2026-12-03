@@ -17,7 +17,7 @@
 #      (mac-approval-3-answered-elsewhere.png);
 #   4. a relaunched app rebuilds the three answers as greyed history from the host's events (mac-approval-4-history.png).
 #
-# Usage: Scripts/e2e-mac-approvals.sh --shots DIR [--app PATH] [--tsp-port N] [--hook-port N]
+# Usage: Scripts/e2e-mac-approvals.sh --shots DIR [--app PATH] [--tsp-port N]
 #   Build TetherMac (Debug) first. PATH defaults to TetherMac.app in xcodebuild's products.
 set -euo pipefail
 
@@ -25,14 +25,12 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP=""
 SHOTS=""
 TSP_PORT=17391
-HOOK_PORT=17392
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --app) APP="$2"; shift 2 ;;
         --shots) SHOTS="$2"; shift 2 ;;
         --tsp-port) TSP_PORT="$2"; shift 2 ;;
-        --hook-port) HOOK_PORT="$2"; shift 2 ;;
         -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
         *) echo "e2e: unknown argument $1" >&2; exit 2 ;;
     esac
@@ -83,7 +81,7 @@ chmod 700 "$WORK/data"
 printf '{"prevent_idle_sleep": false}\n' > "$WORK/data/host.json"
 
 env -i HOME="$WORK/home" SHELL=/bin/sh PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG=en_US.UTF-8 TMPDIR="$WORK" \
-    "$BINARY" --data-dir "$WORK/data" --socket "$SOCKET" --tsp-port "$TSP_PORT" --hook-port "$HOOK_PORT" \
+    "$BINARY" --data-dir "$WORK/data" --socket "$SOCKET" --tsp-port "$TSP_PORT" \
     --keystore memory --no-bonjour --loopback-only --host-name "Smoke Mac" > "$WORK/tetherd.out" 2>&1 &
 PID=$!
 for _ in $(seq 1 50); do
@@ -92,7 +90,7 @@ for _ in $(seq 1 50); do
     sleep 0.2
 done
 [ -S "$SOCKET" ] || { echo "e2e: no socket after 10 s" >&2; exit 1; }
-echo "e2e: tetherd pid $PID, hook listener 127.0.0.1:$HOOK_PORT"
+echo "e2e: tetherd pid $PID, hook socket $WORK/data/hooks.sock"
 
 wait_for() { # wait_for SECONDS DESCRIPTION COMMAND...
     local seconds="$1" what="$2"; shift 2
@@ -111,7 +109,7 @@ for n in 1 2 3; do eval "printf '%s' \"\$BODY$n\"" > "$WORK/body$n.json"; done
 LOOP="for n in 1 2 3; do while [ ! -f '$WORK/go'\$n ]; do sleep 0.2; done; \
 /usr/bin/curl -s -m 600 -o '$WORK/resp'\$n -w '%{http_code}' -X POST -H \"Authorization: Bearer \$TETHER_HOOK_TOKEN\" \
 -H \"X-Tether-Session: \$TETHER_SESSION_ID\" -H 'Content-Type: application/json' --data-binary @'$WORK/body'\$n.json \
-http://127.0.0.1:$HOOK_PORT/v1/claude/permission > '$WORK/code'\$n; done; sleep 3600"
+--unix-socket \"\$TETHER_HOOK_SOCKET\" http://localhost/v1/claude/permission > '$WORK/code'\$n; done; sleep 3600"
 ARGV="$(python3 -I -c 'import json,sys; print(json.dumps(["/bin/sh","-c",sys.argv[1]]))' "$LOOP")"
 rm -f "$WORK/out"
 TETHER_E2E_SOCKET="$SOCKET" TETHER_E2E_ACTION=create TETHER_E2E_OUT="$WORK/out" TETHER_E2E_NAME="api" \

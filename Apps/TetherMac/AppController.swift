@@ -373,8 +373,9 @@ final class AppController {
 /// `-TetherSnapshotDir DIR` writes a PNG of each of them (`DevSnapshots`), `-TetherSnapshotAt 3,20` at those
 /// seconds after connecting (default 3; later ones get a `-2`, `-3` suffix), `-TetherNotifications off` never asks
 /// for or posts notifications, `-TetherScriptDir DIR` (DEBUG) drives the approval cards from command files,
-/// `-TetherHookSettingsPath PATH` and `-TetherHookPort N` point Settings → Agents at another Claude Code settings
-/// file and hook port (the e2e's temp file; the default is the installer's: `$CLAUDE_CONFIG_DIR`, else `~/.claude`).
+/// `-TetherHookSettingsPath PATH` points Settings → Agents at another Claude Code settings file (the e2e's temp file;
+/// the default is the installer's: `$CLAUDE_CONFIG_DIR`, else `~/.claude`), and `-TetherHookPort N` names the port of
+/// the earlier loopback-TCP hooks the installer replaces (the e2e seeds such entries).
 struct LaunchOptions {
     var socketPath: String?
     var manageHost = true
@@ -387,7 +388,7 @@ struct LaunchOptions {
     var scriptDirectory: String?
     /// `-TetherHookSettingsPath PATH`: the Claude Code settings file Settings → Agents reads and edits.
     var hookSettingsPath: String?
-    /// `-TetherHookPort N`: the hook listener port written into the hooks (default 7342).
+    /// `-TetherHookPort N`: the port of the earlier loopback-TCP hook entries to recognize (installer `--port`; 7342).
     var hookPort: UInt16?
 
     init(arguments: [String: Any] = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)) {
