@@ -22,13 +22,22 @@ final class PairingWindowController: NSWindowController, NSWindowDelegate {
             self?.close()
         })
         window.center()
+        terminateObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [model] _ in
+            MainActor.assumeIsolated { model.appWillTerminate() }
+        }
         Task { await model.open() }
     }
+
+    private var terminateObserver: (any NSObjectProtocol)?
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
 
     func windowWillClose(_ notification: Notification) {
+        if let terminateObserver { NotificationCenter.default.removeObserver(terminateObserver) }
+        terminateObserver = nil
         let model = model
         Task { await model.cancel() }
         onClose?()

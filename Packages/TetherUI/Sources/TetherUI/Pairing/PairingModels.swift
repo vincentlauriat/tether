@@ -98,6 +98,12 @@ public final class PairingPanelModel {
         copiedToken = clipboard.write(code.uri)
     }
 
+    /// The app is quitting: windows do not close on terminate, so `cancel()` never runs. Takes the link off the
+    /// pasteboard synchronously (the host's code still expires on its own within 5 minutes).
+    public func appWillTerminate() {
+        clearCopiedLink()
+    }
+
     /// The code the link carries is gone (expired, re-issued, cancelled): take the link off the pasteboard unless the
     /// owner copied something else since.
     private func clearCopiedLink() {

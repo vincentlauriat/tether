@@ -115,6 +115,21 @@ actor FakePairingControl: PairingControl {
         #expect(clipboard.contents == "notes")
     }
 
+    /// Quitting does not close windows, so the panel's cancel never runs: the link is cleared on terminate.
+    @Test func quittingClearsTheCopiedLink() async {
+        let clipboard = FakeClipboard()
+        let panel = PairingPanelModel(control: FakePairingControl(base: base), clipboard: clipboard,
+                                      tickInterval: .seconds(3600))
+        panel.copyLink()
+        #expect(clipboard.contents == nil, "nothing to copy before a code is shown")
+        await panel.open()
+        panel.copyLink()
+        panel.copyLink()
+        panel.appWillTerminate()
+        #expect(clipboard.contents == nil)
+        await panel.cancel()
+    }
+
     @Test func noClipboardMeansNoCopyButton() async {
         let panel = PairingPanelModel(control: FakePairingControl(base: base), tickInterval: .seconds(3600))
         await panel.open()

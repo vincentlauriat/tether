@@ -102,8 +102,10 @@ public final class DevicePairingModel {
         guard phase != .pairing else { return }
         if case .paired = phase { return }
         phase = .pairing
+        // A pasted link may carry spaces or a line break picked up on the way (Notes, Messages).
+        let uri = text.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            let host = try await service.pairDevice(uri: text)
+            let host = try await service.pairDevice(uri: uri)
             phase = .paired(host)
             onPaired?(host)
         } catch {
