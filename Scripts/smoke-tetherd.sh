@@ -89,6 +89,7 @@ cleanup() {
 trap cleanup EXIT
 
 "$BINARY" --data-dir "$WORK/data" --socket "$SOCKET" --tsp-port "$TSP_PORT" \
+    --claude-settings "$WORK/claude-settings.json" \
     --keystore memory --no-bonjour --loopback-only > "$WORK/tetherd.out" 2>&1 &
 PID=$!
 

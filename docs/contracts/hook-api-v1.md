@@ -50,7 +50,18 @@ are supported." (§ SessionStart). Every Tether hook is now a command hook, `Ses
   listener on `127.0.0.1:7342` could be bound first by any local process (another user, a sandboxed app with the
   network-server entitlement), which would then have received every Claude Code session's prompts and tool I/O and
   could have answered `allow`.
-- The socket sits in the 0700 data directory and is set to 0600 right after `bind`. A connection whose peer uid
+- **Upgrade window.** Until the owner installs the current hooks, Claude Code's settings keep an earlier Tether's
+  `http` hooks to `127.0.0.1:7342`, and they fire from every Claude Code session on the Mac. `tetherd` never edits
+  the settings on its own; instead `LegacyHookGuard` reads them (read only, `ClaudeHookInstaller.status()`) at boot and
+  every 30 s, and while they carry such entries it holds `127.0.0.1:7342` itself (`LegacyHookSink`): every request is
+  answered `200` with an empty body (no decision, so Claude Code's own prompt shows) as soon as its head has arrived,
+  the body is never read, and nothing is stored or logged. The port is released once no earlier entry remains. A port
+  it cannot bind is logged and retried at the next check; it never fails the boot. `tetherd --claude-settings PATH`
+  (default: the installer's path, `$CLAUDE_CONFIG_DIR/settings.json` or `~/.claude/settings.json`),
+  `--legacy-hook-port N` and `--legacy-hook-check SECONDS` exist for tests and e2es; every script points its tetherd
+  at a temp settings file.
+- The socket sits in the 0700 data directory. It is bound inside a private 0700 staging directory next to it (`.hXXXXXX`), set to 0600, then renamed
+  into place, so it is never reachable with the process umask's mode. A connection whose peer uid
   (`LOCAL_PEERCRED`) is not the daemon's is closed before a byte is read. An existing socket at the path is replaced;
   any other file there is refused (`HookListenerError.notASocket`) and never removed. `stop` removes the socket only if
   it is still the listener's (same inode).
@@ -174,6 +185,12 @@ only when launched with `-TetherHookSettingsPath` / `-TetherHookPort` (the e2e's
 no installer at all. `Scripts/e2e-mac-hooks.sh` drives install, a changed-after-review refusal, remove, the
 migration of seeded earlier entries and a malformed file through the app on a temp copy of
 `Scripts/fixtures/claude-settings/settings.json`.
+
+**Outdated hooks on the Mac** (the upgrade window): while the status reads outdated, the menu bar panel shows
+"Claude Code hooks need an update", and once per launch an alert says why with "Review update…" (Settings → Agents
+with the install diff on screen) and "Later". Nothing is written without the sheet's confirm. The e2e relaunches the
+app over seeded earlier entries, captures the alert, checks that tetherd answers the earlier port with an empty 200,
+and that it releases the port after the reviewed install.
 
 ## 6. Approvals (E03 story 3)
 

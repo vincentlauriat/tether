@@ -88,4 +88,4 @@ Les dépendances vont dans un seul sens : apps → `TetherUI` / `TetherClient` /
   - ce que fait Claude Code quand un hook dépasse son délai ;
   - ce que fait Claude Code d'une réponse 2xx vide.
 - **Valeurs provisoires :** le préfixe de bundle `fr.lauriat.tether` et le port 7341 (TSP). Les hooks n'utilisent
-  plus de port TCP (AD-10) ; 7342 sert seulement à reconnaître les anciennes entrées de hooks que l'installeur remplace.
+  plus de port TCP (AD-10) ; 7342 sert à reconnaître les anciennes entrées de hooks que l'installeur remplace, et `tetherd` le tient (en répondant « pas de décision ») seulement tant que les réglages de Claude Code les contiennent (`hook-api-v1.md` §2, fenêtre de mise à jour).

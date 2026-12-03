@@ -30,13 +30,19 @@ import TetherTransport
         #expect(options.advertise)
         #expect(!options.loopbackOnly)
         #expect(options.hostVersion == "7")
+        #expect(options.claudeSettingsPath == NSHomeDirectory() + "/.claude/settings.json", "watched read-only")
+        #expect(options.legacyHookPort == 7342 && options.legacyHookCheck == .seconds(30))
+        let configured = try HostDaemon.Options.parse([], environment: ["CLAUDE_CONFIG_DIR": "/tmp/cc"])
+        #expect(configured.claudeSettingsPath == "/tmp/cc/settings.json")
+        #expect(HostDaemon.Options().claudeSettingsPath == nil, "an Options built in code watches nothing")
     }
 
     @Test func everyFlagParses() throws {
         let options = try HostDaemon.Options.parse(
             ["--data-dir", "/tmp/x", "--socket", "/tmp/x.sock", "--tsp-port", "17341", "--hook-socket", "/tmp/x.hooks.sock",
              "--keystore", "memory", "--no-bonjour", "--loopback-only", "--host-version", "42",
-             "--host-name", "Smoke Mac", "--push-record", "/tmp/x/pushes.jsonl"],
+             "--host-name", "Smoke Mac", "--push-record", "/tmp/x/pushes.jsonl", "--claude-settings", "/tmp/x/s.json",
+             "--legacy-hook-port", "17999", "--legacy-hook-check", "2"],
             environment: [:])
         #expect(options.pushRecordFile?.path(percentEncoded: false) == "/tmp/x/pushes.jsonl")
         #expect(options.dataDirectory.path(percentEncoded: false).hasPrefix("/tmp/x"))
@@ -48,6 +54,8 @@ import TetherTransport
         #expect(options.loopbackOnly)
         #expect(options.hostVersion == "42")
         #expect(options.hostName == "Smoke Mac")
+        #expect(options.claudeSettingsPath == "/tmp/x/s.json" && options.legacyHookPort == 17999)
+        #expect(options.legacyHookCheck == .seconds(2))
     }
 
     @Test func aRelativeHookSocketIsMadeAbsolute() throws {
@@ -69,6 +77,7 @@ import TetherTransport
         (["--tsp-port", "x"], .invalidValue("--tsp-port", "x")),
         (["--hook-socket"], .missingValue("--hook-socket")),
         (["--hook-port", "7342"], .unknownArgument("--hook-port")),
+        (["--legacy-hook-check", "0"], .invalidValue("--legacy-hook-check", "0")),
         (["--keystore", "files"], .invalidValue("--keystore", "files")),
     ])
     func badCommandLinesAreRefused(arguments: [String], expected: HostDaemon.OptionsError) {

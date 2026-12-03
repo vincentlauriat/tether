@@ -82,6 +82,7 @@ printf '{"prevent_idle_sleep": false}\n' > "$WORK/data/host.json"
 
 env -i HOME="$WORK/home" SHELL=/bin/sh PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG=en_US.UTF-8 TMPDIR="$WORK" \
     "$BINARY" --data-dir "$WORK/data" --socket "$SOCKET" --tsp-port "$TSP_PORT" \
+    --claude-settings "$WORK/claude-settings.json" \
     --keystore memory --no-bonjour --loopback-only --host-name "Smoke Mac" > "$WORK/tetherd.out" 2>&1 &
 PID=$!
 for _ in $(seq 1 50); do

@@ -54,11 +54,20 @@ public enum HostDaemon {
         public var hostName: String?
         /// Smoke runs and e2es: alerts are appended to this JSONL file instead of being sent to APNs.
         public var pushRecordFile: URL?
+        /// The Claude Code settings file watched for earlier Tether `http` hooks (`LegacyHookGuard`); `nil` watches
+        /// nothing. `parse` sets it to `--claude-settings`, else the installer's default path.
+        public var claudeSettingsPath: String?
+        /// The earlier hook port those entries name, which the guard holds while they remain.
+        public var legacyHookPort: UInt16
+        /// How often the guard reads the settings again.
+        public var legacyHookCheck: Duration
 
         public init(dataDirectory: URL = HostStorage.defaultRoot, socketPath: String? = nil, tspPort: UInt16? = nil,
                     hookSocketPath: String? = nil, keyStore: KeyStoreChoice = .keychain, advertise: Bool = true,
                     loopbackOnly: Bool = false, hostVersion: String = "0", hostName: String? = nil,
-                    pushRecordFile: URL? = nil) {
+                    pushRecordFile: URL? = nil, claudeSettingsPath: String? = nil,
+                    legacyHookPort: UInt16 = TetherConstants.hookPort,
+                    legacyHookCheck: Duration = LegacyHookGuard.defaultInterval) {
             self.dataDirectory = dataDirectory
             self.socketPath = socketPath
             self.tspPort = tspPort
@@ -69,12 +78,16 @@ public enum HostDaemon {
             self.hostVersion = hostVersion
             self.hostName = hostName
             self.pushRecordFile = pushRecordFile
+            self.claudeSettingsPath = claudeSettingsPath
+            self.legacyHookPort = legacyHookPort
+            self.legacyHookCheck = legacyHookCheck
         }
 
         public static let usage = """
             usage: tetherd [--data-dir DIR] [--socket PATH] [--tsp-port N] [--hook-socket PATH]
                            [--keystore keychain|memory] [--no-bonjour] [--loopback-only] [--host-version V]
-                           [--host-name NAME] [--push-record FILE]
+                           [--host-name NAME] [--push-record FILE] [--claude-settings PATH]
+                           [--legacy-hook-port N] [--legacy-hook-check SECONDS]
             """
 
         /// `path` made absolute against the working directory, so a session's `TETHER_HOOK_SOCKET` resolves the same
@@ -108,6 +121,12 @@ public enum HostDaemon {
                 case "--socket": options.socketPath = try value(flag)
                 case "--tsp-port": options.tspPort = try port(flag)
                 case "--hook-socket": options.hookSocketPath = absolutePath(try value(flag))
+                case "--claude-settings": options.claudeSettingsPath = absolutePath(try value(flag))
+                case "--legacy-hook-port": options.legacyHookPort = try port(flag)
+                case "--legacy-hook-check":
+                    let text = try value(flag)
+                    guard let seconds = Int(text), seconds > 0 else { throw .invalidValue(flag, text) }
+                    options.legacyHookCheck = .seconds(seconds)
                 case "--keystore":
                     let text = try value(flag)
                     guard let choice = KeyStoreChoice(rawValue: text) else { throw .invalidValue(flag, text) }
@@ -119,6 +138,10 @@ public enum HostDaemon {
                 case "--push-record": options.pushRecordFile = URL(filePath: try value(flag))
                 default: throw .unknownArgument(flag)
                 }
+            }
+            if options.claudeSettingsPath == nil {
+                options.claudeSettingsPath = HookInstallerCLI.resolveSettingsURL(explicit: nil, environment: environment)
+                    .path(percentEncoded: false)
             }
             return options
         }
@@ -171,6 +194,8 @@ public enum HostDaemon {
         public let idleSleep: IdleSleepPolicy?
         /// Bound TCP port of the remote listener.
         public let tspPort: UInt16
+        /// Holds the earlier hook port while Claude Code's settings still name it; `nil` when nothing is watched.
+        public let legacyHooks: LegacyHookGuard?
         /// The hook listener's socket while it serves; `nil` when it could not start (approvals then stay local).
         public var hookSocketPath: String? {
             get async { await bridge.hookSocketPath }
@@ -178,7 +203,7 @@ public enum HostDaemon {
 
         init(storage: HostStorage, settings: HostSettings, identity: TLSIdentity, registry: SessionRegistry,
              server: TSPServer, pairing: PairingStore, bridge: AgentBridge, push: PushService,
-             idleSleep: IdleSleepPolicy?, tspPort: UInt16) {
+             idleSleep: IdleSleepPolicy?, tspPort: UInt16, legacyHooks: LegacyHookGuard?) {
             self.storage = storage
             self.settings = settings
             self.identity = identity
@@ -189,6 +214,7 @@ public enum HostDaemon {
             self.push = push
             self.idleSleep = idleSleep
             self.tspPort = tspPort
+            self.legacyHooks = legacyHooks
         }
 
         public var socketPath: String { server.socketPath }
@@ -196,6 +222,7 @@ public enum HostDaemon {
         /// Stops the hook bridge, every listener (the socket file is removed), the power assertion and the sessions
         /// (AD-4: PTYs do not outlive the daemon).
         public func stop() async {
+            await legacyHooks?.stop()
             await bridge.stop()
             await server.stop()
             idleSleep?.releaseNow()
@@ -262,7 +289,16 @@ public enum HostDaemon {
         let bridge = await AgentBridge.start(registry: registry, server: server, token: token,
                                              socketPath: options.hookSocketPath)
 
+        // While Claude Code's settings still carry the earlier `http` hooks, their port is held and answered "no
+        // decision", so no other process can bind it and answer them. Never fails the boot.
+        let legacyHooks = options.claudeSettingsPath.map {
+            LegacyHookGuard(settingsURL: URL(filePath: $0), legacyPort: options.legacyHookPort,
+                            interval: options.legacyHookCheck)
+        }
+        await legacyHooks?.start()
+
         func unwind() async {
+            await legacyHooks?.stop()
             await bridge.stop()
             await server.stop()
             policy?.releaseNow()
@@ -301,7 +337,7 @@ public enum HostDaemon {
         logger.info("tetherd booted: host \(identity.id, privacy: .public), TSP \(tspPort), hooks \(hooks, privacy: .public)")
         return RunningHost(storage: storage, settings: settings, identity: identity, registry: registry,
                            server: server, pairing: pairing, bridge: bridge, push: push, idleSleep: policy,
-                           tspPort: tspPort)
+                           tspPort: tspPort, legacyHooks: legacyHooks)
     }
 
     /// The Mac's computer name (System Settings → General → Sharing), read from the dynamic store: no DNS lookup,

@@ -88,4 +88,5 @@ Dependencies point one way: apps → `TetherUI` / `TetherClient` / `TetherHost` 
   - what Claude Code does when a hook times out;
   - what Claude Code does with an empty 2xx response.
 - **Placeholders:** the bundle prefix `fr.lauriat.tether` and port 7341 (TSP). The hooks no longer use a TCP port
-  (AD-10); 7342 only identifies the earlier hook entries that the installer replaces.
+  (AD-10); 7342 identifies the earlier hook entries that the installer replaces, and `tetherd` holds it (answering
+  "no decision") only while Claude Code's settings still carry them (`hook-api-v1.md` §2, upgrade window).
