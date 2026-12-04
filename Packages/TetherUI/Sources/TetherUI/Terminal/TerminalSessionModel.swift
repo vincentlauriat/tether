@@ -405,13 +405,29 @@ public final class TerminalSessionModel {
     public func refresh(_ info: SessionInfo?) {
         guard let info else {
             if exit == nil { exit = Exit(code: nil, at: now()) }
+            hostAnsweredForEndedSession()
             return
         }
         session = info
         syncGrid()
-        if info.state == .exited, exit == nil {
-            exit = Exit(code: info.exitCode, at: now())
+        if info.state == .exited {
+            if exit == nil { exit = Exit(code: info.exitCode, at: now()) }
+            hostAnsweredForEndedSession()
         }
+    }
+
+    /// The host answered (this record came in `Welcome` or `SessionList`) for a session that has ended: no output
+    /// will ever make the link live, so "Reconnecting…" or "offline" ends here, under the "Exited" footer.
+    /// Only a lost link: `.connecting` (first open, relaunch) still has its attach to come, which may resume from the
+    /// cached screen's cursor.
+    private func hostAnsweredForEndedSession() {
+        guard link == .reconnecting || link == .offline else { return }
+        link = .live
+        graceTask?.cancel()
+        reconnectingVisible = false
+        lostAt = nil
+        // An ended session takes no input: what was queued while away is dropped.
+        clearQueue()
     }
 
     /// One event of this session.
