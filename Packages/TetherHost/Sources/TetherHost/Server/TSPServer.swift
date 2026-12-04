@@ -493,6 +493,9 @@ public actor TSPServer {
                 },
                 deviceSeen: { [weak self] deviceID in
                     await self?.remoteConfiguration?.pairing?.markSeen(deviceID)
+                },
+                hostAddresses: { [weak self] in
+                    await self?.remoteConfiguration?.advertisedAddresses() ?? []
                 }))
         connections[id] = connection
         await connection.start()

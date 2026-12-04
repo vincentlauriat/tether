@@ -132,6 +132,32 @@ public final class PairedHostStore: Sendable {
         }
     }
 
+    /// At most this many stored addresses per host.
+    public static let maxAddresses = 8
+
+    /// Folds the host's current addresses (`Welcome.host_addrs`) into the stored ones: the current ones first, in
+    /// the host's order, then the earlier ones not among them, at most `maxAddresses`. Earlier addresses are kept so
+    /// one connection made while the Mac lacked an address (Tailscale down) does not lose the remote path. Empty
+    /// entries are dropped. Returns true when the stored list changed.
+    @discardableResult
+    public func refreshAddresses(_ hostID: String, current: [String]) throws(PairedHostStoreError) -> Bool {
+        try lock.withLock { _ throws(PairedHostStoreError) in
+            var file = try readCache()
+            guard let index = file.hosts.firstIndex(where: { $0.hostID == hostID }) else { return false }
+            let merged = Self.merged(current: current, stored: file.hosts[index].addresses)
+            guard !merged.isEmpty, merged != file.hosts[index].addresses else { return false }
+            file.hosts[index].addresses = merged
+            try writeCache(file)
+            return true
+        }
+    }
+
+    static func merged(current: [String], stored: [String]) -> [String] {
+        var seen = Set<String>()
+        let all = (current + stored).filter { !$0.isEmpty && $0.count <= 253 && seen.insert($0).inserted }
+        return Array(all.prefix(maxAddresses))
+    }
+
     /// Marks `hostID` revoked (or clears the mark).
     public func setRevoked(_ hostID: String, _ revoked: Bool) throws(PairedHostStoreError) {
         try lock.withLock { _ throws(PairedHostStoreError) in

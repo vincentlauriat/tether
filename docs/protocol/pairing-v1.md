@@ -36,7 +36,7 @@ tether://pair?v=1&host=<host_id>&spki=<b64u>&addrs=<a,b,…>&port=<p>&otp=<b64u>
 | `v` | int | `1`. Any other value: refuse the code (`unsupportedVersion`) |
 | `host` | devid | `host_id`: lowercase base32 (RFC 4648, unpadded) of the first 16 bytes of `spki`, 26 characters. The device checks it matches `spki` |
 | `spki` | b64u | SHA-256 of the host certificate's DER SubjectPublicKeyInfo, 32 bytes: the pin |
-| `addrs` | list | Comma-separated host addresses, LAN IPv4 first, then Tailscale (100.64.0.0/10); each element percent-encoded, no brackets. At least one. A loopback-only host (`tetherd --loopback-only`, tests and smoke runs) advertises `127.0.0.1` alone, the only address its listener serves |
+| `addrs` | list | Comma-separated host addresses in dialling order: LAN IPv4, LAN IPv6 (stable global unicast; temporary, deprecated and CLAT46 addresses are left out), then Tailscale IPv4 (100.64.0.0/10) and IPv6 (fd7a:115c:a1e0::/48); the 464XLAT block 192.0.0.0/24 is never listed. At most 6, two of them kept for Tailscale. Each element percent-encoded, no brackets. At least one. `Welcome.host_addrs` (`tsp-v1.md` §6) keeps them current after pairing. A loopback-only host (`tetherd --loopback-only`, tests and smoke runs) advertises `127.0.0.1` alone, the only address its listener serves |
 | `port` | u16 | TCP port of the mutual-TLS listener (`host.json` `tsp_port`, 7341 by default), not 0 |
 | `otp` | b64u | The one-time code: 16 random bytes (system CSPRNG) |
 | `exp` | int | Expiry, Unix **seconds**: issue time + 300. (`host.pairing_issued.expires_at` carries the same instant in ms) |

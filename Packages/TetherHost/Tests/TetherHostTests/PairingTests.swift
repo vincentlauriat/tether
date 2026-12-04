@@ -442,4 +442,34 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
         #expect(!HostAddresses.isTailscale(0x6480_0000))
         #expect(HostAddresses.current().allSatisfy { !$0.hasPrefix("127.") })
     }
+
+    /// A Mac on the iPhone's shared connection: its IPv4 is the 464XLAT 192.0.0.2, useless to the phone; the stable
+    /// global IPv6 is what reaches it (2026-12-04, Tailscale off on the phone).
+    @Test func addressesSkipTheTranslatorAndKeepStableIPv6() {
+        func v6(_ text: String, flags: Int32) -> HostAddresses.IPv6Address {
+            var address = in6_addr()
+            _ = inet_pton(AF_INET6, text, &address)
+            return HostAddresses.IPv6Address(bytes: withUnsafeBytes(of: address) { Array($0) }, flags: flags)
+        }
+        let ipv4: [UInt32] = [0xC000_0002, 0x6440_0001]  // 192.0.0.2, 100.64.0.1
+        let ipv6 = [
+            v6("fe80::1:2:3:4", flags: 0x400),    // link-local
+            v6("2001:db8:1:2::a", flags: 0x440),  // secured, autoconf: stable
+            v6("2001:db8:1:2::b", flags: 0xC0),   // temporary
+            v6("2001:db8:1:2::c", flags: 0x1000), // CLAT46
+            v6("2001:db8:1:2::d", flags: 0x10),   // deprecated
+            v6("2001:db8:1:2::a", flags: 0x440),  // duplicate
+            v6("fd7a:115c:a1e0::1", flags: 0),    // Tailscale
+            v6("fd00::1", flags: 0),              // ULA, not Tailscale
+        ]
+        #expect(HostAddresses.ordered(ipv4: ipv4, ipv6: ipv6) == [
+            "2001:db8:1:2::a", "100.64.0.1", "fd7a:115c:a1e0::1"])
+    }
+
+    @Test func addressesAreCapped() {
+        let ipv4 = (1 ... 20).map { 0x0A00_0000 | UInt32($0) }
+        let ordered = HostAddresses.ordered(ipv4: ipv4 + [0x6440_0001], ipv6: [])
+        #expect(ordered.count == HostAddresses.maxCount)
+        #expect(ordered.last == "100.64.0.1")
+    }
 }

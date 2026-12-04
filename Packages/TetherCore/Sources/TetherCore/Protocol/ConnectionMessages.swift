@@ -66,15 +66,19 @@ public struct Welcome: Sendable, Equatable, Codable {
     public var evSeq: UInt64
     /// The host's display name (the Mac's computer name), optional: clients show "Mac" without it.
     public var hostName: String?
+    /// The host's current addresses (remote connections only), in dialling order: devices refresh the addresses
+    /// they stored at pairing from it. Older hosts omit it.
+    public var hostAddresses: [String]?
 
     public init(proto: UInt16, hostID: String, hostVersion: String, sessions: [SessionInfo], evSeq: UInt64,
-                hostName: String? = nil) {
+                hostName: String? = nil, hostAddresses: [String]? = nil) {
         self.proto = proto
         self.hostID = hostID
         self.hostVersion = hostVersion
         self.sessions = sessions
         self.evSeq = evSeq
         self.hostName = hostName
+        self.hostAddresses = hostAddresses
     }
 
     enum CodingKeys: String, CodingKey {
@@ -84,6 +88,7 @@ public struct Welcome: Sendable, Equatable, Codable {
         case sessions
         case evSeq = "ev_seq"
         case hostName = "host_name"
+        case hostAddresses = "host_addrs"
     }
 }
 
