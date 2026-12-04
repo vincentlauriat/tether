@@ -309,6 +309,19 @@ import TetherCore
         #expect(!control.calls.contains(.input(Array("a".utf8))))
     }
 
+    /// A relaunch on an exited session: the host's record comes before the attach, which must still resume from the
+    /// cached cursor instead of wiping the screen.
+    @Test func anExitedSessionOpenedFromTheCacheKeepsItsCursor() throws {
+        let model = liveModel(now: { [clock] in clock })
+        let cache = try #require(model.cacheRecord(hostID: "h1"))
+        let restored = TerminalSessionModel(session: info, surface: FakeSurface(), control: control, cached: cache)
+        var exited = info
+        exited.state = .exited
+        restored.refresh(exited)
+        #expect(restored.restoredCursor == cache.cursor)
+        #expect(restored.link == .connecting, "the first attach is still to come")
+    }
+
     @Test func theCachedScreenShowsAtOnceAndKnowsItsCursor() throws {
         let model = liveModel(now: { [clock] in clock })
         model.receive(.output(sessionID: info.sessionID, seq: 3, bytes: Data("hello\n".utf8)))
