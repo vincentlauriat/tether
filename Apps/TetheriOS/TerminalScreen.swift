@@ -26,6 +26,7 @@ struct TerminalScreen: View {
         Group {
             if let terminal = screen.terminal, tabletop {
                 TabletopLayout(title: terminal.title, terminal: content(terminal),
+                               bar: screen.hardwareKeyboard ? nil : screen.inlineBar,
                                showKeyboard: { screen.surface?.setKeyboardVisible(true) },
                                close: { navigation.path = [] })
             } else if let terminal = screen.terminal {
@@ -43,6 +44,7 @@ struct TerminalScreen: View {
             screen.open(link: link, session: route.session, dark: colorScheme == .dark,
                         cached: app.takeCachedScreen(for: route), keyboard: !tent)
         }
+        .onChange(of: tabletop, initial: true) { _, tabletop in screen.inlineAccessory = tabletop }
         .onChange(of: tent) { _, tent in screen.surface?.setKeyboardVisible(!tent && screen.terminal?.exit == nil) }
         // Back, another session or Settings closes it through the window's navigation, not on disappear: the split
         // view and the stack swap views without closing the terminal.
@@ -124,6 +126,13 @@ final class TerminalScreenState {
     @ObservationIgnored let placement = CanvasPlacement()
     @ObservationIgnored private let keyboard = TerminalKeyboardModel()
     @ObservationIgnored private var accessory: AccessoryBarView?
+    /// Tabletop: iOS lifts a keyboard's accessory above the hinge, far from the keys, so the bar is drawn by the
+    /// layout right above the keys instead (a second view on the same keyboard model).
+    var inlineAccessory = false {
+        didSet { if inlineAccessory != oldValue { updateAccessory() } }
+    }
+    private(set) var hardwareKeyboard = false
+    @ObservationIgnored private(set) lazy var inlineBar = AccessoryBarView(model: keyboard)
     @ObservationIgnored private var keyboardObservers: [any NSObjectProtocol] = []
 
     var backgroundColor: UIColor {
@@ -217,7 +226,8 @@ final class TerminalScreenState {
     static let keyboardReturnHold: Duration = .seconds(1)
 
     private func updateAccessory() {
-        surface?.inputAccessory = GCKeyboard.coalesced == nil ? accessory : nil
+        hardwareKeyboard = GCKeyboard.coalesced != nil
+        surface?.inputAccessory = hardwareKeyboard || inlineAccessory ? nil : accessory
     }
 
     isolated deinit {
@@ -233,9 +243,12 @@ final class TerminalScreenState {
 struct TabletopLayout<Terminal: View>: View {
     /// Points kept clear on each side of the fold.
     static var foldClearance: CGFloat { 12 }
+    static var keyboardInsetThreshold: CGFloat { 120 }
 
     let title: String
     let terminal: Terminal
+    /// The accessory bar, drawn here right above the keys; `nil` with a hardware keyboard.
+    let bar: UIView?
     let showKeyboard: () -> Void
     let close: () -> Void
 
@@ -244,12 +257,16 @@ struct TabletopLayout<Terminal: View>: View {
             // The whole window, safe areas and the keyboard included: the hinge sits at its middle.
             let window = proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom
             let fold = window / 2 - proxy.safeAreaInsets.top
-            let keyboardUp = proxy.size.height < fold
+            // The keyboard's frame starts at its keys, below the hinge: it covers far more than the home indicator.
+            let keyboardUp = proxy.safeAreaInsets.bottom > Self.keyboardInsetThreshold
             VStack(spacing: 0) {
                 terminal
                     .frame(height: max(0, min(fold - Self.foldClearance, proxy.size.height)))
                 if keyboardUp {
                     Spacer(minLength: 0)
+                    if let bar {
+                        InlineAccessoryBar(view: bar).frame(height: AccessoryBarView.height)
+                    }
                 } else {
                     Color.clear.frame(height: Self.foldClearance * 2)
                     VStack(spacing: 12) {
@@ -271,6 +288,14 @@ struct TabletopLayout<Terminal: View>: View {
             showKeyboard()
         }
     }
+}
+
+/// The accessory bar inside the tabletop layout.
+struct InlineAccessoryBar: UIViewRepresentable {
+    let view: UIView
+
+    func makeUIView(context: Context) -> UIView { view }
+    func updateUIView(_ view: UIView, context: Context) {}
 }
 
 /// Hosts the surface's UIKit view; the grid follows the view's size (rotation, keyboard), and the model sends it.
@@ -459,7 +484,9 @@ final class AccessoryBarView: UIInputView {
 
     required init?(coder: NSCoder) { nil }
 
-    override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: 52) }
+    static let height: CGFloat = 52
+
+    override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: Self.height) }
 
     private func build() {
         let leading = row(TerminalKeyboardModel.leading)
