@@ -24,6 +24,11 @@ import Testing
         #expect(DockPresence.wantsDock([window(visible: false, minimized: true)]))
     }
 
+    @Test func hidingTheAppKeepsTheDockIcon() {
+        #expect(DockPresence.wantsDock([window(visible: false)], appHidden: true))
+        #expect(!DockPresence.wantsDock([window(panel: true, visible: false)], appHidden: true))
+    }
+
     @Test func aClosedWindowHidesTheDockIcon() {
         #expect(!DockPresence.wantsDock([window(visible: false)]))
     }
@@ -55,6 +60,18 @@ import Testing
         #expect(!item.isEnabled)
     }
 
+    @Test func aFailedRegistrationIsTriedAgainNextLaunch() {
+        let store = defaults()
+        let url = URL(filePath: "/Applications/TetherMac.app")
+        let failing = FailingLoginItem()
+        let first = LoginItemModel(item: failing, defaults: store, bundleURL: url)
+        first.registerOnFirstInstalledLaunch()
+        #expect(first.errorMessage != nil)
+        let item = InertLoginItem()
+        LoginItemModel(item: item, defaults: store, bundleURL: url).registerOnFirstInstalledLaunch()
+        #expect(item.isEnabled)
+    }
+
     @Test func turningItOffSticksAcrossLaunches() {
         let store = defaults()
         let item = InertLoginItem()
@@ -65,4 +82,12 @@ import Testing
         LoginItemModel(item: item, defaults: store, bundleURL: url).registerOnFirstInstalledLaunch()
         #expect(!item.isEnabled)
     }
+}
+
+@MainActor private final class FailingLoginItem: LoginItemControlling {
+    struct Refused: Error {}
+    var isEnabled: Bool { false }
+    var requiresApproval: Bool { false }
+    func register() throws { throw Refused() }
+    func unregister() throws {}
 }

@@ -19,8 +19,9 @@ final class DockPresence {
     private var observers: [NSObjectProtocol] = []
     private var pending = false
 
-    static func wantsDock(_ windows: [DockWindowTraits]) -> Bool {
-        windows.contains { !$0.isPanel && $0.isTitled && ($0.isVisible || $0.isMiniaturized) }
+    /// `appHidden` (⌘H) hides every window: the Dock icon stays, it is how they come back.
+    static func wantsDock(_ windows: [DockWindowTraits], appHidden: Bool = false) -> Bool {
+        windows.contains { !$0.isPanel && $0.isTitled && ($0.isVisible || $0.isMiniaturized || appHidden) }
     }
 
     func start() {
@@ -28,6 +29,7 @@ final class DockPresence {
         let names: [Notification.Name] = [
             NSWindow.didBecomeKeyNotification, NSWindow.didChangeOcclusionStateNotification,
             NSWindow.willCloseNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
+            NSApplication.didHideNotification, NSApplication.didUnhideNotification,
         ]
         for name in names {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) {
@@ -54,7 +56,7 @@ final class DockPresence {
             DockWindowTraits(isPanel: $0 is NSPanel, isTitled: $0.styleMask.contains(.titled),
                              isVisible: $0.isVisible, isMiniaturized: $0.isMiniaturized)
         }
-        let policy: NSApplication.ActivationPolicy = Self.wantsDock(traits) ? .regular : .accessory
+        let policy: NSApplication.ActivationPolicy = Self.wantsDock(traits, appHidden: NSApp.isHidden) ? .regular : .accessory
         guard NSApp.activationPolicy() != policy else { return }
         NSApp.setActivationPolicy(policy)
         // Back to .regular, the menu bar shows the app menu only once the app is activated again.
@@ -123,8 +125,9 @@ final class LoginItemModel {
     /// The first launch from Applications opens Tether at login from then on; the owner can turn it off.
     func registerOnFirstInstalledLaunch() {
         guard isInstalled, !defaults.bool(forKey: Self.offeredKey) else { return }
-        defaults.set(true, forKey: Self.offeredKey)
         setEnabled(true)
+        // Marked done only once it worked, so a failed registration is tried again at the next launch.
+        if errorMessage == nil { defaults.set(true, forKey: Self.offeredKey) }
     }
 
     func setEnabled(_ enabled: Bool) {
