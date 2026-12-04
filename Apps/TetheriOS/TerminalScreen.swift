@@ -201,7 +201,20 @@ final class TerminalScreenState {
                 MainActor.assumeIsolated { self?.updateAccessory() }
             })
         }
+        // A display swap (fold, unfold) hides the software keyboard and raises it again after the resize settle:
+        // the size waits for it, so the PTY does not get the keyboard-less grid and then the old one back (2.7).
+        keyboardObservers.append(center.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil,
+                                                    queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.terminal?.holdResize(for: Self.keyboardReturnHold) }
+        })
+        keyboardObservers.append(center.addObserver(forName: UIResponder.keyboardWillShowNotification, object: nil,
+                                                    queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.terminal?.releaseResizeHold() }
+        })
     }
+
+    /// How long a size waits for the software keyboard to come back; a keyboard put away for good costs this once.
+    static let keyboardReturnHold: Duration = .seconds(1)
 
     private func updateAccessory() {
         surface?.inputAccessory = GCKeyboard.coalesced == nil ? accessory : nil
