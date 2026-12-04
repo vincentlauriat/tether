@@ -90,3 +90,5 @@ Dependencies point one way: apps → `TetherUI` / `TetherClient` / `TetherHost` 
 - **Placeholders:** the bundle prefix `fr.lauriat.tether` and port 7341 (TSP). The hooks no longer use a TCP port
   (AD-10); 7342 identifies the earlier hook entries that the installer replaces, and `tetherd` holds it (answering
   "no decision") only while Claude Code's settings still carry them (`hook-api-v1.md` §2, upgrade window).
+
+- **Mac app presence.** Tether.app is `LSUIElement`: a menu bar service. `DockPresence` switches the activation policy to `.regular` while a titled, non-panel window is visible or minimized and back to `.accessory` when the last one closes. `LoginItemModel` registers `SMAppService.mainApp` once, on the first launch from an Applications folder (never from DerivedData); tetherd keeps its own launch agent.

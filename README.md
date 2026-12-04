@@ -82,7 +82,7 @@ More captures, one per end-to-end scenario, live in [`docs/screenshots/`](docs/s
 | Area | What works |
 |---|---|
 | Persistent sessions | `tetherd` launches any command (Claude Code, Codex, a shell…) in a PTY it owns. Sessions survive client disconnects, app kills, Mac sleep and network changes. |
-| Mac client | Menu bar app, cockpit window, native terminal windows (⌘N), devices list with revocation, Settings for agents (hooks), notifications (push key) and pairing. |
+| Mac client | Menu bar service (no Dock icon until a window opens; opens at login from /Applications, Settings → General), cockpit window, native terminal windows (⌘N), devices list with revocation, Settings for agents (hooks), notifications (push key) and pairing. |
 | iPhone / iPad / Duo | Sessions list, live terminal with an accessory row (esc, ctrl, tab, arrows), gestures, clipboard and confirmed paste, iPad split view and second window, iPhone Duo outer and unfolded layouts (`UIHingeInteraction`). |
 | Resume | Byte-exact replay from an 8 MiB per-session ring; a VT repaint snapshot when the gap is larger. "Resumed. Nothing was lost." is shown only when it is true. |
 | Pairing | QR code on the Mac, scanned by the phone, or the same link pasted when the camera is off. One-time code valid 5 minutes, HMAC proof bound to both certificates, revocable from the Mac. |
@@ -272,7 +272,7 @@ Notes:
 
 ## Run
 
-1. Launch the Mac app. It registers `tetherd` as a Login Item; approve it in System Settings → General → Login Items if macOS asks.
+1. Copy Tether to /Applications and launch it. It lives in the menu bar (the Dock icon shows only while one of its windows is open), registers `tetherd` as a Login Item and, on the first launch from /Applications, opens itself at login (turn it off in Settings → General). Approve both in System Settings → General → Login Items if macOS asks.
 2. ⌘N (or the `+` button) starts a session: Claude Code or any command, in a directory.
 3. Settings → Agents → install the Claude Code hooks (review the diff first).
 4. Menu bar → **Pair Device…** (or Settings → Devices → Pair a Device…): scan the QR code with the iPhone app. The code is valid 5 minutes.
