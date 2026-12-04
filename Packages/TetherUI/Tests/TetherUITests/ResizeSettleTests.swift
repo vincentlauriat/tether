@@ -48,6 +48,37 @@ import TetherCore
         _ = model
     }
 
+    /// The keyboard hides during a display swap and comes back after the settle: the hold keeps the PTY at its
+    /// size instead of sending the keyboard-less grid and then the old one again.
+    @Test func aHeldResizeWaitsForTheHoldNotTheSettle() async throws {
+        let model = liveModel(owner: "phone")
+        let before = resizes().count
+        model.holdResize(for: .milliseconds(400))
+        surface.fit = (45, 40)
+        surface.onResize?(45, 40)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(resizes().count == before, "still held after the settle")
+        surface.fit = (45, 25)
+        surface.onResize?(45, 25)
+        model.releaseResizeHold()
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(resizes().count == before, "back to the size the host already has: nothing sent")
+        _ = model
+    }
+
+    @Test func aHoldThatRunsOutSendsTheFinalSize() async throws {
+        let model = liveModel(owner: "phone")
+        let before = resizes().count
+        model.holdResize(for: .milliseconds(200))
+        surface.fit = (45, 40)
+        surface.onResize?(45, 40)
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(resizes().count == before)
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(resizes().dropFirst(before) == [.resize(45, 40)])
+        _ = model
+    }
+
     @Test func aNonOwnerSendsNothing() async throws {
         let model = liveModel(owner: "local")
         let before = resizes().count

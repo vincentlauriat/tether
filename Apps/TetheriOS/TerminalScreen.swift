@@ -18,6 +18,8 @@ struct TerminalScreen: View {
     let navigation: WindowNavigation
     /// iPhone Duo half open, held laptop-style (story 2.7): the terminal above the hinge, the keyboard area below.
     var tabletop = false
+    /// iPhone Duo tent (outer display, landscape, folded into an A): the terminal alone to watch, no keyboard, no bars.
+    var tent = false
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -35,11 +37,13 @@ struct TerminalScreen: View {
         .navigationTitle(screen.terminal?.title ?? route.session.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
-        .toolbar(tabletop ? .hidden : .automatic, for: .navigationBar)
+        .toolbar(tabletop || tent ? .hidden : .automatic, for: .navigationBar)
+        .statusBarHidden(tent)
         .onAppear {
             screen.open(link: link, session: route.session, dark: colorScheme == .dark,
-                        cached: app.takeCachedScreen(for: route))
+                        cached: app.takeCachedScreen(for: route), keyboard: !tent)
         }
+        .onChange(of: tent) { _, tent in screen.surface?.setKeyboardVisible(!tent && screen.terminal?.exit == nil) }
         // Back, another session or Settings closes it through the window's navigation, not on disappear: the split
         // view and the stack swap views without closing the terminal.
         .onChange(of: colorScheme) { _, scheme in screen.surface?.theme = .forAppearance(dark: scheme == .dark) }
@@ -128,12 +132,14 @@ final class TerminalScreenState {
                        alpha: 1)
     }
 
-    func open(link: RemoteHostLink, session: SessionInfo, dark: Bool, cached: TerminalScreenCache? = nil) {
+    /// `keyboard`: raise the software keyboard (not in the tent posture, which only watches).
+    func open(link: RemoteHostLink, session: SessionInfo, dark: Bool, cached: TerminalScreenCache? = nil,
+              keyboard showKeyboard: Bool = true) {
         if let terminal {
             // The same terminal shown again (a layout swap re-parents its view): still attached; the moved view lost
             // first responder, so take the keys back.
             terminal.open()
-            if terminal.exit == nil { surface?.setKeyboardVisible(true) }
+            surface?.setKeyboardVisible(showKeyboard && terminal.exit == nil)
             return
         }
         // The font size the owner pinched to on this device (DESIGN.md: independent of Dynamic Type).
@@ -167,7 +173,7 @@ final class TerminalScreenState {
         self.terminal = terminal
         terminal.open()
         watchHardwareKeyboard()
-        if terminal.exit == nil { surface.setKeyboardVisible(true) }
+        if showKeyboard, terminal.exit == nil { surface.setKeyboardVisible(true) }
     }
 
     static let resizeSettle: Duration = .milliseconds(300)
@@ -195,7 +201,20 @@ final class TerminalScreenState {
                 MainActor.assumeIsolated { self?.updateAccessory() }
             })
         }
+        // A display swap (fold, unfold) hides the software keyboard and raises it again after the resize settle:
+        // the size waits for it, so the PTY does not get the keyboard-less grid and then the old one back (2.7).
+        keyboardObservers.append(center.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil,
+                                                    queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.terminal?.holdResize(for: Self.keyboardReturnHold) }
+        })
+        keyboardObservers.append(center.addObserver(forName: UIResponder.keyboardWillShowNotification, object: nil,
+                                                    queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.terminal?.releaseResizeHold() }
+        })
     }
+
+    /// How long a size waits for the software keyboard to come back; a keyboard put away for good costs this once.
+    static let keyboardReturnHold: Duration = .seconds(1)
 
     private func updateAccessory() {
         surface?.inputAccessory = GCKeyboard.coalesced == nil ? accessory : nil
@@ -206,10 +225,11 @@ final class TerminalScreenState {
     }
 }
 
-/// Tabletop posture (story 2.7, EXPERIENCE.md#iphone-duo): the window is split at the hinge, taken to run across its
-/// middle. The terminal fills the top half, a band around the fold stays empty, and the bottom half is the keyboard
-/// area: the software keyboard and its accessory bar rise into it without moving the terminal (keyboard safe area
-/// ignored), and with no keyboard up it offers the session name, Keyboard and Sessions.
+/// Tabletop posture (story 2.7, EXPERIENCE.md#iphone-duo): the window is split at the hinge, which runs across the
+/// middle of the whole window. The terminal fills the top half and nothing else draws there; the bottom half is the
+/// keyboard and its accessory bar, raised on entry. On the device the keyboard rises a little above the hinge
+/// (547 pt of 951 measured), so the terminal stops above the keyboard rather than slide under it. With the keyboard
+/// down, the bottom half offers the session name, Keyboard and Sessions.
 struct TabletopLayout<Terminal: View>: View {
     /// Points kept clear on each side of the fold.
     static var foldClearance: CGFloat { 12 }
@@ -221,26 +241,35 @@ struct TabletopLayout<Terminal: View>: View {
 
     var body: some View {
         GeometryReader { proxy in
-            // The hinge sits at the middle of the whole window, safe areas included.
+            // The whole window, safe areas and the keyboard included: the hinge sits at its middle.
             let window = proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom
             let fold = window / 2 - proxy.safeAreaInsets.top
+            let keyboardUp = proxy.size.height < fold
             VStack(spacing: 0) {
                 terminal
-                    .frame(height: max(0, fold - Self.foldClearance))
-                Color.clear.frame(height: Self.foldClearance * 2)
-                VStack(spacing: 12) {
-                    Text(title).font(.headline).lineLimit(1)
-                    HStack(spacing: 12) {
-                        Button("Sessions", systemImage: "chevron.backward", action: close).buttonStyle(.bordered)
-                        Button("Keyboard", systemImage: "keyboard", action: showKeyboard)
-                            .buttonStyle(.borderedProminent)
+                    .frame(height: max(0, min(fold - Self.foldClearance, proxy.size.height)))
+                if keyboardUp {
+                    Spacer(minLength: 0)
+                } else {
+                    Color.clear.frame(height: Self.foldClearance * 2)
+                    VStack(spacing: 12) {
+                        Text(title).font(.headline).lineLimit(1)
+                        HStack(spacing: 12) {
+                            Button("Sessions", systemImage: "chevron.backward", action: close).buttonStyle(.bordered)
+                            Button("Keyboard", systemImage: "keyboard", action: showKeyboard)
+                                .buttonStyle(.borderedProminent)
+                        }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(.bar)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(.bar)
             }
         }
-        .ignoresSafeArea(.keyboard)
+        // Entering tabletop: the keyboard and its bar take the bottom half once the terminal view is in the window.
+        .task {
+            try? await Task.sleep(for: .milliseconds(350))
+            showKeyboard()
+        }
     }
 }
 

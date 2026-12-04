@@ -130,6 +130,9 @@ public final class TerminalSessionModel {
     /// change at once.
     @ObservationIgnored public var resizeSettle: Duration?
     @ObservationIgnored private var settleTask: Task<Void, Never>?
+    /// Until when a pending size waits past the settle: the software keyboard hides during a display swap and comes
+    /// back later than the settle, so the keyboard-less grid would reach the PTY and then the old one again.
+    @ObservationIgnored private var holdUntil: ContinuousClock.Instant?
     /// Typed while the link was not live; sent, in order, once it is.
     @ObservationIgnored private var heldInput: [UInt8] = []
     @ObservationIgnored private var lostAt: Date?
@@ -609,15 +612,36 @@ public final class TerminalSessionModel {
     /// next claim.
     private func viewResized(columns: Int, rows: Int) {
         guard isSizeOwner else { return }
-        guard let settle = resizeSettle else {
+        guard resizeSettle != nil else {
             sendSize(columns: columns, rows: rows, force: false)
             return
         }
+        scheduleSettledSize()
+    }
+
+    /// A pending size waits at least `duration` from now (the software keyboard is going away and is expected back).
+    public func holdResize(for duration: Duration) {
+        holdUntil = ContinuousClock.now + duration
+        if settleTask != nil { scheduleSettledSize() }
+    }
+
+    /// The keyboard is back (or is staying away): a pending size goes after the usual settle.
+    public func releaseResizeHold() {
+        holdUntil = nil
+        if settleTask != nil { scheduleSettledSize() }
+    }
+
+    private func scheduleSettledSize() {
+        guard let settle = resizeSettle else { return }
+        let now = ContinuousClock.now
+        let held = holdUntil.map { $0 > now ? now.duration(to: $0) : .zero } ?? .zero
+        let wait = max(settle, held)
         settleTask?.cancel()
         settleTask = Task { [weak self] in
-            try? await Task.sleep(for: settle)
+            try? await Task.sleep(for: wait)
             guard !Task.isCancelled, let self, self.isSizeOwner else { return }
             self.settleTask = nil
+            self.holdUntil = nil
             let size = self.surface.fittingSize
             self.sendSize(columns: size.columns, rows: size.rows, force: false)
         }
@@ -628,6 +652,7 @@ public final class TerminalSessionModel {
     private func claimSize() {
         settleTask?.cancel()
         settleTask = nil
+        holdUntil = nil
         let size = surface.fittingSize
         sendSize(columns: size.columns, rows: size.rows, force: true)
         guard link == .live, exit == nil, let me = control?.deviceID, session.sizeOwner != me else { return }

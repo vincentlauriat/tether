@@ -60,6 +60,7 @@ iPhone Duo folds: a 5.4" outer display and a 7.6" inner folding display, with a 
 - **Inner display:** the iPad split view (sessions sidebar + terminal) whenever its size class is regular width; the iPhone layout otherwise.
 - **Fold and unfold keep the session.** The link is not dropped or dialled again, the scrollback position and any queued keys stay, and the terminal sends one resize once the fold settles, not one per animation frame. The size goes to the Mac only if this device already owns it (last active client); otherwise it waits for the next keystroke.
 - **Tabletop.** Half open and held laptop-style (fold horizontal): the terminal takes the top half above the hinge, the keyboard and accessory bar the bottom half. Nothing is drawn across the fold. Opening it flat or closing it returns to the normal layout. With Reduce Motion on, the change is immediate, without animation.
+- **Tent.** Folded into an A on its edges, the outer display facing the owner in landscape (hinge folded 15° to 120°): the open session's terminal alone, full screen, with no keyboard, no navigation bar and no status bar, to watch an agent work. It applies only once the posture has held for half a second, so an ordinary unfold never flashes it. Lying flat or turning to portrait returns to the normal layout. With no session open, the sessions list stays as it is. (Decided 2026-12-03 with the owner.)
 - Every other device, and iOS 27.0 without the hinge API, keeps the normal layout.
 
 ### Mac
