@@ -64,6 +64,10 @@ final class AppController {
     var requestedApproval: WireID?
     /// Settings → Agents: Tether's Claude Code hooks (E03 story 2), through the bundled `tetherd hooks`.
     let hooks: ClaudeHooksModel
+    /// Settings → General: open Tether at login.
+    let loginItem: LoginItemModel
+    /// The Dock icon follows the open windows (the app is `LSUIElement`).
+    @ObservationIgnored let dock = DockPresence()
     /// The Settings window's selected tab.
     var settingsTab: SettingsTab = .devices
     /// SwiftUI's `openSettings`, captured by the menu bar label (the DEBUG driver opens Settings with it).
@@ -89,6 +93,7 @@ final class AppController {
                 ?? UnavailableHookRunner(reason: "tetherd is missing from Tether.app. Reinstall Tether.")
         }
         hooks = ClaudeHooksModel(runner: runner, settingsPath: options.hookSettingsPath, port: options.hookPort)
+        loginItem = LoginItemModel(item: Self.isHostedByTests || !options.manageHost ? InertLoginItem() : MainAppLoginItem())
         notifier.onOpen = { [weak self] requestID in self?.openApproval(requestID) }
     }
 
@@ -105,6 +110,8 @@ final class AppController {
     /// First launch registers the agent; then the link dials the socket and retries while the host is down.
     func launch() {
         guard !Self.isHostedByTests, link == nil else { return }
+        dock.start()
+        loginItem.registerOnFirstInstalledLaunch()
         if options.manageHost, daemon.registration == .notRegistered {
             registerHost()
         } else if options.manageHost {

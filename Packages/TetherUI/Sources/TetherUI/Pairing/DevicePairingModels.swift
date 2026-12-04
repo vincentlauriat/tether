@@ -347,7 +347,9 @@ public final class PairedHostsModel {
                 guard isForeground, !Task.isCancelled else { return }
             }
             if case .connected = row.status {} else if row.status != .offline { set(hostID, .connecting) }
-            let status = await connector.connect(row.host)
+            // The stored host, not the row: a `Welcome` since the last dial may have refreshed its addresses.
+            let host = (try? directory.pairedHosts())?.first { $0.hostID == hostID } ?? row.host
+            let status = await connector.connect(host)
             guard isForeground, !Task.isCancelled else { return }
             switch status {
             case .connected, .revoked:
@@ -473,6 +475,8 @@ public actor RemoteHostConnector: HostConnector {
             }
             // The host's current display name wins over the one stored at pairing (a renamed Mac).
             if let name = welcome.hostName { _ = try? pins.rename(host.hostID, to: name) }
+            // And its current addresses, so a Mac that changed network stays reachable.
+            if let addresses = welcome.hostAddresses { _ = try? pins.refreshAddresses(host.hostID, current: addresses) }
             status = .connected(sessions: welcome.sessions.count)
         } catch .refusedByHost {
             status = .revoked

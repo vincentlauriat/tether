@@ -196,6 +196,39 @@ import TetherCore
         return model
     }
 
+    /// The host restarted while the phone was away: it answers again, but the session is gone. No output will ever
+    /// come, so the capsule must not stay on "Reconnecting…" over the "Exited" footer.
+    @Test func aSessionGoneAfterReconnectEndsTheReconnectingState() {
+        let model = liveModel(now: { [clock] in clock })
+        model.connectionLost()
+        #expect(model.capsuleText == "Reconnecting…")
+        model.resuming()
+        model.refresh(nil)
+        #expect(model.footerText?.hasPrefix("Exited at ") == true)
+        #expect(model.link == .live)
+        #expect(model.capsuleText == nil)
+    }
+
+    @Test func aSessionThatExitedWhileAwayEndsTheReconnectingState() {
+        let model = liveModel(now: { [clock] in clock })
+        model.connectionLost()
+        var exited = info
+        exited.state = .exited
+        exited.exitCode = 0
+        model.refresh(exited)
+        #expect(model.footerText?.hasPrefix("Exited with status 0") == true)
+        #expect(model.link == .live)
+        #expect(model.capsuleText == nil)
+    }
+
+    @Test func aSessionGoneWhileTheHostIsOfflineEndsTheOfflineState() {
+        let model = liveModel(now: { [clock] in clock })
+        model.connectionLost()
+        model.hostUnreachable(true)
+        model.refresh(nil)
+        #expect(model.link == .live)
+    }
+
     @Test func aResumeKeepsTheGridSendsTheQueueOnceAndSaysNothingWasLost() {
         let model = liveModel(now: { [clock] in clock })
         let resets = surface.resets
@@ -274,6 +307,19 @@ import TetherCore
         model.receive(.replay(sessionID: info.sessionID, seq: 3, bytes: Data("z".utf8)))
         #expect(model.link == .live)
         #expect(!control.calls.contains(.input(Array("a".utf8))))
+    }
+
+    /// A relaunch on an exited session: the host's record comes before the attach, which must still resume from the
+    /// cached cursor instead of wiping the screen.
+    @Test func anExitedSessionOpenedFromTheCacheKeepsItsCursor() throws {
+        let model = liveModel(now: { [clock] in clock })
+        let cache = try #require(model.cacheRecord(hostID: "h1"))
+        let restored = TerminalSessionModel(session: info, surface: FakeSurface(), control: control, cached: cache)
+        var exited = info
+        exited.state = .exited
+        restored.refresh(exited)
+        #expect(restored.restoredCursor == cache.cursor)
+        #expect(restored.link == .connecting, "the first attach is still to come")
     }
 
     @Test func theCachedScreenShowsAtOnceAndKnowsItsCursor() throws {

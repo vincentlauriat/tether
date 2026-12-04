@@ -54,6 +54,8 @@ struct ConnectionHooks: Sendable {
     var pendingApprovals: @Sendable (String) async -> [ApprovalRequest] = { _ in [] }
     /// A paired remote device completed `Hello`/`Welcome` (its `last_seen_at` in `host.devices`).
     var deviceSeen: @Sendable (String) async -> Void = { _ in }
+    /// The machine's current addresses for `Welcome.host_addrs` (remote connections only).
+    var hostAddresses: @Sendable () async -> [String] = { [] }
 
     static let none = ConnectionHooks(hostRequest: { _ in nil }, pairComplete: { _, _ in .failure(.noLiveCode) })
 
@@ -396,8 +398,15 @@ actor ConnectionActor {
         let replay = await hooks.eventReplay(hello.evAck)
         let sessions = await registry.list()
         // The `Hello` burst is not counted toward the control backlog (`maxQueuedControlBytes`).
+        // A remote device keeps its stored addresses current from `host_addrs` (the Mac changed network).
+        var addresses: [String]?
+        if case .remote = kind {
+            let current = await hooks.hostAddresses()
+            addresses = current.isEmpty ? nil : current
+        }
         enqueue(.welcome(Welcome(proto: proto, hostID: hostID, hostVersion: configuration.hostVersion,
-                                 sessions: sessions, evSeq: replay.next, hostName: configuration.hostName)),
+                                 sessions: sessions, evSeq: replay.next, hostName: configuration.hostName,
+                                 hostAddresses: addresses)),
                 counted: false)
         if case .remote = kind {
             await hooks.deviceSeen(deviceID)

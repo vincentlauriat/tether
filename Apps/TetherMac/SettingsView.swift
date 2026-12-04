@@ -11,6 +11,9 @@ struct SettingsView: View {
 
     var body: some View {
         TabView(selection: $controller.settingsTab) {
+            Tab("General", systemImage: "gearshape", value: SettingsTab.general) {
+                GeneralSettingsView(loginItem: controller.loginItem)
+            }
             Tab("Devices", systemImage: "iphone", value: SettingsTab.devices) {
                 DevicesSettingsView(controller: controller)
             }
@@ -26,7 +29,34 @@ struct SettingsView: View {
 }
 
 enum SettingsTab: String, Hashable {
-    case devices, notifications, agents
+    case general, devices, notifications, agents
+}
+
+/// Tether lives in the menu bar; this opens it at login so the icon is back after a restart.
+struct GeneralSettingsView: View {
+    let loginItem: LoginItemModel
+
+    var body: some View {
+        Form {
+            Toggle("Open Tether at login", isOn: Binding(get: { loginItem.isEnabled },
+                                                        set: { loginItem.setEnabled($0) }))
+                .disabled(!loginItem.isInstalled && !loginItem.isEnabled)
+            if !loginItem.isInstalled {
+                Text("Move Tether to the Applications folder to open it at login.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else if loginItem.requiresApproval {
+                Text("Approve Tether in System Settings → General → Login Items.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Text("The host keeps your sessions running whether or not the app is open.")
+                .font(.callout).foregroundStyle(.secondary)
+            if let error = loginItem.errorMessage {
+                Text(error).font(.callout).foregroundStyle(.red)
+            }
+        }
+        .padding(20)
+        .onAppear { loginItem.refresh() }
+    }
 }
 
 struct DevicesSettingsView: View {

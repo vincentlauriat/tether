@@ -51,7 +51,7 @@ Dependencies point one way: apps → `TetherUI` / `TetherClient` / `TetherHost` 
 | AD-1, AD-2 | Monorepo with XcodeGen and local SwiftPM packages. Swift 6.4 language mode with strict concurrency; warnings are errors. |
 | AD-3 | A single daemon owns all state. The Mac UI is a TSP client over a Unix socket (uid check), not XPC. |
 | AD-4 | **v1 PTYs do not survive a daemon restart.** Sessions survive client disconnect, sleep and network change. App updates never restart the daemon while sessions are running. A per-session holder process with fd passing comes later. |
-| AD-5 | Transport: one TCP + TLS 1.3 connection per device. Bonjour `_tether._tcp`, plus stored LAN, Tailscale and MagicDNS addresses tried in a race. No QUIC, mosh or SSH. |
+| AD-5 | Transport: one TCP + TLS 1.3 connection per device. Bonjour `_tether._tcp`, plus stored LAN (IPv4 and stable IPv6), Tailscale and MagicDNS addresses tried in a race; the host sends its current addresses in each `Welcome` and the device refreshes the stored ones. No QUIC, mosh or SSH. |
 | AD-6 | TSP v1 framing: `u32 length · u16 type · payload`. Control frames are JSON; data frames are binary (`sessionID · u64 seq · bytes`, at most 64 KiB). `Hello`/`Welcome` negotiate the version, unknown fields are ignored, and the host supports versions N and N−1. The send queue has three priority lanes: control/approvals, input, bulk. Canonical spec (type codes, fields, error codes): [`docs/protocol/tsp-v1.md`](docs/protocol/tsp-v1.md). |
 | AD-7 | Resume works the way Eternal Terminal does: a u64 byte offset per session, an 8 MiB ring, a fallback snapshot from a headless terminal, and per-device deduplication of keystrokes. |
 | AD-8 | Terminal size belongs to the client that was active most recently. |
@@ -90,3 +90,5 @@ Dependencies point one way: apps → `TetherUI` / `TetherClient` / `TetherHost` 
 - **Placeholders:** the bundle prefix `fr.lauriat.tether` and port 7341 (TSP). The hooks no longer use a TCP port
   (AD-10); 7342 identifies the earlier hook entries that the installer replaces, and `tetherd` holds it (answering
   "no decision") only while Claude Code's settings still carry them (`hook-api-v1.md` §2, upgrade window).
+
+- **Mac app presence.** Tether.app is `LSUIElement`: a menu bar service. `DockPresence` switches the activation policy to `.regular` while a titled, non-panel window is visible or minimized and back to `.accessory` when the last one closes. `LoginItemModel` registers `SMAppService.mainApp` once, on the first launch from an Applications folder (never from DerivedData); tetherd keeps its own launch agent.
