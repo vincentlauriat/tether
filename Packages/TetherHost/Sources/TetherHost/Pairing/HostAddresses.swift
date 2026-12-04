@@ -73,7 +73,11 @@ public enum HostAddresses {
         let tailscale6 = usable6.filter { isTailscale($0.bytes) }.map { colon($0.bytes) }
         // Tailscale is the only path off the LAN: the cap never drops it.
         let tailscale = Array((tailscale4 + tailscale6).prefix(2))
-        return Array((lan4 + lan6).prefix(maxCount - tailscale.count)) + tailscale
+        // One slot is kept for LAN IPv6 too: on a hotspot it is the direct path, and VM bridges or VPNs can carry
+        // enough IPv4 addresses to push it out.
+        let room = maxCount - tailscale.count
+        let lan4Kept = Array(lan4.prefix(lan6.isEmpty ? room : room - 1))
+        return lan4Kept + Array(lan6.prefix(room - lan4Kept.count)) + tailscale
     }
 
     /// 100.64.0.0/10.

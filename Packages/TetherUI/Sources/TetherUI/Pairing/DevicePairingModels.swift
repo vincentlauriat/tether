@@ -347,7 +347,9 @@ public final class PairedHostsModel {
                 guard isForeground, !Task.isCancelled else { return }
             }
             if case .connected = row.status {} else if row.status != .offline { set(hostID, .connecting) }
-            let status = await connector.connect(row.host)
+            // The stored host, not the row: a `Welcome` since the last dial may have refreshed its addresses.
+            let host = (try? directory.pairedHosts())?.first { $0.hostID == hostID } ?? row.host
+            let status = await connector.connect(host)
             guard isForeground, !Task.isCancelled else { return }
             switch status {
             case .connected, .revoked:

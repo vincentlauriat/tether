@@ -472,4 +472,16 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
         #expect(ordered.count == HostAddresses.maxCount)
         #expect(ordered.last == "100.64.0.1")
     }
+
+    /// VM bridges and VPNs can carry many LAN IPv4 addresses; the stable IPv6 (the hotspot path) still gets a slot.
+    @Test func manyLANIPv4AddressesKeepOneIPv6Slot() {
+        var address = in6_addr()
+        _ = inet_pton(AF_INET6, "2001:db8:1:2::a", &address)
+        let global = HostAddresses.IPv6Address(bytes: withUnsafeBytes(of: address) { Array($0) }, flags: 0)
+        let ipv4 = (1 ... 8).map { 0x0A00_0000 | UInt32($0) } + [0x6440_0001]
+        let ordered = HostAddresses.ordered(ipv4: ipv4, ipv6: [global])
+        #expect(ordered.count == HostAddresses.maxCount)
+        #expect(ordered.contains("2001:db8:1:2::a"))
+        #expect(ordered.last == "100.64.0.1")
+    }
 }
