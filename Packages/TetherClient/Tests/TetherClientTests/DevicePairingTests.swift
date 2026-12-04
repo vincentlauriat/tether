@@ -102,6 +102,29 @@ import TetherTransport
         #expect(try pairing.store.hosts().map(\.name) == ["Office Mac"])
     }
 
+    /// `Welcome.host_addrs` refreshes the addresses stored at pairing: current ones first, earlier ones kept after.
+    @Test func aWelcomeRefreshesTheStoredAddresses() async throws {
+        let host = try await FakeHost { _, devicePin, host in
+            .pairAccepted(PairAccepted(hostID: host.identity.id, deviceID: PeerID.of(spkiHash: devicePin),
+                                       pairedAt: 1_000))
+        }
+        defer { host.stop() }
+        let (pairing, _, directory) = try makePairing()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        _ = try await pairing.pair(uri: host.uri(name: "Studio Mac"))
+        let id = host.identity.id
+        let stored = try #require(try pairing.store.hosts().first?.addresses)
+        #expect(try pairing.store.refreshAddresses(id, current: ["2001:db8::a", "100.64.0.1", ""]))
+        let refreshed = try #require(try pairing.store.hosts().first?.addresses)
+        #expect(Array(refreshed.prefix(2)) == ["2001:db8::a", "100.64.0.1"])
+        #expect(refreshed.dropFirst(2).elementsEqual(stored.filter { !["2001:db8::a", "100.64.0.1"].contains($0) }))
+        #expect(try !pairing.store.refreshAddresses(id, current: ["2001:db8::a", "100.64.0.1"]))
+        #expect(try !pairing.store.refreshAddresses(id, current: []))
+        let many = (1 ... 20).map { "10.0.0.\($0)" }
+        #expect(try pairing.store.refreshAddresses(id, current: many))
+        #expect(try pairing.store.hosts().first?.addresses == Array(many.prefix(PairedHostStore.maxAddresses)))
+    }
+
     @Test(arguments: [
         ("the pairing code expired", PairingFailure.expired),
         ("the pairing code was already used", .alreadyUsed),

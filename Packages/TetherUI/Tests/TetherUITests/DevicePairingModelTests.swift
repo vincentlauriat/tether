@@ -127,6 +127,13 @@ private final class FakeDirectory: PairedHostDirectory {
     }
 
     /// What `RemoteHostConnector` does with a `Welcome.host_name` (through `PairedHostStore.rename`).
+    /// What `RemoteHostConnector` does with a `Welcome.host_addrs` (through `PairedHostStore.refreshAddresses`).
+    func readdress(_ hostID: String, to addresses: [String]) {
+        stored.withLock { hosts in
+            for index in hosts.indices where hosts[index].hostID == hostID { hosts[index].addresses = addresses }
+        }
+    }
+
     func rename(_ hostID: String, to name: String) {
         stored.withLock { hosts in
             for index in hosts.indices where hosts[index].hostID == hostID { hosts[index].name = name }
@@ -234,6 +241,26 @@ private actor ScriptedConnector: HostConnector {
     func disconnectAll() async { disconnectedAll += 1 }
 }
 
+/// First dial: the host's `Welcome` stores new addresses, then the link drops. Records what each dial used.
+private actor ReaddressingConnector: HostConnector {
+    let directory: FakeDirectory
+    let fresh: [String]
+    private(set) var dialled: [[String]] = []
+
+    init(directory: FakeDirectory, fresh: [String]) {
+        self.directory = directory
+        self.fresh = fresh
+    }
+
+    func connect(_ host: PairedHost) async -> HostStatus {
+        dialled.append(host.addresses)
+        if dialled.count == 1 { directory.readdress(host.hostID, to: fresh) }
+        return .offline
+    }
+
+    func disconnect(_ hostID: String) async {}
+}
+
 @MainActor func waitFor(_ what: String, _ condition: @MainActor () async -> Bool) async throws {
     for _ in 0..<200 {
         if await condition() { return }
@@ -278,6 +305,19 @@ private actor ScriptedConnector: HostConnector {
         #expect(await connector.dials == dials, "no attempt and no timer in the background (AD-5)")
         #expect(await connector.disconnectedAll == 1)
         #expect(!model.isForeground)
+    }
+
+    /// The addresses a `Welcome` stored are the ones the next dial uses, without a trip to the background.
+    @Test func eachDialUsesTheAddressesStoredSinceTheLastOne() async throws {
+        let directory = FakeDirectory([studio])
+        let fresh = ["2001:db8::a", "100.64.0.9"]
+        let connector = ReaddressingConnector(directory: directory, fresh: fresh)
+        let model = PairedHostsModel(directory: directory, connector: connector, backoff: backoff)
+        model.enterForeground()
+        try await waitFor("a second dial") { await connector.dialled.count >= 2 }
+        await model.enterBackground()
+        #expect(await connector.dialled[0] == studio.addresses)
+        #expect(await connector.dialled[1] == fresh)
     }
 
     @Test func aNetworkChangeOrRetryDialsAtOnce() async throws {
