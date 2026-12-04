@@ -89,3 +89,5 @@ Les dépendances vont dans un seul sens : apps → `TetherUI` / `TetherClient` /
   - ce que fait Claude Code d'une réponse 2xx vide.
 - **Valeurs provisoires :** le préfixe de bundle `fr.lauriat.tether` et le port 7341 (TSP). Les hooks n'utilisent
   plus de port TCP (AD-10) ; 7342 sert à reconnaître les anciennes entrées de hooks que l'installeur remplace, et `tetherd` le tient (en répondant « pas de décision ») seulement tant que les réglages de Claude Code les contiennent (`hook-api-v1.md` §2, fenêtre de mise à jour).
+
+- **Présence de l'app Mac.** Tether.app est `LSUIElement` : un service de barre des menus. `DockPresence` passe la politique d'activation en `.regular` tant qu'une fenêtre titrée (hors panneau) est visible ou réduite, et revient en `.accessory` à la fermeture de la dernière. `LoginItemModel` enregistre `SMAppService.mainApp` une seule fois, au premier lancement depuis un dossier Applications (jamais depuis DerivedData) ; tetherd garde son propre agent de lancement.
