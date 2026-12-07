@@ -67,21 +67,24 @@ struct HostSection: View {
     /// Sessions with a Restart or Delete under way: their actions are off until the host answers.
     @State private var inFlight: Set<WireID> = []
 
+    // The section and its rows are the list's direct content: a sidebar row's selection tag must sit on the row the
+    // List sees, so the 30 s clock lives inside each row and the header, never around the section (a TimelineView
+    // around it hid the tags, and tapping a sidebar row opened nothing).
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            Section {
-                if link.isLive, link.sessions.isEmpty {
-                    ContentUnavailableView {
-                        Label(link.emptyTitle, systemImage: "terminal")
-                    } description: {
-                        Text(link.emptyMessage)
-                    }
-                } else {
-                    ForEach(link.sessions, id: \.sessionID) { session in
-                        sessionRow(session, now: context.date)
-                    }
+        Section {
+            if link.isLive, link.sessions.isEmpty {
+                ContentUnavailableView {
+                    Label(link.emptyTitle, systemImage: "terminal")
+                } description: {
+                    Text(link.emptyMessage)
                 }
-            } header: {
+            } else {
+                ForEach(link.sessions, id: \.sessionID) { session in
+                    sessionRow(session)
+                }
+            }
+        } header: {
+            TimelineView(.periodic(from: .now, by: 30)) { context in
                 HStack(spacing: 8) {
                     Text(link.name)
                     Spacer()
@@ -118,19 +121,21 @@ struct HostSection: View {
         if let text = link.lastOutput(of: session.sessionID) { Copier.copy(text) }
     }
 
-    @ViewBuilder private func sessionRow(_ session: SessionInfo, now: Date) -> some View {
+    @ViewBuilder private func sessionRow(_ session: SessionInfo) -> some View {
         let route = SessionRoute(hostID: row.id, session: session)
         let hostID = row.id
-        let cockpitRow = CockpitSessionRow(
-            session: session, hostName: link.name,
-            elapsed: SessionRowText.elapsed(since: link.lastActivity(of: session), now: now),
-            stale: !link.isLive,
-            review: link.pendingApproval(for: session.sessionID).map { card in
-                { navigation.review(ApprovalRoute(hostID: hostID, requestID: card.id)) }
-            },
-            open: { navigation.select(route) },
-            copyLastOutput: link.holdsTerminal(session.sessionID) ? { copyLastOutput(session) } : nil,
-            sidebar: selectable)
+        let cockpitRow = TimelineView(.periodic(from: .now, by: 30)) { context in
+            CockpitSessionRow(
+                session: session, hostName: link.name,
+                elapsed: SessionRowText.elapsed(since: link.lastActivity(of: session), now: context.date),
+                stale: !link.isLive,
+                review: link.pendingApproval(for: session.sessionID).map { card in
+                    { navigation.review(ApprovalRoute(hostID: hostID, requestID: card.id)) }
+                },
+                open: { navigation.select(route) },
+                copyLastOutput: link.holdsTerminal(session.sessionID) ? { copyLastOutput(session) } : nil,
+                sidebar: selectable)
+        }
         Group {
             if selectable {
                 cockpitRow.tag(SidebarItem.session(route))

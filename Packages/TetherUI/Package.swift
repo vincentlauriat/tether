@@ -30,6 +30,7 @@ let package = Package(
         .testTarget(
             name: "TetherUITests",
             dependencies: ["TetherUI"],
+            resources: [.copy("Fixtures")],
             swiftSettings: strictSettings
         ),
     ]

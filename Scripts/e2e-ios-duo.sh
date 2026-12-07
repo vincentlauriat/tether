@@ -158,7 +158,7 @@ win() { # win LINE...: runs the lines in the window, in order
     for _ in $(seq 1 40); do [ -e "$DATA/tmp/tether-window-1-command" ] || return 0; sleep 0.25; done
     echo "e2e: the window never took '$*'" >&2; exit 1
 }
-expect() { [ "$2" = "$3" ] || { echo "e2e: $1: got '$2', expected '$3'" >&2; exit 1; }; echo "e2e: $1: $2"; }
+expect() { [ "$2" = "$3" ] || { echo "e2e: $1: got '$2', expected '$3'" >&2; echo "e2e: PTY sizes so far: $(grep -ao 'winch [0-9]* [0-9]*' "$JOURNAL" | tr '\n' ',')" >&2; exit 1; }; echo "e2e: $1: $2"; }
 resumes() { { wc -l < "$DATA/Documents/metrics.jsonl"; } 2>/dev/null | tr -d ' ' || echo 0; }
 settled() { # the PTY's last size is the phone's grid and nothing changed for 2 s -> prints COLSxROWS
     local previous="" stable=0

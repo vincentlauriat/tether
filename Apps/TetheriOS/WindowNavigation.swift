@@ -33,6 +33,10 @@ final class WindowNavigation {
     @ObservationIgnored var shownLayout = WindowLayout(shell: .stack)
     /// The device's hinge (story 2.7, iPhone Duo): `nil` on every device without one and on iOS 27.0.
     var hinge: HingeReading?
+    /// The size of the screen the window is on, in the interface orientation (the fold's axis comes from it).
+    var screenSize: CGSize?
+    /// The layout the window shows, held while the hinge moves (a passing tent is ignored).
+    let settledLayout = SettledWindowLayout()
     #if DEBUG
     /// DEBUG e2e: overrides the size class the shell sees (`DebugWindow`); on iPhone Duo `regular` stands for the
     /// inner display and `compact` for the outer one.
@@ -58,7 +62,7 @@ final class WindowNavigation {
         if !path.isEmpty { path = [] }
     }
 
-    private var isSplit: Bool { shownLayout.shell == .split && !shownLayout.tabletop }
+    private var isSplit: Bool { shownLayout.shell == .split && !shownLayout.tabletop && !shownLayout.tent }
 
     /// ⌘I, the sidebar's Inbox or the Inbox tab.
     func openInbox() {
