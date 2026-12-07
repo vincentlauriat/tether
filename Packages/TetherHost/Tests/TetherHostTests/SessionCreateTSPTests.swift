@@ -61,6 +61,7 @@ extension HostSessionTests {
         #expect(SessionRegistry.workingDirectory(nil, home: home) == home)
         #expect(SessionRegistry.workingDirectory("", home: home) == home)
         #expect(SessionRegistry.workingDirectory("  ", home: home) == home)
+        #expect(SessionRegistry.workingDirectory("\n", home: home) == home)
         #expect(SessionRegistry.workingDirectory("~", home: home) == home)
         #expect(SessionRegistry.workingDirectory("~/", home: home) == "/home/owner/")
         #expect(SessionRegistry.workingDirectory("~/src/app", home: home) == "/home/owner/src/app")

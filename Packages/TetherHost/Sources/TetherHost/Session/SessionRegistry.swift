@@ -120,7 +120,7 @@ public actor SessionRegistry {
     nonisolated static func workingDirectory(
         _ cwd: String?, home: String = FileManager.default.homeDirectoryForCurrentUser.path(percentEncoded: false)
     ) -> String {
-        guard let cwd, !cwd.trimmingCharacters(in: .whitespaces).isEmpty else { return home }
+        guard let cwd, !cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return home }
         if cwd == "~" { return home }
         if cwd.hasPrefix("/") { return cwd }
         let relative = cwd.hasPrefix("~/") ? String(cwd.dropFirst(2)) : cwd

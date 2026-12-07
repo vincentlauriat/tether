@@ -10,13 +10,16 @@ struct SessionsView: View {
     let app: AppModel
     let hosts: PairedHostsModel
     @Bindable var navigation: WindowNavigation
+    @State private var newSession: NewSessionTarget?
 
     var body: some View {
         NavigationStack(path: $navigation.path) {
             List {
                 ForEach(hosts.rows) { row in
                     if let link = hosts.link(row.id) {
-                        HostSection(row: row, link: link, navigation: navigation)
+                        HostSection(row: row, link: link, navigation: navigation) {
+                            newSession = NewSessionTarget(link: link)
+                        }
                     }
                 }
             }
@@ -28,6 +31,7 @@ struct SessionsView: View {
                 }
             }
         }
+        .newSessionSheet($newSession, navigation: navigation)
     }
 }
 
@@ -55,12 +59,13 @@ struct HostSection: View {
     let navigation: WindowNavigation
     /// Split view sidebar: rows are tagged for the list's selection instead of pushing (story 2.6).
     var selectable = false
+    /// New Session (+) on this host; the window presents the sheet (not the list, which may recycle the section).
+    var newSession: () -> Void = {}
     /// A running session's Restart or Delete, waiting for the owner's confirmation.
     @State private var pending: SessionCommand?
     @State private var failure: String?
     /// Sessions with a Restart or Delete under way: their actions are off until the host answers.
     @State private var inFlight: Set<WireID> = []
-    @State private var creating = false
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -84,7 +89,7 @@ struct HostSection: View {
                         ConnectionCapsule(text: header.text, symbol: header.symbol)
                     }
                     if link.canCreateSessions {
-                        Button("New Session on \(link.name)", systemImage: "plus") { creating = true }
+                        Button("New Session on \(link.name)", systemImage: "plus") { newSession() }
                             .labelStyle(.iconOnly)
                             .buttonStyle(.borderless)
                     }
@@ -92,9 +97,6 @@ struct HostSection: View {
             }
         }
         .sessionCommandDialogs(pending: $pending, failure: $failure, run: run)
-        .sheet(isPresented: $creating) {
-            NewSessionSheet(link: link, navigation: navigation)
-        }
     }
 
     /// Asks first for a running session, runs at once for an ended one.

@@ -96,6 +96,7 @@ struct SplitShell: View {
     let navigation: WindowNavigation
     /// Sidebar and detail side by side (EXPERIENCE.md), also in portrait; the owner can still hide the sidebar.
     @State private var columns = NavigationSplitViewVisibility.all
+    @State private var newSession: NewSessionTarget?
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columns) {
@@ -111,7 +112,9 @@ struct SplitShell: View {
                 }
                 ForEach(hosts.rows) { row in
                     if let link = hosts.link(row.id) {
-                        HostSection(row: row, link: link, navigation: navigation, selectable: true)
+                        HostSection(row: row, link: link, navigation: navigation, selectable: true) {
+                            newSession = NewSessionTarget(link: link)
+                        }
                     }
                 }
                 Section {
@@ -149,6 +152,7 @@ struct SplitShell: View {
                                        description: Text("Choose a session in the sidebar, or press ⌘1."))
             }
         }
+        .newSessionSheet($newSession, navigation: navigation)
     }
 
     private var selection: Binding<SidebarItem?> {

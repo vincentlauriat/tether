@@ -50,11 +50,13 @@ struct NewSessionSheet: View {
                     Text(failure).foregroundStyle(.red).font(.callout)
                 }
             }
+            .interactiveDismissDisabled(starting)
             .navigationTitle("New Session")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    // Once Start is sent the host creates the session: no Cancel that would leave it opening anyway.
+                    Button("Cancel") { dismiss() }.disabled(starting)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Start", action: start).disabled(!canStart)
@@ -74,11 +76,32 @@ struct NewSessionSheet: View {
                 dismiss()
                 navigation.select(SessionRoute(hostID: link.hostID, session: session))
             } catch HostConnectionError.rejected(let error) where error.code == TetherError.sessionLaunchFailed.wireCode {
-                failure = "\(preset.title) couldn't start: check that the folder exists on \(link.name)"
-                    + (preset == .shell ? "." : " and that the command is installed there.")
+                // The login shell always starts; a missing program shows in the terminal (exit 127). This is the folder.
+                failure = "\(preset.title) couldn't start: check that the folder exists on \(link.name)."
             } catch {
                 failure = "Couldn't start the session. Check that \(link.name) is reachable and try again."
             }
+        }
+    }
+}
+
+/// The host a New Session sheet is for (one sheet per window).
+@MainActor
+struct NewSessionTarget: Identifiable {
+    let link: RemoteHostLink
+    let id: String
+
+    init(link: RemoteHostLink) {
+        self.link = link
+        id = link.hostID
+    }
+}
+
+extension View {
+    /// Presents New Session for `target`'s host, from the window rather than a list section.
+    func newSessionSheet(_ target: Binding<NewSessionTarget?>, navigation: WindowNavigation) -> some View {
+        sheet(item: target) { target in
+            NewSessionSheet(link: target.link, navigation: navigation)
         }
     }
 }

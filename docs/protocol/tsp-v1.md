@@ -223,7 +223,7 @@ last completed `Hello`/`Welcome` since tetherd started; absent before that).
 | | ev_seq | u64 | R | Next event number the host will assign |
 | | host_name | string | O | The host's display name (the Mac's computer name, ≤ 64 characters); clients show it in their host list and keep the latest one. Older hosts omit it: clients fall back to the name stored at pairing |
 | | host_addrs | [string] | O | Remote connections only: the host's current addresses, same form and order as the pairing `addrs` (`pairing-v1.md` §2). The device stores them first and keeps its earlier ones after them (at most 8), so a Mac that changed network stays reachable. Older hosts omit it |
-| | features | [string] | O | What the host accepts beyond the base: `session.create`, `session.remove`, `session.restart`. A host skips message types it does not know, so a client sends `SessionRemove`/`SessionRestart` only when the matching feature is listed. `session.create` means a paired device's `SessionCreate` is offered in its UI and a failed launch is non-fatal (below); an older host closes the connection on one. Older hosts omit it |
+| | features | [string] | O | What the host accepts beyond the base: `session.create`, `session.remove`, `session.restart`. A host skips message types it does not know, so a client sends `SessionRemove`/`SessionRestart` only when the matching feature is listed. `session.create` means a paired device's `SessionCreate` is offered in its UI and a failed launch is non-fatal (below); an older host closes the connection on a failed one. Older hosts omit it |
 | Error | code | string | R | Dotted code (§7); unknown codes accepted |
 | | message | string | R | Human text, never secrets |
 | | fatal | bool | R | Sender closes after this frame |
@@ -264,11 +264,12 @@ report, and the one a device gets back when it claims the size again (AD-8).
 
 `SessionKill` sends `SIGHUP` to the session's process group (the host keeps reading its output), then `SIGKILL`
 after 5 s if the child is still alive. The session then becomes `exited` with `exit_reason` `killed` and `exit_code`
-128 + the signal number. A `SessionCreate` the host cannot launch (missing working directory, no executable)
-is answered with `Error(session.launch_failed, ref: request_id)`, non-fatal: the connection carries on (hosts that
-list `session.create`; older ones answered `Error(internal, fatal)`). `cwd` is a path on the host: absent or blank
-is the user's home; `~`, `~/…` and relative paths start from the home folder; another user's `~name` is not
-expanded. The host runs `argv` through the user's login shell (`[]` is the login shell itself).
+128 + the signal number. A `SessionCreate` the host cannot launch (missing working directory, or no login shell;
+a missing program starts and exits 127 in the session) is answered with `Error(session.launch_failed,
+ref: request_id)`, non-fatal: the connection carries on (hosts that list `session.create`; older ones answered
+`Error(internal, fatal)`). On those hosts `cwd` is a path on the host: absent or blank is the user's home; `~`,
+`~/…` and relative paths start from the home folder; another user's `~name` is not expanded. The host runs `argv`
+through the user's login shell (`[]` is the login shell itself).
 
 `SessionRemove` ends the session as `SessionKill` does if it still runs, waits for its exit, deletes its journal
 and record, and sends every client `SessionUpdate{session_id, removed: true}`. `SessionRestart` ends the session
