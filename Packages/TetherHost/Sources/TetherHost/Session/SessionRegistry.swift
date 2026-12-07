@@ -218,6 +218,52 @@ public actor SessionRegistry {
         return true
     }
 
+    /// `SessionRemove`: ends the session if it still runs (`SessionKill`'s grace), deletes its journal and meta, and
+    /// publishes `SessionUpdate{removed: true}`. False when no session, live or past, has this id.
+    @discardableResult
+    public func remove(_ id: WireID) async -> Bool {
+        if let session = live[id] {
+            await end(session)
+            // Another request may have removed it while this one waited for the exit.
+            guard live[id] === session else { return false }
+            live[id] = nil
+        } else if past.removeValue(forKey: id) == nil {
+            return false
+        }
+        do {
+            try storage.removeSession(id)
+        } catch {
+            logger.error("session \(id.string, privacy: .public): could not delete its files")
+        }
+        logger.info("session \(id.string, privacy: .public): removed")
+        updatesContinuation.yield(SessionUpdate(sessionID: id, removed: true))
+        return true
+    }
+
+    /// `SessionRestart`: ends the session if it still runs, launches its command again (as stored, so not wrapped a
+    /// second time) in its directory and under its name at `cols`×`rows`, then removes the old session.
+    /// `nil` when no session, live or past, has this id. When the launch fails, the old session stays, ended.
+    public func restart(_ id: WireID, cols: UInt16, rows: UInt16) async throws(HostSessionError) -> SessionActor? {
+        let command: (argv: [String], cwd: String?, name: String?)
+        if let session = live[id] {
+            command = await session.launchCommand
+            await end(session)
+        } else if let meta = past[id] {
+            command = (meta.argv, meta.cwd, nil)
+        } else {
+            return nil
+        }
+        let fresh = try await create(argv: command.argv, cwd: command.cwd, cols: cols, rows: rows, name: command.name)
+        await remove(id)
+        return fresh
+    }
+
+    /// Hangs `session` up (`SIGKILL` after `killGrace`) and waits for its exit; returns at once if it already ended.
+    private func end(_ session: SessionActor) async {
+        await session.kill(grace: killGrace)
+        _ = await session.waitForExit()
+    }
+
     /// Graceful teardown: ends every live session (SIGHUP, SIGKILL after 2 s), reaps the children and flushes
     /// the journals. The registry creates nothing afterwards.
     public func shutdown() async {

@@ -125,9 +125,11 @@ Direction: C→H client to host, H→C host to client. Codes are grouped by area
 | 0x0005 | Pong | both | control | JSON | Echo of Ping |
 | 0x0010 | SessionList | H→C | control | JSON | Full session list |
 | 0x0011 | SessionUpdate | H→C | control | JSON | Session delta |
-| 0x0012 | SessionCreate | C→H | control | JSON | Launch a command (local client only in v1) |
+| 0x0012 | SessionCreate | C→H | control | JSON | Launch a command (local client or paired device) |
 | 0x0013 | SessionCreated | H→C | control | JSON | Answer to SessionCreate |
 | 0x0014 | SessionKill | C→H | control | JSON | SIGHUP, then SIGKILL after 5 s |
+| 0x0015 | SessionRemove | C→H | control | JSON | Delete a session, ending it first (feature `session.remove`) |
+| 0x0016 | SessionRestart | C→H | control | JSON | Run a session's command again (feature `session.restart`) |
 | 0x0020 | Attach | C→H | control | JSON | Start streaming a session |
 | 0x0021 | Detach | C→H | control | JSON | Stop streaming a session |
 | 0x0022 | Ack | C→H | control | JSON | Output rendered so far |
@@ -221,6 +223,7 @@ last completed `Hello`/`Welcome` since tetherd started; absent before that).
 | | ev_seq | u64 | R | Next event number the host will assign |
 | | host_name | string | O | The host's display name (the Mac's computer name, ≤ 64 characters); clients show it in their host list and keep the latest one. Older hosts omit it: clients fall back to the name stored at pairing |
 | | host_addrs | [string] | O | Remote connections only: the host's current addresses, same form and order as the pairing `addrs` (`pairing-v1.md` §2). The device stores them first and keeps its earlier ones after them (at most 8), so a Mac that changed network stays reachable. Older hosts omit it |
+| | features | [string] | O | What the host accepts beyond the base: `session.remove`, `session.restart`. A host skips message types it does not know, so a client sends `SessionRemove`/`SessionRestart` only when the matching feature is listed. Older hosts omit it |
 | Error | code | string | R | Dotted code (§7); unknown codes accepted |
 | | message | string | R | Human text, never secrets |
 | | fatal | bool | R | Sender closes after this frame |
@@ -249,6 +252,11 @@ last completed `Hello`/`Welcome` since tetherd started; absent before that).
 | SessionCreated | request_id | uuid | R | |
 | | session | SessionInfo | R | |
 | SessionKill | session_id | uuid | R | |
+| SessionRemove | session_id | uuid | R | |
+| SessionRestart | request_id | uuid | R | Echoed in `SessionCreated` |
+| | session_id | uuid | R | The session to run again |
+| | cols | u16 | R | Size of the new PTY |
+| | rows | u16 | R | |
 
 Sizes: the host clamps every `cols` to 1–1000 and every `rows` to 1–500, in `SessionCreate` and in `Resize`
 (a zero in `Resize` is ignored). The clamped size is the one the PTY gets, the one `SessionInfo`/`SessionUpdate`
@@ -258,6 +266,16 @@ report, and the one a device gets back when it claims the size again (AD-8).
 after 5 s if the child is still alive. The session then becomes `exited` with `exit_reason` `killed` and `exit_code`
 128 + the signal number. A `SessionCreate` the host cannot launch (missing working directory, no executable)
 is answered with `Error(internal, fatal, ref: request_id)` in v1: §7 has no non-fatal code for it.
+
+`SessionRemove` ends the session as `SessionKill` does if it still runs, waits for its exit, deletes its journal
+and record, and sends every client `SessionUpdate{session_id, removed: true}`. `SessionRestart` ends the session
+the same way if it runs, then launches the command it recorded (as launched, not wrapped again) in its working
+directory, under its name, at `cols`×`rows`; it answers `SessionCreated{request_id}` with the new session, which
+has a new `session_id`, and removes the old one as `SessionRemove` does. An unknown `session_id` gets
+`Error(session.not_found)`: `ref` is the `session_id` for `SessionRemove` and the `request_id` for `SessionRestart`
+(the client waits on it). A restart whose command cannot run again (its directory or program is gone) gets
+`Error(session.launch_failed, ref: request_id)`, non-fatal: the old session stays, ended, and the connection
+carries on. A session of a previous host instance has no name on record, so its restart is unnamed.
 
 ### Streams
 
@@ -366,7 +384,8 @@ after the frame is sent.
 | `auth.unauthorized` | yes | Device not paired or message not allowed on this connection |
 | `pair.failed` | yes | Pairing refused: proof did not verify, code expired, already used or cancelled |
 | `internal` | yes | Unexpected failure on the sender |
-| `session.not_found` | no | Unknown `session_id` (`ref` = the id) |
+| `session.not_found` | no | Unknown `session_id` (`ref` = the id; for `SessionRestart`, its `request_id`) |
+| `session.launch_failed` | no | `SessionRestart` could not launch the command again; the old session stays, ended (`ref` = `request_id`) |
 | `approval.not_pending` | no | Late or replayed approval answer (`ref` = `request_id`) |
 | `host.local_only` | no | `host.*` received on a TCP connection |
 | `push.key_invalid` | no | `host.key_import` refused: team id, key id or `.p8` key not valid; nothing stored (`ref` = `request_id`) |
@@ -432,7 +451,7 @@ Receivers accept unknown codes and use `fatal` to decide whether to expect a clo
 
 ```text
 C → H  Hello{proto_min, proto_max, device_id, app_version, resume[], ev_ack?}
-H → C  Welcome{proto, host_id, host_version, sessions[], ev_seq, host_name?, host_addrs?}     (or Error(proto.incompatible) + close)
+H → C  Welcome{proto, host_id, host_version, sessions[], ev_seq, host_name?, host_addrs?, features?}     (or Error(proto.incompatible) + close)
 H → C  missed Events (or a fresh SessionList), then every pending ApprovalRequest
 H → C  per resume cursor: InputAck, then Replay… or Snapshot*… + Replay…
 C ↔ H  Ping/Pong every 10 s; Attach/Detach/Ack/Input/Resize; Output/SessionUpdate/Event/Approval*

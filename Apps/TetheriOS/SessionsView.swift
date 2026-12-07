@@ -55,6 +55,9 @@ struct HostSection: View {
     let navigation: WindowNavigation
     /// Split view sidebar: rows are tagged for the list's selection instead of pushing (story 2.6).
     var selectable = false
+    /// A running session's Restart or Delete, waiting for the owner's confirmation.
+    @State private var pending: SessionCommand?
+    @State private var failure: String?
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -80,6 +83,16 @@ struct HostSection: View {
                 }
             }
         }
+        .sessionCommandDialogs(pending: $pending, failure: $failure, run: run)
+    }
+
+    /// Asks first for a running session, runs at once for an ended one.
+    private func request(_ command: SessionCommand) {
+        if command.needsConfirmation { pending = command } else { run(command) }
+    }
+
+    private func run(_ command: SessionCommand) {
+        Task { failure = await command.run(on: link, navigation: navigation) }
     }
 
     private func copyLastOutput(_ session: SessionInfo) {
@@ -106,8 +119,15 @@ struct HostSection: View {
                 NavigationLink(value: route) { cockpitRow }
             }
         }
-        // EXPERIENCE.md: the swipe offers Detach and Copy last output only, never Approve or Deny.
+        // EXPERIENCE.md: the swipe never offers Approve or Deny. Delete and Restart show when the host accepts them.
         .swipeActions(edge: .trailing) {
+            if link.canRemoveSessions {
+                Button("Delete", systemImage: "trash", role: .destructive) { request(.delete(session)) }
+            }
+            if link.canRestartSessions {
+                Button("Restart", systemImage: "arrow.clockwise") { request(.restart(session)) }
+                    .tint(.orange)
+            }
             if navigation.selected == route {
                 Button("Detach", systemImage: "eject") { navigation.path = [] }
             }
@@ -122,6 +142,12 @@ struct HostSection: View {
             }
             if let cwd = session.cwd {
                 Button("Copy cwd", systemImage: "folder") { Copier.copy(cwd) }
+            }
+            if link.canRestartSessions {
+                Button("Restart", systemImage: "arrow.clockwise") { request(.restart(session)) }
+            }
+            if link.canRemoveSessions {
+                Button("Delete", systemImage: "trash", role: .destructive) { request(.delete(session)) }
             }
         }
     }

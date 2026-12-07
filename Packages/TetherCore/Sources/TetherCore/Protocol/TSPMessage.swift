@@ -12,6 +12,8 @@ public enum TSPMessage: Sendable, Equatable {
     case sessionCreate(SessionCreate)
     case sessionCreated(SessionCreated)
     case sessionKill(SessionKill)
+    case sessionRemove(SessionRemove)
+    case sessionRestart(SessionRestart)
     case attach(Attach)
     case detach(Detach)
     case ack(Ack)
@@ -57,6 +59,8 @@ public enum TSPMessage: Sendable, Equatable {
         case .sessionCreate: .sessionCreate
         case .sessionCreated: .sessionCreated
         case .sessionKill: .sessionKill
+        case .sessionRemove: .sessionRemove
+        case .sessionRestart: .sessionRestart
         case .attach: .attach
         case .detach: .detach
         case .ack: .ack
@@ -128,6 +132,8 @@ public enum TSPMessage: Sendable, Equatable {
         case .sessionCreate(let m): return try JSONCoding.encode(m)
         case .sessionCreated(let m): return try JSONCoding.encode(m)
         case .sessionKill(let m): return try JSONCoding.encode(m)
+        case .sessionRemove(let m): return try JSONCoding.encode(m)
+        case .sessionRestart(let m): return try JSONCoding.encode(m)
         case .attach(let m): return try JSONCoding.encode(m)
         case .detach(let m): return try JSONCoding.encode(m)
         case .ack(let m): return try JSONCoding.encode(m)
@@ -182,6 +188,8 @@ public enum TSPMessage: Sendable, Equatable {
         case .sessionCreate: return .sessionCreate(try JSONCoding.decode(p))
         case .sessionCreated: return .sessionCreated(try JSONCoding.decode(p))
         case .sessionKill: return .sessionKill(try JSONCoding.decode(p))
+        case .sessionRemove: return .sessionRemove(try JSONCoding.decode(p))
+        case .sessionRestart: return .sessionRestart(try JSONCoding.decode(p))
         case .attach: return .attach(try JSONCoding.decode(p))
         case .detach: return .detach(try JSONCoding.decode(p))
         case .ack: return .ack(try JSONCoding.decode(p))

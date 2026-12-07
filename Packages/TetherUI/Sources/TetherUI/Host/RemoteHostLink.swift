@@ -37,6 +37,12 @@ public final class RemoteHostLink {
     public private(set) var isLive = false
     /// The host did not answer after retries ("{host} is asleep or offline").
     public private(set) var isUnreachable = false
+    /// What the host listed in its last `Welcome.features` (empty for an older host).
+    public private(set) var features: Set<String> = []
+    /// Restart (run the command again) is offered: the link is live and the host accepts `SessionRestart`.
+    public var canRestartSessions: Bool { isLive && features.contains(HostFeature.sessionRestart) }
+    /// Delete is offered: the link is live and the host accepts `SessionRemove`.
+    public var canRemoveSessions: Bool { isLive && features.contains(HostFeature.sessionRemove) }
 
     @ObservationIgnored private var connection: HostConnection?
     @ObservationIgnored private var pump: Task<Void, Never>?
@@ -111,6 +117,22 @@ public final class RemoteHostLink {
         let text = terminal.outputText().split(separator: "\n", omittingEmptySubsequences: false)
             .suffix(lines).joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty ? nil : text
+    }
+
+    /// `SessionRestart`: the host ends the session if it runs and launches its command again, in its directory and
+    /// under its name, at the session's current size. Returns the new session (the old one is removed); throws
+    /// `.rejected` with `session.launch_failed` when the command could not run again.
+    public func restartSession(_ id: WireID) async throws -> SessionInfo {
+        guard canRestartSessions, let connection else { throw HostConnectionError.notConnected }
+        let size = session(id).map { ($0.cols, $0.rows) } ?? (80, 24)
+        return try await connection.restartSession(id, cols: size.0, rows: size.1)
+    }
+
+    /// `SessionRemove`: the host ends the session if it runs and deletes it; the list drops it on
+    /// `SessionUpdate{removed}`.
+    public func removeSession(_ id: WireID) {
+        guard canRemoveSessions else { return }
+        enqueue { try? await $0.removeSession(id) }
     }
 
     /// The owner's answer, straight to the connection (not the command queue, which drops calls while the link is
@@ -240,6 +262,7 @@ public final class RemoteHostLink {
             setUnreachable(false)
             if let hostName = welcome.hostName { name = hostName }
             inbox.receive(event)
+            features = Set(welcome.features ?? [])
             replace(welcome.sessions)
             resumeTerminals()
             sendPushRegistration()

@@ -295,6 +295,14 @@ actor ConnectionActor {
             await handleCreate(create)
         case .sessionKill(let kill):
             if !(await registry.kill(kill.sessionID)) { notFound(kill.sessionID) }
+        case .sessionRemove(let remove):
+            if await registry.remove(remove.sessionID) {
+                await onSessionsChanged()
+            } else {
+                notFound(remove.sessionID)
+            }
+        case .sessionRestart(let restart):
+            await handleRestart(restart)
         case .attach(let attach):
             await startAttachment(attach.sessionID, from: attach.fromOutSeq, inNext: attach.inNext, trigger: .attach)
         case .detach(let detach):
@@ -408,7 +416,7 @@ actor ConnectionActor {
         }
         enqueue(.welcome(Welcome(proto: proto, hostID: hostID, hostVersion: configuration.hostVersion,
                                  sessions: sessions, evSeq: replay.next, hostName: configuration.hostName,
-                                 hostAddresses: addresses)),
+                                 hostAddresses: addresses, features: Self.features)),
                 counted: false)
         if case .remote = kind {
             await hooks.deviceSeen(deviceID)
@@ -448,6 +456,31 @@ actor ConnectionActor {
             return
         }
         enqueue(.sessionCreated(SessionCreated(requestID: create.requestID, session: await session.info)))
+        await onSessionsChanged()
+    }
+
+    /// What this host accepts beyond TSP v1's base, listed in `Welcome.features`.
+    static let features = [HostFeature.sessionRemove, HostFeature.sessionRestart]
+
+    private func handleRestart(_ restart: SessionRestart) async {
+        let session: SessionActor?
+        do {
+            session = try await registry.restart(restart.sessionID, cols: restart.cols, rows: restart.rows)
+        } catch {
+            // Not a protocol fault: the old session stays (ended) and the connection carries on.
+            enqueue(.error(ProtocolError(.sessionLaunchFailed,
+                                         message: "session could not be restarted: \(Self.describe(error))",
+                                         ref: restart.requestID.string)))
+            await onSessionsChanged()
+            return
+        }
+        guard let session else {
+            // `ref` is the request, so the client's pending restart ends (it waits on `request_id`).
+            enqueue(.error(ProtocolError(.sessionNotFound, message: "no session with this id",
+                                         ref: restart.requestID.string)))
+            return
+        }
+        enqueue(.sessionCreated(SessionCreated(requestID: restart.requestID, session: await session.info)))
         await onSessionsChanged()
     }
 

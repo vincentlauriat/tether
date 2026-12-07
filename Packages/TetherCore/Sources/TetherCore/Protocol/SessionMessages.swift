@@ -1,6 +1,7 @@
 import Foundation
 
-// Session payloads: SessionList, SessionUpdate, SessionCreate, SessionCreated, SessionKill
+// Session payloads: SessionList, SessionUpdate, SessionCreate, SessionCreated, SessionKill, SessionRemove,
+// SessionRestart
 // (codes 0x0010–0x0014), plus the SessionInfo record they share.
 
 /// One session as the host describes it.
@@ -179,5 +180,43 @@ public struct SessionKill: Sendable, Equatable, Codable {
 
     enum CodingKeys: String, CodingKey {
         case sessionID = "session_id"
+    }
+}
+
+/// `SessionRemove` (C→H): deletes the session from the host, ending it first if it still runs. Every client then
+/// gets `SessionUpdate{removed: true}`. Sent only to hosts that list `HostFeature.sessionRemove`.
+public struct SessionRemove: Sendable, Equatable, Codable {
+    public var sessionID: WireID
+
+    public init(sessionID: WireID) {
+        self.sessionID = sessionID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case sessionID = "session_id"
+    }
+}
+
+/// `SessionRestart` (C→H): runs the session's command again, in its directory and under its name, ending it first
+/// if it still runs. The host answers `SessionCreated{request_id}` with the new session and removes the old one.
+/// Sent only to hosts that list `HostFeature.sessionRestart`.
+public struct SessionRestart: Sendable, Equatable, Codable {
+    public var requestID: WireID
+    public var sessionID: WireID
+    public var cols: UInt16
+    public var rows: UInt16
+
+    public init(requestID: WireID, sessionID: WireID, cols: UInt16, rows: UInt16) {
+        self.requestID = requestID
+        self.sessionID = sessionID
+        self.cols = cols
+        self.rows = rows
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "request_id"
+        case sessionID = "session_id"
+        case cols
+        case rows
     }
 }

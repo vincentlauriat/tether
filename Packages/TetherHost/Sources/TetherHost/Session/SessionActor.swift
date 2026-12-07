@@ -143,6 +143,11 @@ public actor SessionActor {
         return info
     }
 
+    /// What `SessionRestart` runs again: the command as launched, its directory and its listed name.
+    public var launchCommand: (argv: [String], cwd: String?, name: String?) {
+        (meta.argv, meta.cwd, name)
+    }
+
     /// Output head: exclusive end of the bytes produced so far.
     public var outSeq: UInt64 { ring.headSeq }
 

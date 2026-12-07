@@ -28,6 +28,18 @@ import TetherCore
         #expect(link.sessions.map(\.name) == ["build-shell"])
     }
 
+    @Test func restartAndDeleteShowOnlyForAHostThatListsThem() async {
+        let link = RemoteHostLink(hostID: "h1", name: "Mac")
+        link.route(welcome([shell]))
+        #expect(!link.canRestartSessions && !link.canRemoveSessions, "an older host lists no features")
+        link.route(.welcome(Welcome(proto: 1, hostID: "h1", hostVersion: "1", sessions: [shell], evSeq: 0,
+                                    features: [HostFeature.sessionRestart, HostFeature.sessionRemove])))
+        #expect(link.canRestartSessions && link.canRemoveSessions)
+        link.route(.disconnected)
+        #expect(!link.canRestartSessions && !link.canRemoveSessions, "not while the link is down")
+        await #expect(throws: HostConnectionError.notConnected) { _ = try await link.restartSession(shell.sessionID) }
+    }
+
     @Test func anEmptyHostSaysSoInTheSpecWords() {
         let link = RemoteHostLink(hostID: "h1", name: "Mac")
         link.route(welcome([], name: "Studio Mac"))

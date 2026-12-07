@@ -39,7 +39,8 @@ enum MessageSamples {
         case .welcome:
             .welcome(Welcome(proto: 1, hostID: hostID, hostVersion: "1.0.0", sessions: [fullSession, minimalSession],
                              evSeq: .max, hostName: "Studio Mac",
-                             hostAddresses: ["192.168.1.20", "2001:db8:1:2::a", "100.64.0.1"]))
+                             hostAddresses: ["192.168.1.20", "2001:db8:1:2::a", "100.64.0.1"],
+                             features: [HostFeature.sessionRemove, HostFeature.sessionRestart]))
         case .error:
             .error(ProtocolError(.approvalNotPending, message: "already answered", ref: rid.string))
         case .ping: .ping(Ping(id: .max, sentAt: 1_764_547_200_123))
@@ -55,6 +56,8 @@ enum MessageSamples {
                                          cwd: "/Users/owner", agentKind: .claudeCode, name: "agent"))
         case .sessionCreated: .sessionCreated(SessionCreated(requestID: rid, session: fullSession))
         case .sessionKill: .sessionKill(SessionKill(sessionID: sid))
+        case .sessionRemove: .sessionRemove(SessionRemove(sessionID: sid))
+        case .sessionRestart: .sessionRestart(SessionRestart(requestID: rid, sessionID: sid, cols: 120, rows: 40))
         case .attach: .attach(Attach(sessionID: sid, fromOutSeq: 8_388_608, inNext: 3))
         case .detach: .detach(Detach(sessionID: sid))
         case .ack: .ack(Ack(sessionID: sid, outAck: .max))
@@ -126,6 +129,8 @@ enum MessageSamples {
         case .sessionCreate: .sessionCreate(SessionCreate(requestID: rid, argv: [], cols: 80, rows: 24))
         case .sessionCreated: .sessionCreated(SessionCreated(requestID: rid, session: minimalSession))
         case .sessionKill: .sessionKill(SessionKill(sessionID: sid))
+        case .sessionRemove: .sessionRemove(SessionRemove(sessionID: sid))
+        case .sessionRestart: .sessionRestart(SessionRestart(requestID: rid, sessionID: sid, cols: 80, rows: 24))
         case .attach: .attach(Attach(sessionID: sid, fromOutSeq: 0, inNext: 0))
         case .detach: .detach(Detach(sessionID: sid))
         case .ack: .ack(Ack(sessionID: sid, outAck: 0))
@@ -172,7 +177,8 @@ enum MessageSamples {
         case .error: ["code", "message", "fatal"]
         case .ping, .pong: ["id", "sent_at"]
         case .sessionList: ["sessions"]
-        case .sessionUpdate, .sessionKill, .detach: ["session_id"]
+        case .sessionUpdate, .sessionKill, .sessionRemove, .detach: ["session_id"]
+        case .sessionRestart: ["request_id", "session_id", "cols", "rows"]
         case .sessionCreate: ["request_id", "argv", "cols", "rows"]
         case .sessionCreated: ["request_id", "session"]
         case .attach: ["session_id", "from_out_seq", "in_next"]

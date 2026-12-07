@@ -31,6 +31,9 @@ public enum TetherError: Error, Sendable, Equatable, Hashable, CaseIterable {
     case internalError
     /// `host.key_import` refused: the team id, key id or `.p8` key is not valid. Nothing was stored.
     case pushKeyInvalid
+    /// `SessionRestart` could not launch the command again (its directory or program is gone). The old session stays,
+    /// ended.
+    case sessionLaunchFailed
 
     /// The dotted wire code carried by `Error{code}`.
     public var wireCode: String {
@@ -48,6 +51,7 @@ public enum TetherError: Error, Sendable, Equatable, Hashable, CaseIterable {
         case .pairingFailed: "pair.failed"
         case .internalError: "internal"
         case .pushKeyInvalid: "push.key_invalid"
+        case .sessionLaunchFailed: "session.launch_failed"
         }
     }
 
@@ -57,7 +61,7 @@ public enum TetherError: Error, Sendable, Equatable, Hashable, CaseIterable {
         case .frameTooLarge, .malformedFrame, .malformedPayload, .payloadTooLarge, .incompatible,
              .sequenceOverflow, .unauthorized, .pairingFailed, .internalError:
             true
-        case .sessionNotFound, .approvalNotPending, .hostOnly, .pushKeyInvalid:
+        case .sessionNotFound, .approvalNotPending, .hostOnly, .pushKeyInvalid, .sessionLaunchFailed:
             false
         }
     }
