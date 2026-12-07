@@ -3,6 +3,7 @@ import Testing
 @testable import TetheriOS
 import TetherCore
 import TetherUI
+import SwiftUI
 import UIKit
 
 @Suite struct TetheriOSTests {
@@ -95,5 +96,17 @@ import UIKit
         #expect(PushCoordinator.prePrompt == "Get approval requests even when Tether is closed")
         #expect(PushCoordinator.deniedText == "Notifications are off. You'll only see approvals while Tether is open.")
         #expect(NotificationSettingsSection.kinds.map(\.on) == [true, true, true, false, false])
+    }
+}
+
+/// Tabletop: the accessory bar sits on the keys, whole on the bottom screen (measured on the iPhone Duo, iOS 27.3).
+@Suite struct TabletopBarTests {
+    @Test @MainActor func theBarEndsOnTheKeysBelowTheHinge() {
+        // The 951 pt window with a 82 pt top inset: the hinge is at 393.5 in the layout, the keys at 473.5.
+        let fold: CGFloat = 951 / 2 - 82
+        let top = TabletopLayout<EmptyView>.barTop(fold: fold)
+        // Keys at 555 pt, read off a screenshot (±1 pt).
+        #expect(abs(top + AccessoryBarView.height - (555 - 82)) <= 1, "the bar's bottom edge is the keys' top")
+        #expect(top > fold, "the whole bar is on the bottom screen, clear of the hinge")
     }
 }

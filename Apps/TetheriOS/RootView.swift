@@ -257,7 +257,7 @@ enum DebugWindow {
             let screen = navigation.screen
             let surface = screen?.surface
             var state: [String: Any] = [
-                "layout": navigation.shownLayout.tabletop ? "tabletop"
+                "layout": navigation.shownLayout.tabletop ? "tabletop" : navigation.shownLayout.tent ? "tent"
                     : navigation.shownLayout.shell == .split ? "split" : "stack",
                 "session": navigation.selected?.session.name ?? NSNull(),
                 "live": screen?.terminal?.link == .live,
