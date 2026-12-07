@@ -530,6 +530,25 @@ private final class RecordingDaemon: DaemonControlling {
         #expect(daemon.calls.isEmpty)
     }
 
+    /// Start host on an agent macOS still lists as enabled but launchd no longer runs (`launchctl bootout`, KeepAlive
+    /// given up): a bare `register()` succeeds without loading anything, so the agent is registered afresh.
+    @Test func startHostOnAnEnabledButAbsentAgentReloadsIt() async throws {
+        let daemon = RecordingDaemon(changed: false)
+        let controller = AppController(daemon: daemon)
+        controller.registerHost()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(daemon.calls == ["unregister", "register", "record"])
+    }
+
+    @Test func startHostOnAnUnregisteredAgentRegistersIt() async throws {
+        let daemon = RecordingDaemon(changed: false)
+        daemon.registration = .notRegistered
+        let controller = AppController(daemon: daemon)
+        controller.registerHost()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(daemon.calls == ["register", "record"])
+    }
+
     @Test func theBundledDaemonHasACodeHash() {
         let hash = LaunchAgentDaemon.bundledCDHash()
         #expect(hash?.count == 40 || hash?.count == 64)

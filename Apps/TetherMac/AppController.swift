@@ -204,8 +204,14 @@ final class AppController {
 
     // MARK: - Actions
 
-    /// Start host: registers the agent, or sends the owner to Login Items when approval is pending.
+    /// Start host: registers the agent, or sends the owner to Login Items when approval is pending. Offered only while
+    /// no host answers, so an agent macOS still lists as enabled is one launchd dropped (`launchctl bootout`, KeepAlive
+    /// given up): `register()` would succeed without loading it, so it is registered afresh (nothing runs to end).
     func registerHost() {
+        if daemon.registration == .enabled {
+            Task { await restartHost() }
+            return
+        }
         do {
             try daemon.register()
             daemon.recordBundledBinary()
