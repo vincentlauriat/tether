@@ -95,7 +95,9 @@ public final class NIOTLSListener: @unchecked Sendable {
             channel = try await ServerBootstrap(group: group)
                 .serverChannelOption(.backlog, value: 256)
                 .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
-                .childChannelOption(.socketOption(.tcp_nodelay), value: 1)
+                // TCP level: `.socketOption(.tcp_nodelay)` sets SOL_SOCKET option 1, which is SO_DEBUG. Linux
+                // refuses it without CAP_NET_ADMIN and NIO then drops every accepted connection unseen.
+                .childChannelOption(.tcpOption(.tcp_nodelay), value: 1)
                 .childChannelInitializer { [weak self] channel in
                     guard let self else { return channel.close() }
                     return channel.eventLoop.makeCompletedFuture { try self.setUp(channel) }
@@ -138,6 +140,9 @@ public final class NIOTLSListener: @unchecked Sendable {
         let verified = PeerPinBox()
         let peers = peers
         let pairingOpen = pairingOpen
+        // Resumption: NIOSSL has no switch to turn TLS 1.3 tickets off (the Apple listener turns them off). A resumed
+        // handshake skips this callback, so `verified` stays nil and `established` refuses the connection: a revoked
+        // device can never resume its way back in. Keep the pin coming from this callback only.
         let ssl = NIOSSLServerHandler(context: sslContext) { certificates, promise in
             // The leaf's pin decides; nothing else is checked (self-signed certificates, spike pitfall 4).
             guard let leaf = certificates.first, let der = try? leaf.toDERBytes(),
@@ -177,8 +182,11 @@ public final class NIOTLSListener: @unchecked Sendable {
             refuse(channel, reason: "peer not pinned after handshake")
             return
         }
-        connectionsContinuation.yield(NIOTLSConnection(channel: channel, bridge: bridge, peerPin: pin,
-                                                       admission: admission))
+        let connection = NIOTLSConnection(channel: channel, bridge: bridge, peerPin: pin, admission: admission)
+        // `stop()` may finish the stream after the check above: nobody would ever close this one.
+        if case .terminated = connectionsContinuation.yield(connection) {
+            connection.close()
+        }
     }
 
     private func refuse(_ channel: any Channel, reason: StaticString) {

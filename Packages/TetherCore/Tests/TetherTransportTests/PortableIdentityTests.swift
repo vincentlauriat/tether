@@ -70,4 +70,22 @@ import TetherCore
         #expect(try store.loadKey(account: "host") == Data([4, 5]))
         #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false)) == ["host.key"])
     }
+
+    @Test func aKeyOthersCanReadIsRefused() throws {
+        let store = FileKeyStore(directory: temporaryDirectory())
+        try store.saveKey(Data("secret".utf8), account: "host")
+        let file = store.directory.appending(path: "host.key").path(percentEncoded: false)
+        #expect(chmod(file, 0o644) == 0)
+        #expect(throws: TLSIdentityError.self, "a 0644 key is not used") { _ = try store.loadKey(account: "host") }
+    }
+
+    @Test func aKeyReachedThroughASymlinkIsRefused() throws {
+        let store = FileKeyStore(directory: temporaryDirectory())
+        try store.saveKey(Data("real".utf8), account: "real")
+        let directory = store.directory.path(percentEncoded: false)
+        #expect(symlink(directory + "/real.key", directory + "/host.key") == 0)
+        #expect(throws: TLSIdentityError.self, "the store reads only its own files") {
+            _ = try store.loadKey(account: "host")
+        }
+    }
 }

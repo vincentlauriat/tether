@@ -122,5 +122,8 @@ default:
     } catch {
         fail("\(error.message)\n\(HostDaemon.Options.usage)", code: HostDaemon.usageExitCode)
     }
+    if let problem = HostDaemon.listenProblem(options) {
+        fail(problem, code: HostDaemon.usageExitCode)
+    }
     exit(await HostDaemon.run(options))
 }

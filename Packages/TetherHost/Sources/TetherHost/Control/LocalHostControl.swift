@@ -65,6 +65,8 @@ public enum LocalHostControl {
             throw .unreachable("\(error)")
         }
         defer { socket.close() }
+        // A socket path in a shared directory could be squatted: only our own tetherd may hand out a pairing code.
+        guard socket.peerUID == getuid() else { throw .unreachable("the socket is not served by this user's tetherd") }
         let requestID = WireID.makeV7()
         let requestMessage = make(requestID)
         let outcome = await withTaskGroup(of: Result<TSPMessage, ControlError>?.self) { group in

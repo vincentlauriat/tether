@@ -234,12 +234,17 @@ public struct FileKeyStore: HostKeyStore {
 
     public func loadKey(account: String) throws(TLSIdentityError) -> Data? {
         let file = path(account)
-        let descriptor = open(file, O_RDONLY | O_CLOEXEC)
+        // No symlink: the key must be the file the store wrote, not one an attacker points it to.
+        let descriptor = open(file, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
         guard descriptor >= 0 else {
             if errno == ENOENT { return nil }
             throw .keyStore(errno)
         }
         defer { close(descriptor) }
+        // A key others could read (restored from a backup 0644, or not ours) is refused, not used.
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else { throw .keyStore(errno) }
+        guard info.st_uid == geteuid(), info.st_mode & 0o077 == 0 else { throw .keyStore(EPERM) }
         var bytes: [UInt8] = []
         var chunk = [UInt8](repeating: 0, count: 4096)
         while true {

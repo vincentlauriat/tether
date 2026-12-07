@@ -4,8 +4,6 @@ import TetherCore
 import TetherTransport
 @testable import TetherHost
 
-// Everything up to the broker unit tests drives the host through the TLS test client, which is Apple-only.
-#if canImport(Network)
 // MARK: - Support
 
 /// A host with the agent bridge, the broker and the remote mTLS endpoint (loopback), with `names` paired as real
@@ -555,7 +553,6 @@ extension TLSRawClient {
 
 // MARK: - Unit
 
-#endif
 
 func jsonObject(_ data: Data) -> [String: Any]? {
     try? JSONSerialization.jsonObject(with: data) as? [String: Any]

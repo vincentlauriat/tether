@@ -65,6 +65,11 @@ public enum HostDaemon {
         public var advertise: Bool
         /// Bind the remote listener to loopback only.
         public var loopbackOnly: Bool
+        #if os(Linux)
+        public static let isLinux = true
+        #else
+        public static let isLinux = false
+        #endif
         /// Bind the remote listener to this address only, and put only it in the pairing QR (`--listen`; a Linux
         /// host with a public IP binds its Tailscale address). `nil` listens on every interface.
         public var bindAddress: String?
@@ -172,6 +177,13 @@ public enum HostDaemon {
             }
             return options
         }
+    }
+
+    /// Why these options must not run on this platform, or `nil`. On Linux the host must name its address
+    /// (`--listen`) or stay on loopback: a server's public interface would otherwise carry the pairing window.
+    public static func listenProblem(_ options: Options, linux: Bool = Options.isLinux) -> String? {
+        guard linux, options.bindAddress == nil, !options.loopbackOnly else { return nil }
+        return "on Linux, name the address to listen on: --listen <tailscale-ip> (or --loopback-only)"
     }
 
     /// A command line `tetherd` refuses.

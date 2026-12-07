@@ -67,6 +67,11 @@ let package = Package(
                 // Network.framework client: the end-to-end tests run on Apple platforms only.
                 .product(name: "TetherClient", package: "TetherClient", condition: .when(platforms: [.macOS])),
                 .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux])),
+                // The NIO test client: on Linux it replaces the Network.framework one, so the TSP tests drive the
+                // Linux host's own listener.
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOSSL", package: "swift-nio-ssl"),
             ],
             swiftSettings: strictSettings
         ),

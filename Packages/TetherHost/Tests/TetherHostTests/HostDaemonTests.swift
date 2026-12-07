@@ -26,6 +26,16 @@ import TetherTransport
 
     // MARK: - Options
 
+    @Test func linuxRefusesToListenOnEveryInterface() throws {
+        let bare = try HostDaemon.Options.parse([], environment: [:], hostVersion: "7")
+        #expect(HostDaemon.listenProblem(bare, linux: true) != nil, "no --listen: the pairing window would be public")
+        #expect(HostDaemon.listenProblem(bare, linux: false) == nil, "a Mac keeps listening on every interface")
+        let named = try HostDaemon.Options.parse(["--listen", "100.64.0.1"], environment: [:], hostVersion: "7")
+        #expect(HostDaemon.listenProblem(named, linux: true) == nil)
+        let loopback = try HostDaemon.Options.parse(["--loopback-only"], environment: [:], hostVersion: "7")
+        #expect(HostDaemon.listenProblem(loopback, linux: true) == nil)
+    }
+
     @Test func defaultOptionsAreProduction() throws {
         let options = try HostDaemon.Options.parse([], environment: [:], hostVersion: "7")
         #expect(options.dataDirectory == HostStorage.defaultRoot)
