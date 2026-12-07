@@ -1,5 +1,13 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
 import TetherCore
 
@@ -440,31 +448,29 @@ public struct ClaudeHookInstaller: Sendable {
     }
 
     private func foundationStrip(_ root: Any) -> Any {
-        guard let rootDict = root as? NSDictionary, let events = rootDict["hooks"] as? NSDictionary else { return root }
-        let out = NSMutableDictionary(dictionary: rootDict)
-        let newEvents = NSMutableDictionary()
+        guard var out = root as? [String: Any], let events = out["hooks"] as? [String: Any] else { return root }
+        var newEvents: [String: Any] = [:]
         for (key, value) in events {
-            guard let groups = value as? NSArray else {
+            guard let groups = value as? [Any] else {
                 newEvents[key] = value
                 continue
             }
-            let newGroups = NSMutableArray()
+            var newGroups: [Any] = []
             for group in groups {
-                guard let groupDict = group as? NSDictionary, let handlers = groupDict["hooks"] as? NSArray else {
-                    newGroups.add(group)
+                guard var groupDict = group as? [String: Any], let handlers = groupDict["hooks"] as? [Any] else {
+                    newGroups.append(group)
                     continue
                 }
                 let kept = handlers.filter { !foundationIsTether($0) }
-                if kept.isEmpty, handlers.count > 0 { continue }
-                let newGroup = NSMutableDictionary(dictionary: groupDict)
-                newGroup["hooks"] = kept as NSArray
-                newGroups.add(newGroup)
+                if kept.isEmpty, !handlers.isEmpty { continue }
+                groupDict["hooks"] = kept
+                newGroups.append(groupDict)
             }
-            if newGroups.count == 0, groups.count > 0 { continue }
+            if newGroups.isEmpty, !groups.isEmpty { continue }
             newEvents[key] = newGroups
         }
-        if newEvents.count == 0, events.count > 0 {
-            out.removeObject(forKey: "hooks")
+        if newEvents.isEmpty, !events.isEmpty {
+            out.removeValue(forKey: "hooks")
         } else {
             out["hooks"] = newEvents
         }
@@ -486,10 +492,20 @@ public struct ClaudeHookInstaller: Sendable {
             return a == b
         case (is NSNull, is NSNull):
             return true
+        #if canImport(Darwin)
         case (let a as NSNumber, let b as NSNumber):
             let aBool = CFGetTypeID(a) == CFBooleanGetTypeID()
             let bBool = CFGetTypeID(b) == CFBooleanGetTypeID()
             return aBool == bBool && a == b
+        #else
+        // swift-corelibs-foundation's JSONSerialization yields Swift `Bool` for JSON booleans, never `NSNumber`.
+        case (let a as Bool, let b as Bool):
+            return a == b
+        case (is Bool, _), (_, is Bool):
+            return false
+        case (let a as NSNumber, let b as NSNumber):
+            return a == b
+        #endif
         default:
             return false
         }
@@ -506,7 +522,7 @@ public struct ClaudeHookInstaller: Sendable {
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         while true {
-            let n = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+            let n = buffer.withUnsafeMutableBytes { Foundation.read(fd, $0.baseAddress, $0.count) }
             if n < 0 {
                 if errno == EINTR { continue }
                 throw .io(path, String(cString: strerror(errno)))

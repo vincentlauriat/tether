@@ -1,4 +1,8 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
 import Testing
 import TetherCore
@@ -152,13 +156,13 @@ func parseHTTPResponse(_ data: Data) throws -> HTTPResult {
 private final class ExchangeSocket: Sendable {
     let fd: Int32
     init(fd: Int32) { self.fd = fd }
-    func shut() { _ = Darwin.shutdown(fd, SHUT_RDWR) }
+    func shut() { _ = Foundation.shutdown(fd, Int32(SHUT_RDWR)) }
 }
 
 /// Connects to the Unix socket at `socket`, writes `request` and returns everything read until the peer closes or
 /// `timeout` passes. Runs on a dispatch thread, so a parked request never blocks a Swift concurrency thread.
 func unixExchange(socket path: String, _ request: Data, timeout: Int = 5) async throws -> Data {
-    let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+    let fd = Foundation.socket(AF_UNIX, streamSocket, 0)
     guard fd >= 0 else { throw TimedOut(description: "socket failed") }
     var address = sockaddr_un()
     address.sun_family = sa_family_t(AF_UNIX)
@@ -174,8 +178,10 @@ func unixExchange(socket path: String, _ request: Data, timeout: Int = 5) async 
         close(fd)
         throw TimedOut(description: "connect failed, errno \(failure)")
     }
+    #if canImport(Darwin)
     var one: Int32 = 1
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+    #endif
     var tv = timeval(tv_sec: timeout, tv_usec: 0)
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
     let exchange = ExchangeSocket(fd: fd)
@@ -183,7 +189,7 @@ func unixExchange(socket path: String, _ request: Data, timeout: Int = 5) async 
     return try await withTaskCancellationHandler {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, any Error>) in
             DispatchQueue.global().async {
-                _ = request.withUnsafeBytes { send(fd, $0.baseAddress, $0.count, 0) }
+                _ = request.withUnsafeBytes { send(fd, $0.baseAddress, $0.count, noSignalFlag) }
                 var out = Data()
                 var buffer = [UInt8](repeating: 0, count: 4096)
                 while true {
@@ -231,7 +237,7 @@ func rawHTTP(socket: String, _ request: String, timeout: Int = 5) async throws -
 
 /// Whether a TCP connect to `host:port` succeeds within 2 s.
 func tcpConnects(host: String, port: UInt16) -> Bool {
-    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    let fd = socket(AF_INET, streamSocket, 0)
     guard fd >= 0 else { return false }
     defer { close(fd) }
     var tv = timeval(tv_sec: 2, tv_usec: 0)
@@ -272,3 +278,13 @@ final class FakeAssertion: IdleSleepAssertion, @unchecked Sendable {
         }
     }
 }
+
+/// `SOCK_STREAM` as an `Int32`: Glibc imports it as an enum.
+#if canImport(Glibc)
+let streamSocket = Int32(SOCK_STREAM.rawValue)
+/// Linux has no `SO_NOSIGPIPE`; each send asks for no SIGPIPE instead.
+let noSignalFlag = Int32(MSG_NOSIGNAL)
+#else
+let streamSocket = SOCK_STREAM
+let noSignalFlag: Int32 = 0
+#endif

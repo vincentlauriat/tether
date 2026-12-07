@@ -1,6 +1,9 @@
+#if canImport(Network)
 import Foundation
 import Testing
+#if canImport(TetherClient)
 import TetherClient
+#endif
 import TetherCore
 import TetherTransport
 @testable import TetherHost
@@ -67,3 +70,4 @@ import TetherTransport
         }
     }
 }
+#endif

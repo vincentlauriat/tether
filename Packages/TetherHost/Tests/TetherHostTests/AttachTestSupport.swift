@@ -1,7 +1,13 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
 import Testing
+#if canImport(TetherClient)
 import TetherClient
+#endif
 import TetherCore
 import TetherTransport
 @testable import TetherHost
@@ -46,6 +52,8 @@ func withServer<T>(root: URL, settings: HostSettings? = nil, killGrace: Duration
     }
 }
 
+// Records `HostConnection` events: the client is Apple-only.
+#if canImport(Network)
 /// Every event of a `HostConnection`, recorded in order.
 actor EventLog {
     private(set) var events: [ClientEvent] = []
@@ -132,6 +140,7 @@ func withClient<T>(_ server: TSPServer, _ body: (HostConnection, EventLog, Welco
         throw error
     }
 }
+#endif
 
 /// A TSP client without `HostConnection`: raw frames, reads at the test's pace.
 final class RawClient: @unchecked Sendable {

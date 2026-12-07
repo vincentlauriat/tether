@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(Security)
 import Security
+#endif
 import TetherCore
 import TetherTransport
 
@@ -27,9 +29,15 @@ public struct HookToken: Sendable, CustomStringConvertible, CustomDebugStringCon
 
     /// A new random token.
     public static func random() -> HookToken {
+        #if canImport(Security)
         var bytes = [UInt8](repeating: 0, count: byteCount)
         let status = SecRandomCopyBytes(kSecRandomDefault, byteCount, &bytes)
         precondition(status == errSecSuccess, "SecRandomCopyBytes failed")
+        #else
+        // `SystemRandomNumberGenerator` reads `getrandom(2)` on Linux: a cryptographically secure source.
+        var generator = SystemRandomNumberGenerator()
+        let bytes = (0..<byteCount).map { _ in UInt8.random(in: .min ... .max, using: &generator) }
+        #endif
         return HookToken(bytes: bytes)!
     }
 

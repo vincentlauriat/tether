@@ -1,7 +1,13 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
 import Testing
+#if canImport(TetherClient)
 import TetherClient
+#endif
 import TetherCore
 import TetherTransport
 @testable import TetherHost
@@ -26,7 +32,11 @@ import TetherTransport
         #expect(options.socketPath == nil)
         #expect(options.tspPort == nil)
         #expect(options.hookSocketPath == nil)
+        #if canImport(Security)
         #expect(options.keyStore == .keychain)
+        #else
+        #expect(options.keyStore == .file, "no keychain on Linux: the 0600 key files")
+        #endif
         #expect(options.advertise)
         #expect(!options.loopbackOnly)
         #expect(options.hostVersion == "7")
@@ -91,6 +101,8 @@ import TetherTransport
                            keyStore: .memory, advertise: false, loopbackOnly: true, hostVersion: "9", hostName: "Smoke Mac")
     }
 
+    // Drives the host through the Network.framework client: Apple platforms only.
+    #if canImport(Network)
     @Test func bootServesEveryListenerAndStopsClean() async throws {
         try await withTempRoot { root in
             let assertion = FakeAssertion()
@@ -128,6 +140,7 @@ import TetherTransport
             #expect(!assertion.held)
         }
     }
+    #endif
 
     @Test func theComputerNameIsTheDefaultHostName() async throws {
         #expect(try HostDaemon.Options.parse([], environment: [:]).hostName == nil)
@@ -156,6 +169,8 @@ import TetherTransport
         }
     }
 
+    // Drives the host through the Network.framework client: Apple platforms only.
+    #if canImport(Network)
     @Test func aHookSocketThatCannotBindLeavesTheRestRunning() async throws {
         try await withTempRoot { root in
             let options = options(root: root)
@@ -180,4 +195,5 @@ import TetherTransport
             await host.stop()
         }
     }
+    #endif
 }

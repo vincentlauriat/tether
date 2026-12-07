@@ -1,4 +1,8 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
 import Testing
 @testable import TetherTransport
@@ -83,7 +87,12 @@ struct UnixSocketTests {
         #expect(throws: UnixSocketError.pathTooLong(long)) {
             _ = try UnixSocketConnection.connect(path: long)
         }
+        // `sun_path` holds 104 bytes on Darwin and 108 on Linux, one of them the terminating NUL.
+        #if canImport(Darwin)
         #expect(UnixSocketSupport.maxPathLength == 103)
+        #else
+        #expect(UnixSocketSupport.maxPathLength == 107)
+        #endif
     }
 
     @Test func fourMiBRoundTrip() async throws {

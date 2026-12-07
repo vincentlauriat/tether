@@ -1,6 +1,12 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
+#if canImport(os)
 import os
+#endif
 import TetherCore
 
 /// The host half of the hook bridge (AD-10, AD-12, E03 story 1): hook requests in, agent state and events out.

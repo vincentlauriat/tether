@@ -15,6 +15,8 @@ let package = Package(
         .executable(name: "tether-hooks", targets: ["tether-hooks"]),
         // Imports the owner's APNs .p8 key into the login Keychain (E03 story 4).
         .executable(name: "tether-push", targets: ["tether-push"]),
+        // The Linux host's daemon (E05). The Mac's tetherd is the Xcode target Apps/tetherd, embedded in Tether.app.
+        .executable(name: "tetherd", targets: ["tetherd"]),
     ],
     dependencies: [
         .package(path: "../TetherCore"),
@@ -22,6 +24,11 @@ let package = Package(
         .package(path: "../TetherClient"),
         .package(path: "../../Vendor/SwiftTerm"), // Vendored SwiftTerm 1.99.4 without its build-tool plugin; see Vendor/SwiftTerm/VENDORED.md
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.105.2"),
+        // The Linux host's TLS listener (E05); built on every platform so the Mac tests drive it with the real
+        // Network.framework client. Apple's tetherd still listens through Network.framework.
+        .package(url: "https://github.com/apple/swift-nio-ssl.git", from: "2.30.0"),
+        // Linux host only (E05): CryptoKit's API where CryptoKit does not exist.
+        .package(url: "https://github.com/apple/swift-crypto.git", from: "5.2.0"),
     ],
     targets: [
         .target(
@@ -32,11 +39,19 @@ let package = Package(
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),
                 .product(name: "NIOHTTP1", package: "swift-nio"),
+                .product(name: "NIOSSL", package: "swift-nio-ssl"),
+                .product(name: "NIOTLS", package: "swift-nio"),
+                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux])),
             ],
             swiftSettings: strictSettings
         ),
         .executableTarget(
             name: "tether-hooks",
+            dependencies: ["TetherHost"],
+            swiftSettings: strictSettings
+        ),
+        .executableTarget(
+            name: "tetherd",
             dependencies: ["TetherHost"],
             swiftSettings: strictSettings
         ),
@@ -49,7 +64,9 @@ let package = Package(
             name: "TetherHostTests",
             dependencies: [
                 "TetherHost",
-                .product(name: "TetherClient", package: "TetherClient"),
+                // Network.framework client: the end-to-end tests run on Apple platforms only.
+                .product(name: "TetherClient", package: "TetherClient", condition: .when(platforms: [.macOS])),
+                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux])),
             ],
             swiftSettings: strictSettings
         ),

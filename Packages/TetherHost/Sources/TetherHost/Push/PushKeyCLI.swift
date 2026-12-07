@@ -36,7 +36,7 @@ public enum PushKeyCLI {
            tether-push status
     """
 
-    public static func run(_ arguments: [String], store: APNsCredentialStore = .keychain(), io: IO) -> Int32 {
+    public static func run(_ arguments: [String], store: APNsCredentialStore = .platformDefault(), io: IO) -> Int32 {
         guard let command = arguments.first else {
             io.err(usage)
             return ExitCode.usage.rawValue

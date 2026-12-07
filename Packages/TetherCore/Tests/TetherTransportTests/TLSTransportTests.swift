@@ -1,3 +1,4 @@
+#if canImport(Network)
 import Foundation
 import Network
 import Testing
@@ -216,3 +217,4 @@ func withListener<T>(host: TLSIdentity, peers: PinnedPeers, advertise: Bool = fa
         }
     }
 }
+#endif

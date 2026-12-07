@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import TetherCore
 
 /// What a push tells the owner (`docs/contracts/push-payload.md`). Each kind has one fixed alert text: a push never

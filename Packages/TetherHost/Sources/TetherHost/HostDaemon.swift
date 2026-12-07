@@ -1,9 +1,17 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Dispatch
 import Foundation
 import NIOHTTP1
+#if canImport(os)
 import os
+#endif
+#if canImport(SystemConfiguration)
 import SystemConfiguration
+#endif
 import TetherCore
 import TetherTransport
 
@@ -31,6 +39,15 @@ public enum HostDaemon {
         case keychain
         /// In memory, gone at exit (tests and the headless smoke run; nothing touches the Keychain).
         case memory
+        /// One `0600` file per secret under `<data dir>/keys/` (the Linux host, which has no Keychain; E05).
+        case file
+
+        /// The production choice of this platform.
+        #if canImport(Security)
+        public static let platformDefault = KeyStoreChoice.keychain
+        #else
+        public static let platformDefault = KeyStoreChoice.file
+        #endif
     }
 
     /// What `tetherd` runs with. Every field has the production default; flags exist for tests and the smoke run.
@@ -48,6 +65,9 @@ public enum HostDaemon {
         public var advertise: Bool
         /// Bind the remote listener to loopback only.
         public var loopbackOnly: Bool
+        /// Bind the remote listener to this address only, and put only it in the pairing QR (`--listen`; a Linux
+        /// host with a public IP binds its Tailscale address). `nil` listens on every interface.
+        public var bindAddress: String?
         /// `Welcome.host_version`: the app's `CFBundleVersion`, which the Mac app compares for update gating (AD-4).
         public var hostVersion: String
         /// The display name devices show (`Welcome.host_name`, the QR's `name`); the computer name when `nil`.
@@ -63,8 +83,9 @@ public enum HostDaemon {
         public var legacyHookCheck: Duration
 
         public init(dataDirectory: URL = HostStorage.defaultRoot, socketPath: String? = nil, tspPort: UInt16? = nil,
-                    hookSocketPath: String? = nil, keyStore: KeyStoreChoice = .keychain, advertise: Bool = true,
-                    loopbackOnly: Bool = false, hostVersion: String = "0", hostName: String? = nil,
+                    hookSocketPath: String? = nil, keyStore: KeyStoreChoice = .platformDefault,
+                    advertise: Bool = true, loopbackOnly: Bool = false, bindAddress: String? = nil,
+                    hostVersion: String = "0", hostName: String? = nil,
                     pushRecordFile: URL? = nil, claudeSettingsPath: String? = nil,
                     legacyHookPort: UInt16 = TetherConstants.hookPort,
                     legacyHookCheck: Duration = LegacyHookGuard.defaultInterval) {
@@ -75,6 +96,7 @@ public enum HostDaemon {
             self.keyStore = keyStore
             self.advertise = advertise
             self.loopbackOnly = loopbackOnly
+            self.bindAddress = bindAddress
             self.hostVersion = hostVersion
             self.hostName = hostName
             self.pushRecordFile = pushRecordFile
@@ -85,7 +107,8 @@ public enum HostDaemon {
 
         public static let usage = """
             usage: tetherd [--data-dir DIR] [--socket PATH] [--tsp-port N] [--hook-socket PATH]
-                           [--keystore keychain|memory] [--no-bonjour] [--loopback-only] [--host-version V]
+                           [--keystore keychain|memory|file] [--no-bonjour] [--loopback-only]
+                           [--listen ADDRESS] [--host-version V]
                            [--host-name NAME] [--push-record FILE] [--claude-settings PATH]
                            [--legacy-hook-port N] [--legacy-hook-check SECONDS]
             """
@@ -130,9 +153,13 @@ public enum HostDaemon {
                 case "--keystore":
                     let text = try value(flag)
                     guard let choice = KeyStoreChoice(rawValue: text) else { throw .invalidValue(flag, text) }
+                    #if !canImport(Security)
+                    guard choice != .keychain else { throw .invalidValue(flag, text) }
+                    #endif
                     options.keyStore = choice
                 case "--no-bonjour": options.advertise = false
                 case "--loopback-only": options.loopbackOnly = true
+                case "--listen": options.bindAddress = try value(flag)
                 case "--host-version": options.hostVersion = try value(flag)
                 case "--host-name": options.hostName = try value(flag)
                 case "--push-record": options.pushRecordFile = URL(filePath: try value(flag))
@@ -237,12 +264,30 @@ public enum HostDaemon {
         var hookToken: any HostKeyStore
         var apns: any HostKeyStore
 
-        init(_ choice: KeyStoreChoice) {
-            switch choice {
+        /// The account of the host identity key, in every store.
+        static let hostAccount = "host"
+
+        init(_ choice: KeyStoreChoice, dataDirectory: URL) {
+            #if canImport(Security)
+            let effective = choice
+            #else
+            // No Keychain here: `parse` refuses `--keystore keychain`, so only a direct caller asks for it.
+            let effective = choice == .keychain ? .file : choice
+            #endif
+            switch effective {
             case .keychain:
+                #if canImport(Security)
                 identity = KeychainKeyStore()
                 hookToken = KeychainKeyStore(service: HookToken.keychainService)
                 apns = KeychainKeyStore(service: APNsCredentialStore.keychainService)
+                #else
+                fatalError("unreachable: no Keychain on this platform")
+                #endif
+            case .file:
+                let keys = dataDirectory.appending(path: "keys", directoryHint: .isDirectory)
+                identity = FileKeyStore(directory: keys.appending(path: "identity", directoryHint: .isDirectory))
+                hookToken = FileKeyStore(directory: keys.appending(path: "hook-token", directoryHint: .isDirectory))
+                apns = FileKeyStore(directory: keys.appending(path: "apns", directoryHint: .isDirectory))
             case .memory:
                 identity = InMemoryKeyStore()
                 hookToken = InMemoryKeyStore()
@@ -253,7 +298,7 @@ public enum HostDaemon {
 
     /// Boots every host piece. On failure, the pieces already started are stopped before the error is thrown.
     public static func start(_ options: Options,
-                             idleSleepAssertion: @autoclosure () -> any IdleSleepAssertion = IOPMIdleSleepAssertion())
+                             idleSleepAssertion: @autoclosure () -> any IdleSleepAssertion = SystemIdleSleepAssertion())
         async throws(BootError) -> RunningHost {
         let storage = HostStorage(root: options.dataDirectory)
         do {
@@ -264,11 +309,11 @@ public enum HostDaemon {
         var settings = storage.readSettings()
         if let port = options.tspPort { settings.tspPort = port }
 
-        let stores = KeyStores(options.keyStore)
+        let stores = KeyStores(options.keyStore, dataDirectory: options.dataDirectory)
         let identity: TLSIdentity
         let token: HookToken
         do {
-            identity = try TLSIdentity.loadOrCreate(store: stores.identity, account: KeychainKeyStore.hostAccount)
+            identity = try TLSIdentity.loadOrCreate(store: stores.identity, account: KeyStores.hostAccount)
             token = try HookToken.loadOrCreate(store: stores.hookToken)
         } catch {
             throw .identity(error)
@@ -322,7 +367,7 @@ public enum HostDaemon {
         do {
             tspPort = try await server.startRemote(RemoteListenerConfiguration(
                 identity: identity, pairing: pairing, port: settings.tspPort, advertise: options.advertise,
-                loopbackOnly: options.loopbackOnly))
+                loopbackOnly: options.loopbackOnly, bindAddress: options.bindAddress))
         } catch {
             await unwind()
             throw .remoteListener(error)
@@ -342,8 +387,17 @@ public enum HostDaemon {
 
     /// The Mac's computer name (System Settings → General → Sharing), read from the dynamic store: no DNS lookup,
     /// unlike `Host.current()`. `nil` when it is unset.
+    /// On Linux, the host name up to its first dot (`gethostname`).
     public static func computerName() -> String? {
+        #if canImport(SystemConfiguration)
         SCDynamicStoreCopyComputerName(nil, nil) as String?
+        #else
+        var buffer = [CChar](repeating: 0, count: 256)
+        guard gethostname(&buffer, buffer.count) == 0 else { return nil }
+        let name = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        let short = name.split(separator: ".").first.map(String.init) ?? name
+        return short.isEmpty ? nil : short
+        #endif
     }
 
     /// `tetherd`'s main: boots, serves until SIGTERM or SIGINT (launchd sends SIGTERM on unregister), stops, and
@@ -366,13 +420,15 @@ public enum HostDaemon {
     }
 
     /// SIGTERM and SIGINT, delivered through dispatch sources instead of killing the process.
-    final class TerminationSignals: Sendable {
+    // `@unchecked`: `stream` and `sources` are immutable after `init`; swift-corelibs-libdispatch (Linux) does not
+    // mark `DispatchSourceSignal` `Sendable` as Apple's Dispatch does.
+    final class TerminationSignals: @unchecked Sendable {
         private let stream: AsyncStream<Int32>
         private let sources: [any DispatchSourceSignal]
 
         init() {
             let signals: [Int32] = [SIGTERM, SIGINT]
-            for number in signals { Darwin.signal(number, SIG_IGN) }
+            for number in signals { Foundation.signal(number, SIG_IGN) }
             let (stream, continuation) = AsyncStream.makeStream(of: Int32.self, bufferingPolicy: .bufferingNewest(1))
             self.stream = stream
             sources = signals.map { number in

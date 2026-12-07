@@ -1,21 +1,14 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
 import Synchronization
 import Testing
 import TetherCore
 import TetherTransport
 @testable import TetherHost
-
-/// A clock the tests move by hand.
-final class TestClock: Sendable {
-    private let current = Mutex(Date(timeIntervalSince1970: 1_764_547_200))
-
-    var now: Date { current.withLock { $0 } }
-
-    func advance(_ seconds: TimeInterval) {
-        current.withLock { $0 = $0.addingTimeInterval(seconds) }
-    }
-}
 
 /// A server with pairing on a loopback ephemeral port, plus a local Unix-socket client past `Hello` (the Mac UI).
 func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
@@ -78,6 +71,7 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
         return PairComplete(deviceName: name, nonce: Base64URLBytes(nonce), proof: Base64URLBytes(proof))
     }
 
+    #if canImport(Network)
     /// Sends `PairComplete` on a fresh pairing connection and returns the answer; the connection is closed after it.
     func pair(port: UInt16, device: TLSIdentity, _ request: PairComplete) async throws -> TSPMessage? {
         let client = try await TLSRawClient(port: port, identity: device, hostPin: host.spkiHash)
@@ -87,6 +81,7 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
         #expect(try await client.receive(timeout: .seconds(5)) == nil, "the host closes after its answer")
         return answer
     }
+    #endif
 
     func expectPairFailed(_ answer: TSPMessage?, _ error: PairingError) {
         guard case .error(let failure) = answer else {
@@ -98,6 +93,7 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
         #expect(failure.message == error.message)
     }
 
+    #if canImport(Network)
     /// The handshake of an unknown device fails host-side: no TSP connection, no answer to anything.
     func expectDropped(_ device: TLSIdentity, server: TSPServer, port: UInt16) async throws {
         let before = await server.remote?.rejectedCount ?? 0
@@ -113,6 +109,7 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
         // The listener counts the refusal just after it cancels the connection the client saw die.
         try await waitUntil("the host counts the refused peer") { (await server.remote?.rejectedCount ?? 0) > before }
     }
+    #endif
 
     /// Every byte under `root`.
     func allFileBytes(_ root: URL) throws -> [(String, Data)] {
@@ -127,6 +124,8 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
 
     // MARK: - End to end
 
+    // Drives the host through the Network.framework client: Apple platforms only.
+    #if canImport(Network)
     @Test func aFreshDevicePairsThenConnectsAndRevocationCutsIt() async throws {
         let clock = TestClock()
         try await withPairingServer(host: host, clock: clock) { server, pairing, storage, port, local in
@@ -202,9 +201,11 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
             }
         }
     }
+    #endif
 
     // MARK: - Refusals
 
+    #if canImport(Network)
     @Test func withNoLiveCodeAnUnknownDeviceIsDroppedInTheHandshake() async throws {
         try await withPairingServer(host: host) { server, _, storage, port, local in
             let device = try TLSIdentity.generate(commonName: "tether-device")
@@ -221,7 +222,10 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
             #expect(!FileManager.default.fileExists(atPath: storage.devicesURL.path(percentEncoded: false)))
         }
     }
+    #endif
 
+    // Drives the host through the Network.framework client: Apple platforms only.
+    #if canImport(Network)
     @Test func anExpiredCodeIsRefusedAndDevicesJSONIsUnchanged() async throws {
         let clock = TestClock()
         try await withPairingServer(host: host, clock: clock) { server, _, storage, port, local in
@@ -239,7 +243,10 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
             try await expectDropped(try TLSIdentity.generate(), server: server, port: port)
         }
     }
+    #endif
 
+    // Drives the host through the Network.framework client: Apple platforms only.
+    #if canImport(Network)
     @Test func aCodeServesOneAttemptOnly() async throws {
         try await withPairingServer(host: host) { server, pairing, storage, port, local in
             let (invitation, _) = try await issue(local)
@@ -262,7 +269,9 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
             try await expectDropped(try TLSIdentity.generate(), server: server, port: port)
         }
     }
+    #endif
 
+    #if canImport(Network)
     @Test func wrongTamperedOrMisboundProofsAreRefused() async throws {
         try await withPairingServer(host: host) { server, pairing, storage, port, local in
             let device = try TLSIdentity.generate(commonName: "tether-device")
@@ -296,7 +305,9 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
             #expect(!FileManager.default.fileExists(atPath: storage.devicesURL.path(percentEncoded: false)))
         }
     }
+    #endif
 
+    #if canImport(Network)
     @Test func aCodeSurvivesFourFailedAttemptsAndTheFifthConsumesIt() async throws {
         try await withPairingServer(host: host) { _, pairing, _, port, local in
             let device = try TLSIdentity.generate(commonName: "tether-device")
@@ -333,7 +344,10 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
             #expect(try await devices(local).map(\.deviceID) == [PeerID.of(spkiHash: device.spkiHash)])
         }
     }
+    #endif
 
+    // Drives the host through the Network.framework client: Apple platforms only.
+    #if canImport(Network)
     @Test func aPairingConnectionAcceptsOnlyPairComplete() async throws {
         try await withPairingServer(host: host) { _, pairing, _, port, local in
             _ = try await issue(local)
@@ -350,7 +364,10 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
             #expect(await pairing.devices().isEmpty)
         }
     }
+    #endif
 
+    // Drives the host through the Network.framework client: Apple platforms only.
+    #if canImport(Network)
     @Test func pairCompleteOnAPairedConnectionIsUnauthorized() async throws {
         try await withPairingServer(host: host) { _, _, _, port, local in
             let (invitation, _) = try await issue(local)
@@ -376,6 +393,7 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
             #expect(error.code == "auth.unauthorized")
         }
     }
+    #endif
 
     @Test func pairingRequestsWithoutAPairingStoreAreRefused() async throws {
         try await withServer { server, _, _ in

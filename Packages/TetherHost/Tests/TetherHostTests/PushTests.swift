@@ -1,6 +1,15 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if canImport(OSLog)
 import OSLog
+#endif
 import Synchronization
 import Testing
 import TetherCore
@@ -494,6 +503,8 @@ func bearer(_ request: URLRequest) -> String? {
         other = try TLSIdentity.generate(commonName: "tether-pad")
     }
 
+    // Through the pairing server and a TLS client: Apple platforms only (the client is Network.framework).
+    #if canImport(Network)
     @Test func aPairedDeviceRegistersItsTokenOverTLSAndItSurvivesRewrites() async throws {
         let clock = TestClock()
         try await withPairingServer(host: host, clock: clock) { server, pairing, storage, port, local in
@@ -599,6 +610,8 @@ func bearer(_ request: URLRequest) -> String? {
             #expect(!String(decoding: encoded, as: UTF8.self).contains("PRIVATE KEY"))
         }
     }
+
+    #endif
 
     @Test func aRejectedKeyReadsRejected() async throws {
         try await withPushRig { rig in
@@ -739,6 +752,8 @@ func bearer(_ request: URLRequest) -> String? {
         #expect(seen > 5, "the scan found the logger lines")
     }
 
+    // Reads the unified log: Apple platforms only.
+    #if canImport(OSLog)
     @Test func neitherTheKeyNorAProviderTokenReachesTheLog() async throws {
         let since = Date().addingTimeInterval(-1)
         let sentinel = "push-log-probe-\(UUID().uuidString)"
@@ -774,4 +789,5 @@ func bearer(_ request: URLRequest) -> String? {
         #expect(sawSentinel, "the scan reads this process's log (positive control)")
         #expect(checked > 1)
     }
+    #endif
 }

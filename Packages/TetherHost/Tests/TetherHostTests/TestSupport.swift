@@ -1,5 +1,10 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
+import Synchronization
 import Testing
 import TetherCore
 @testable import TetherHost
@@ -97,16 +102,26 @@ func isAlive(_ pid: pid_t) -> Bool {
     kill(pid, 0) == 0 || errno == EPERM
 }
 
-/// Open descriptors of this process on files under `root` (`F_GETPATH`). A process-wide count would move with every
+/// Open descriptors of this process on files under `root` (`F_GETPATH`, or `/proc/self/fd` on Linux). A process-wide count would move with every
 /// suite running in parallel (sockets, other registries); this one only with the files of the test's own root.
 func openDescriptorCount(under root: URL) -> Int {
     let prefix = realPath(root)
+    #if canImport(Darwin)
     let names = (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd")) ?? []
     return names.compactMap(Int32.init).filter { fd in
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         guard fcntl(fd, F_GETPATH, &buffer) == 0 else { return false }
         return buffer.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }.hasPrefix(prefix)
     }.count
+    #else
+    // Linux has no F_GETPATH: each /proc/self/fd entry is a link to the open file.
+    let directory = "/proc/self/fd"
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []
+    return names.filter { name in
+        let target = try? FileManager.default.destinationOfSymbolicLink(atPath: "\(directory)/\(name)")
+        return target?.hasPrefix(prefix) ?? false
+    }.count
+    #endif
 }
 
 func posixMode(_ url: URL) -> mode_t {
@@ -146,5 +161,16 @@ extension Data {
     func tailContains(_ marker: String, window: Int = 64 * 1024) -> Bool {
         let tail = suffix(window)
         return tail.range(of: Data(marker.utf8)) != nil
+    }
+}
+
+/// A clock the tests move by hand.
+final class TestClock: Sendable {
+    private let current = Mutex(Date(timeIntervalSince1970: 1_764_547_200))
+
+    var now: Date { current.withLock { $0 } }
+
+    func advance(_ seconds: TimeInterval) {
+        current.withLock { $0 = $0.addingTimeInterval(seconds) }
     }
 }

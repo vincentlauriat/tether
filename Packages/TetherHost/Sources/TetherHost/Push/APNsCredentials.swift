@@ -1,4 +1,8 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
 import TetherCore
 import TetherTransport
@@ -16,7 +20,7 @@ public enum APNsCredentialError: Error, Sendable, Equatable {
     /// The stored credentials are not readable as written by `APNsCredentialStore`.
     case corruptStore
     /// A Keychain call failed with this status.
-    case keyStore(OSStatus)
+    case keyStore(Int32)
 
     /// Text safe to show and log.
     public var message: String {
@@ -90,9 +94,22 @@ public struct APNsCredentialStore: Sendable {
         self.store = store
     }
 
+    #if canImport(Security)
     /// The store `tetherd` and `tether-push` use.
     public static func keychain() -> APNsCredentialStore {
         APNsCredentialStore(store: KeychainKeyStore(service: keychainService))
+    }
+    #endif
+
+    /// The store this platform's `tetherd` reads: the login Keychain on macOS; on Linux the `apns` file store under
+    /// the default data directory, where `tetherd --keystore file` looks (E05).
+    public static func platformDefault() -> APNsCredentialStore {
+        #if canImport(Security)
+        keychain()
+        #else
+        APNsCredentialStore(store: FileKeyStore(directory: HostStorage.defaultRoot
+            .appending(path: "keys/apns", directoryHint: .isDirectory)))
+        #endif
     }
 
     private struct Stored: Codable {

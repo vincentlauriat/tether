@@ -1,3 +1,4 @@
+#if canImport(Network)
 import Foundation
 import Testing
 import TetherCore
@@ -294,3 +295,4 @@ private actor PingAnswers {
         try await waitUntil("the host counts the refused peer") { (await server.remote?.rejectedCount ?? 0) > 0 }
     }
 }
+#endif

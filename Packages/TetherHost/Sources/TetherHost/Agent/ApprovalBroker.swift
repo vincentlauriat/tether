@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(os)
 import os
+#endif
 import TetherCore
 
 /// The Approval broker (AD-10, AD-14, INV-7; E03 story 3): parks a Claude Code `PermissionRequest`, sends it to the
