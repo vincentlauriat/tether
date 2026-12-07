@@ -41,6 +41,8 @@ public final class RemoteHostLink {
     public private(set) var features: Set<String> = []
     /// Restart (run the command again) is offered: the link is live and the host accepts `SessionRestart`.
     public var canRestartSessions: Bool { isLive && features.contains(HostFeature.sessionRestart) }
+    /// New Session is offered: the link is live and the host accepts `SessionCreate` from this device.
+    public var canCreateSessions: Bool { isLive && features.contains(HostFeature.sessionCreate) }
     /// Delete is offered: the link is live and the host accepts `SessionRemove`.
     public var canRemoveSessions: Bool { isLive && features.contains(HostFeature.sessionRemove) }
 
@@ -128,6 +130,18 @@ public final class RemoteHostLink {
         return try await connection.restartSession(id, cols: size.0, rows: size.1)
     }
 
+    /// `SessionCreate` from a preset (the host runs it through the owner's login shell, in `directory` or the home
+    /// folder). The terminal sends its real size when it attaches. Throws `rejected(session.launch_failed)` when
+    /// the folder or program is not there; returns `nil` for an empty custom command (nothing to run).
+    public func createSession(_ preset: SessionPreset, customCommand: String = "",
+                              directory: String? = nil) async throws -> SessionInfo? {
+        guard canCreateSessions, let connection else { throw HostConnectionError.notConnected }
+        guard let argv = preset.argv(customCommand: customCommand) else { return nil }
+        let folder = directory?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try await connection.createSession(argv: argv, cwd: folder?.isEmpty == false ? folder : nil,
+                                                  name: preset.sessionName(customCommand: customCommand))
+    }
+
     /// `SessionRemove`: the host ends the session if it runs and deletes it; the list drops it on
     /// `SessionUpdate{removed}`.
     public func removeSession(_ id: WireID) async throws {
@@ -144,7 +158,9 @@ public final class RemoteHostLink {
 
     /// "No sessions on {host}" / "Start one from the Tether menu on your Mac." (EXPERIENCE.md, empty states).
     public var emptyTitle: String { "No sessions on \(name)" }
-    public static let emptyMessage = "Start one from the Tether menu on your Mac."
+    public var emptyMessage: String {
+        canCreateSessions ? "Tap + to start one." : "Start one from the Tether menu on your Mac."
+    }
     /// The capsule while the link is not up (story 2.2 AC8).
     public var connectingText: String { "Connecting to \(name)…" }
 

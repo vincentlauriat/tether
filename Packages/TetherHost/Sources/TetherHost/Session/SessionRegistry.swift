@@ -115,11 +115,24 @@ public actor SessionRegistry {
         return kept
     }
 
+    /// The folder a session starts in: `home` for `nil` or blank; `~` and `~/…` and relative paths from `home`;
+    /// an absolute path as is. Another user's `~name` is not looked up.
+    nonisolated static func workingDirectory(
+        _ cwd: String?, home: String = FileManager.default.homeDirectoryForCurrentUser.path(percentEncoded: false)
+    ) -> String {
+        guard let cwd, !cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return home }
+        if cwd == "~" { return home }
+        if cwd.hasPrefix("/") { return cwd }
+        let relative = cwd.hasPrefix("~/") ? String(cwd.dropFirst(2)) : cwd
+        return home.hasSuffix("/") ? home + relative : home + "/" + relative
+    }
+
     /// Launches `argv` in a new PTY session.
     ///
     /// - Parameters:
     ///   - argv: the command, run as is (`argv[0]` is a path or a name found in `PATH`).
-    ///   - cwd: working directory; the user's home when `nil`.
+    ///   - cwd: working directory; the user's home when `nil` or empty. `~`, `~/…` and relative paths start from
+    ///     the home folder (a folder typed on a phone).
     ///   - environment: extra variables; the child also gets the host's environment, `TERM=xterm-256color`,
     ///     `TETHER_SESSION_ID`, `TETHER_HOOK_TOKEN` when the registry has a hook token, and `TETHER_HOOK_SOCKET` while
     ///     the hook listener serves (an inherited value of either is removed otherwise).
@@ -129,7 +142,7 @@ public actor SessionRegistry {
                        environment: [String: String] = [:], name: String? = nil) async throws(HostSessionError) -> SessionActor {
         guard !closed else { throw .registryClosed }
         guard let command = argv.first, !command.isEmpty else { throw .emptyCommand }
-        let workingDirectory = cwd ?? FileManager.default.homeDirectoryForCurrentUser.path(percentEncoded: false)
+        let workingDirectory = Self.workingDirectory(cwd)
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: workingDirectory, isDirectory: &isDirectory), isDirectory.boolValue else {
             throw .invalidWorkingDirectory(workingDirectory)

@@ -40,12 +40,28 @@ import TetherCore
         await #expect(throws: HostConnectionError.notConnected) { _ = try await link.restartSession(shell.sessionID) }
     }
 
+    @Test func newSessionShowsOnlyForAHostThatListsIt() async {
+        let link = RemoteHostLink(hostID: "h1", name: "Mac")
+        link.route(welcome([]))
+        #expect(!link.canCreateSessions, "an older host lists no features")
+        #expect(link.emptyMessage == "Start one from the Tether menu on your Mac.")
+        link.route(.welcome(Welcome(proto: 1, hostID: "h1", hostVersion: "1", sessions: [], evSeq: 0,
+                                    features: [HostFeature.sessionCreate])))
+        #expect(link.canCreateSessions)
+        #expect(link.emptyMessage == "Tap + to start one.")
+        link.route(.disconnected)
+        #expect(!link.canCreateSessions, "not while the link is down")
+        await #expect(throws: HostConnectionError.notConnected) {
+            _ = try await link.createSession(.shell)
+        }
+    }
+
     @Test func anEmptyHostSaysSoInTheSpecWords() {
         let link = RemoteHostLink(hostID: "h1", name: "Mac")
         link.route(welcome([], name: "Studio Mac"))
         #expect(link.sessions.isEmpty)
         #expect(link.emptyTitle == "No sessions on Studio Mac")
-        #expect(RemoteHostLink.emptyMessage == "Start one from the Tether menu on your Mac.")
+        #expect(link.emptyMessage == "Start one from the Tether menu on your Mac.")
     }
 
     @Test func aTerminalOpenedBeforeTheLinkIsUpWaitsThenShowsTheStream() {

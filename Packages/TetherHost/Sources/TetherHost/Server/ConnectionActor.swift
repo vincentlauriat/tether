@@ -448,9 +448,14 @@ actor ConnectionActor {
         do {
             session = try await registry.create(argv: argv, cwd: create.cwd, cols: create.cols, rows: create.rows,
                                                 name: create.name)
+        } catch .registryClosed {
+            // The host is stopping: the connection closes next, which ends the client's wait.
+            return
         } catch {
-            // TSP §7 has no non-fatal code for a launch failure in v1: `internal`, fatal.
-            fail(.internalError, "session could not be created: \(Self.describe(error))", ref: create.requestID.string)
+            // Not a protocol fault (a folder or program that is not there): answered, and the connection carries on.
+            enqueue(.error(ProtocolError(.sessionLaunchFailed,
+                                         message: "session could not be created: \(Self.describe(error))",
+                                         ref: create.requestID.string)))
             return
         }
         enqueue(.sessionCreated(SessionCreated(requestID: create.requestID, session: await session.info)))
@@ -458,7 +463,7 @@ actor ConnectionActor {
     }
 
     /// What this host accepts beyond TSP v1's base, listed in `Welcome.features`.
-    static let features = [HostFeature.sessionRemove, HostFeature.sessionRestart]
+    static let features = [HostFeature.sessionCreate, HostFeature.sessionRemove, HostFeature.sessionRestart]
 
     private func handleRemove(_ remove: SessionRemove) async {
         if await registry.remove(remove.sessionID) {

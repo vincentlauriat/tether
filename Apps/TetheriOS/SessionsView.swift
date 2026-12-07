@@ -5,18 +5,21 @@ import TetherUI
 
 /// Sessions (tab 1): every paired Mac as a section, its sessions sorted by attention with their display status, kept
 /// current by the host (epic-multi-agent-cockpit story 3). Tapping a row pushes the live terminal; Review opens the
-/// session's approval card. Nothing here creates a session (UXD-10).
+/// session's approval card. A host that accepts it offers New Session (+) in its header.
 struct SessionsView: View {
     let app: AppModel
     let hosts: PairedHostsModel
     @Bindable var navigation: WindowNavigation
+    @State private var newSession: NewSessionTarget?
 
     var body: some View {
         NavigationStack(path: $navigation.path) {
             List {
                 ForEach(hosts.rows) { row in
                     if let link = hosts.link(row.id) {
-                        HostSection(row: row, link: link, navigation: navigation)
+                        HostSection(row: row, link: link, navigation: navigation) {
+                            newSession = NewSessionTarget(link: link)
+                        }
                     }
                 }
             }
@@ -28,6 +31,7 @@ struct SessionsView: View {
                 }
             }
         }
+        .newSessionSheet($newSession, navigation: navigation)
     }
 }
 
@@ -55,6 +59,8 @@ struct HostSection: View {
     let navigation: WindowNavigation
     /// Split view sidebar: rows are tagged for the list's selection instead of pushing (story 2.6).
     var selectable = false
+    /// New Session (+) on this host; the window presents the sheet (not the list, which may recycle the section).
+    var newSession: () -> Void = {}
     /// A running session's Restart or Delete, waiting for the owner's confirmation.
     @State private var pending: SessionCommand?
     @State private var failure: String?
@@ -68,7 +74,7 @@ struct HostSection: View {
                     ContentUnavailableView {
                         Label(link.emptyTitle, systemImage: "terminal")
                     } description: {
-                        Text(RemoteHostLink.emptyMessage)
+                        Text(link.emptyMessage)
                     }
                 } else {
                     ForEach(link.sessions, id: \.sessionID) { session in
@@ -81,6 +87,11 @@ struct HostSection: View {
                     Spacer()
                     if let header = link.header(row.status, now: context.date) {
                         ConnectionCapsule(text: header.text, symbol: header.symbol)
+                    }
+                    if link.canCreateSessions {
+                        Button("New Session on \(link.name)", systemImage: "plus") { newSession() }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
                     }
                 }
             }
