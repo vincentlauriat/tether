@@ -6,13 +6,23 @@ import TetherTransport
 
 /// A TSP client over mutual TLS: raw frames, reads at the test's pace.
 final class TLSRawClient: @unchecked Sendable {
+    #if canImport(Network)
     let connection: TLSConnection
+    #else
+    /// Linux: the NIO client, so these tests drive the Linux host's own listener.
+    let connection: NIOTLSConnection
+    #endif
     let identity: TLSIdentity
     private var decoder = FrameDecoder()
 
     init(port: UInt16, identity: TLSIdentity, hostPin: Data) async throws {
+        #if canImport(Network)
         connection = try await TLSClient.connect(host: "127.0.0.1", port: port, identity: identity, hostPin: hostPin,
                                                  timeout: .seconds(5))
+        #else
+        connection = try await NIOTestTLSClient.connect(host: "127.0.0.1", port: port, identity: identity,
+                                                        hostPin: hostPin, timeout: .seconds(5))
+        #endif
         self.identity = identity
     }
 

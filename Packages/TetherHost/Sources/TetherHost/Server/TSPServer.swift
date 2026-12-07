@@ -1,6 +1,12 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
+#if canImport(os)
 import os
+#endif
 import TetherCore
 import TetherTransport
 
@@ -53,6 +59,8 @@ public struct RemoteListenerConfiguration: Sendable {
     public var advertise: Bool
     /// Bind the remote listener to 127.0.0.1 only (tests, smoke runs).
     public var loopbackOnly: Bool
+    /// Bind the remote listener to this one address (`tetherd --listen`); the pairing QR then carries only it.
+    public var bindAddress: String?
     public var liveness: Liveness
     public var handshakeTimeout: Duration
     /// Pairing (story 1.9): when set, its `peers` are the paired devices, its `window` admits unknown devices while a
@@ -67,7 +75,9 @@ public struct RemoteListenerConfiguration: Sendable {
     /// What the pairing QR advertises: the addresses the listener actually serves. A loopback-only listener
     /// answers on 127.0.0.1 alone, so advertising LAN or Tailscale addresses would only leak them.
     public func advertisedAddresses() -> [String] {
-        loopbackOnly ? [Self.loopbackAddress] : addresses()
+        if loopbackOnly { return [Self.loopbackAddress] }
+        if let bindAddress { return [bindAddress] }
+        return addresses()
     }
 
     public init(identity: TLSIdentity, pairedDevices: PinnedPeers, port: UInt16 = TetherConstants.tspPort,
@@ -82,11 +92,12 @@ public struct RemoteListenerConfiguration: Sendable {
     /// `PairingStore(storage:hostID: identity.id, hostSPKI: identity.spkiHash)` and calls `load()` first.
     public init(identity: TLSIdentity, pairing: PairingStore, port: UInt16 = TetherConstants.tspPort,
                 serviceName: String? = nil, advertise: Bool = true, loopbackOnly: Bool = false,
-                liveness: Liveness = .default, handshakeTimeout: Duration = .seconds(10),
+                bindAddress: String? = nil, liveness: Liveness = .default, handshakeTimeout: Duration = .seconds(10),
                 addresses: @escaping @Sendable () -> [String] = { HostAddresses.current() }) {
         self.init(identity: identity, pairedDevices: pairing.peers, pairing: pairing, port: port,
                   serviceName: serviceName, advertise: advertise, loopbackOnly: loopbackOnly, liveness: liveness,
                   handshakeTimeout: handshakeTimeout, addresses: addresses)
+        self.bindAddress = bindAddress
     }
 
     private init(identity: TLSIdentity, pairedDevices: PinnedPeers, pairing: PairingStore?, port: UInt16,
@@ -122,7 +133,7 @@ public actor TSPServer {
     private var nextConnectionID: UInt64 = 0
     private var acceptTask: Task<Void, Never>?
     private var updatesTask: Task<Void, Never>?
-    private var remoteListener: TLSListener?
+    private var remoteListener: HostTLSListener?
     private var remoteAcceptTask: Task<Void, Never>?
     private var remoteConfiguration: RemoteListenerConfiguration?
     private var remotePort: UInt16?
@@ -171,13 +182,14 @@ public actor TSPServer {
     public func startRemote(_ remote: RemoteListenerConfiguration) async throws(TLSTransportError) -> UInt16 {
         if let port = remoteListener?.port { return port }
         let window = remote.pairing?.window
-        let listener = try TLSListener(
+        let listener = try HostTLSListener(
             identity: remote.identity, peers: remote.pairedDevices,
             pairingOpen: { window?.isOpen() ?? false },
             configuration: .init(port: remote.port, loopbackOnly: remote.loopbackOnly,
                                  serviceName: remote.serviceName, advertise: remote.advertise,
                                  handshakeTimeout: remote.handshakeTimeout,
-                                 txtRecord: HostServiceTXT.record(hostID: remote.identity.id)))
+                                 txtRecord: HostServiceTXT.record(hostID: remote.identity.id),
+                                 bindAddress: remote.bindAddress))
         remoteListener = listener
         let port: UInt16
         do {
@@ -199,7 +211,7 @@ public actor TSPServer {
     }
 
     /// The remote listener, once started (tests).
-    var remote: TLSListener? { remoteListener }
+    var remote: HostTLSListener? { remoteListener }
 
     /// Stops the remote listener and closes every remote connection. The local socket keeps serving.
     public func stopRemote() async {
@@ -336,7 +348,7 @@ public actor TSPServer {
         connections.keys.sorted().compactMap { connections[$0] }
     }
 
-    private func acceptRemote(_ connection: TLSConnection) async {
+    private func acceptRemote(_ connection: HostTLSConnection) async {
         guard let remote = remoteConfiguration else {
             connection.close()
             return
@@ -526,3 +538,13 @@ public actor TSPServer {
         }
     }
 }
+
+#if canImport(Network)
+/// The host's remote listener: Network.framework on Apple platforms (Bonjour included).
+typealias HostTLSListener = TLSListener
+typealias HostTLSConnection = TLSConnection
+#else
+/// The host's remote listener: SwiftNIO + NIOSSL where Network.framework does not exist (the Linux host, E05).
+typealias HostTLSListener = NIOTLSListener
+typealias HostTLSConnection = NIOTLSConnection
+#endif

@@ -1,7 +1,13 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Dispatch
 import Foundation
+#if canImport(os)
 import os
+#endif
 import Synchronization
 import TetherCore
 import TetherTransport
@@ -53,7 +59,14 @@ final class PTYProcess: @unchecked Sendable {
 
     // queue-only state
     private var readSource: DispatchSourceRead?
+    #if canImport(Darwin)
     private var processSource: DispatchSourceProcess?
+    #else
+    /// Linux has no process-exit dispatch source: a timer polls `waitpid(WNOHANG)` until the child is reaped.
+    private var processSource: DispatchSourceTimer?
+    /// How often the Linux exit poll runs; the master's EOF also triggers a reap, so most exits are seen sooner.
+    static let exitPollInterval: DispatchTimeInterval = .milliseconds(200)
+    #endif
     private var masterOpen = true
     private var pendingWrite: [UInt8] = []
     private var writeRetryScheduled = false
@@ -99,19 +112,25 @@ final class PTYProcess: @unchecked Sendable {
         defer {
             cArgs.free()
             cEnv.free()
-            Darwin.free(cExecutable)
-            Darwin.free(cCwd)
+            Foundation.free(cExecutable)
+            Foundation.free(cCwd)
         }
 
         // Built before the fork: the child must not allocate.
         var defaultAction = sigaction()
+        #if canImport(Darwin)
         defaultAction.__sigaction_u.__sa_handler = SIG_DFL
+        #else
+        defaultAction.__sigaction_handler.sa_handler = SIG_DFL
+        #endif
         sigemptyset(&defaultAction.sa_mask)
         defaultAction.sa_flags = 0
         var emptyMask = sigset_t()
         sigemptyset(&emptyMask)
         var size = winsize(ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0)
         let descriptorBound = closeBound()
+        // Checked before the fork: the child cannot report an allocation failure.
+        guard let cwdPointer = cCwd, let executablePointer = cExecutable else { throw .spawnFailed(errno: ENOMEM) }
 
         let result: Result<(pid_t, Int32), HostSessionError> = DescriptorCreationLock.shared.withLock { _ in
             // `forkpty` and the new master's close-on-exec under the process-wide descriptor lock, so a concurrent
@@ -133,7 +152,7 @@ final class PTYProcess: @unchecked Sendable {
                 if sigprocmask(SIG_SETMASK, &emptyMask, nil) != 0 {
                     _exit(127)
                 }
-                if chdir(cCwd) != 0 {
+                if chdir(cwdPointer) != 0 {
                     _exit(126)
                 }
                 // Nothing but the terminal crosses execve: sockets swift-nio opened without FD_CLOEXEC (Darwin has
@@ -143,7 +162,7 @@ final class PTYProcess: @unchecked Sendable {
                     _ = close(descriptor)
                     descriptor += 1
                 }
-                _ = execve(cExecutable, cArgs.base, cEnv.base)
+                _ = execve(executablePointer, cArgs.base, cEnv.base)
                 _exit(127)
             }
             let fdFlags = fcntl(master, F_GETFD, 0)
@@ -175,6 +194,7 @@ final class PTYProcess: @unchecked Sendable {
     /// whole `descriptorLimit()` range.
     static func closeBound() -> Int32 {
         let limit = descriptorLimit()
+        #if canImport(Darwin)
         let pid = getpid()
         let needed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
         guard needed > 0 else { return limit }
@@ -187,6 +207,12 @@ final class PTYProcess: @unchecked Sendable {
         guard filled > 0 else { return limit }
         let highest = entries.prefix(Int(filled) / stride).map(\.proc_fd).max() ?? 2
         return min(limit, max(highest, 2) + 1 + closeMargin)
+        #else
+        // Linux: the open descriptors are the entries of /proc/self/fd.
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: "/proc/self/fd") else { return limit }
+        let highest = entries.compactMap { Int32($0) }.max() ?? 2
+        return min(limit, max(highest, 2) + 1 + closeMargin)
+        #endif
     }
 
     /// One past the highest descriptor this process can hold: the `RLIMIT_NOFILE` soft limit, or
@@ -194,15 +220,29 @@ final class PTYProcess: @unchecked Sendable {
     /// because the child may only make async-signal-safe calls.
     static func descriptorLimit() -> Int32 {
         var limit = rlimit()
-        if getrlimit(RLIMIT_NOFILE, &limit) == 0, limit.rlim_cur <= rlim_t(Int32.max) {
+        #if canImport(Darwin)
+        let resource = RLIMIT_NOFILE
+        #else
+        let resource = __rlimit_resource_t(RLIMIT_NOFILE.rawValue)
+        #endif
+        if getrlimit(resource, &limit) == 0, limit.rlim_cur <= rlim_t(Int32.max) {
             return Int32(limit.rlim_cur)
         }
+        #if canImport(Darwin)
         var perProcess: Int32 = 0
         var length = MemoryLayout<Int32>.size
         if sysctlbyname("kern.maxfilesperproc", &perProcess, &length, nil, 0) == 0, perProcess > 0 {
             return perProcess
         }
         return Int32(OPEN_MAX)
+        #else
+        // Linux: an unlimited soft limit is capped by fs.nr_open (1 048 576 by default).
+        if let text = try? String(contentsOfFile: "/proc/sys/fs/nr_open", encoding: .utf8),
+           let value = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)), value > 0 {
+            return value
+        }
+        return 1_048_576
+        #endif
     }
 
     /// The absolute path `execve` will run: `argv[0]` when it holds a slash, otherwise the first executable match
@@ -237,10 +277,16 @@ final class PTYProcess: @unchecked Sendable {
             close(fd)
             continuation.finish()
         }
+        #if canImport(Darwin)
         let exit = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: queue)
         // The exit source fires once: wait without WNOHANG there, so a reap that races the event cannot be
         // missed. The child has exited, so this returns at once.
         exit.setEventHandler { [self] in reap(blocking: true) }
+        #else
+        let exit = DispatchSource.makeTimerSource(queue: queue)
+        exit.schedule(deadline: .now() + Self.exitPollInterval, repeating: Self.exitPollInterval)
+        exit.setEventHandler { [self] in reap(blocking: false) }
+        #endif
         queue.sync {
             readSource = read
             processSource = exit
@@ -258,7 +304,7 @@ final class PTYProcess: @unchecked Sendable {
         var chunk = Data()
         var eof = false
         while chunk.count < Self.maxChunk {
-            let n = readBuffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+            let n = readBuffer.withUnsafeMutableBytes { Foundation.read(fd, $0.baseAddress, $0.count) }
             if n > 0 {
                 readBuffer.withUnsafeBytes { chunk.append(contentsOf: $0.prefix(n)) }
             } else if n == 0 {
@@ -288,6 +334,10 @@ final class PTYProcess: @unchecked Sendable {
         pendingWrite.removeAll()
         readSource?.cancel()
         readSource = nil
+        #if !canImport(Darwin)
+        // The slave's last opener is gone, usually because the child exited: reap now rather than at the next poll.
+        reap(blocking: false)
+        #endif
     }
 
     private func drainWrites() {
@@ -297,7 +347,7 @@ final class PTYProcess: @unchecked Sendable {
             return
         }
         while !pendingWrite.isEmpty {
-            let n = pendingWrite.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+            let n = pendingWrite.withUnsafeBytes { Foundation.write(fd, $0.baseAddress, $0.count) }
             if n > 0 {
                 pendingWrite.removeFirst(n)
             } else if n < 0 && errno == EINTR {
@@ -381,7 +431,7 @@ final class PTYProcess: @unchecked Sendable {
         queue.async { [self] in
             guard masterOpen else { return }
             var size = winsize(ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0)
-            _ = ioctl(fd, TIOCSWINSZ, &size)
+            _ = ioctl(fd, UInt(TIOCSWINSZ), &size)
         }
     }
 
@@ -427,7 +477,7 @@ private struct CStringArray {
 
     func free() {
         for index in 0..<count {
-            Darwin.free(base[index])
+            Foundation.free(base[index])
         }
         base.deallocate()
     }

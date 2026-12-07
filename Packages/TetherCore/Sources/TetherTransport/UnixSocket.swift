@@ -1,7 +1,13 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Dispatch
 import Foundation
+#if canImport(os)
 import os
+#endif
 import Synchronization
 import TetherCore
 
@@ -38,12 +44,12 @@ enum UnixSocketSupport {
     /// A new `AF_UNIX` stream socket, configured (close-on-exec first) under `DescriptorCreationLock`.
     static func makeSocket(noSigPipe: Bool) throws(UnixSocketError) -> Int32 {
         let result: Result<Int32, UnixSocketError> = DescriptorCreationLock.shared.withLock { _ in
-            let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+            let fd = socket(AF_UNIX, streamType, 0)
             guard fd >= 0 else { return .failure(.system(call: "socket", errno: errno)) }
             do throws(UnixSocketError) {
                 try configure(fd, noSigPipe: noSigPipe)
             } catch {
-                Darwin.close(fd)
+                Foundation.close(fd)
                 return .failure(error)
             }
             return .success(fd)
@@ -51,12 +57,54 @@ enum UnixSocketSupport {
         return try result.get()
     }
 
+    /// `SOCK_STREAM` (an enum on Glibc, an `Int32` on Darwin).
+    #if canImport(Darwin)
+    static let streamType = SOCK_STREAM
+    #else
+    static let streamType = Int32(SOCK_STREAM.rawValue)
+    #endif
+
+    /// The effective uid of the process at the other end of `fd`, or `nil` when the system cannot tell
+    /// (`getpeereid` on Darwin, `SO_PEERCRED` on Linux).
+    static func peerUID(of fd: Int32) -> uid_t? {
+        #if canImport(Darwin)
+        var uid: uid_t = 0
+        var gid: gid_t = 0
+        return getpeereid(fd, &uid, &gid) == 0 ? uid : nil
+        #else
+        var credentials = PeerCredentials()
+        var length = socklen_t(MemoryLayout<PeerCredentials>.size)
+        return getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &credentials, &length) == 0 ? credentials.uid : nil
+        #endif
+    }
+
+    /// Writes without raising `SIGPIPE` when the peer is gone: Darwin sockets carry `SO_NOSIGPIPE`; Linux has no
+    /// such option, so each write asks for it (`MSG_NOSIGNAL`).
+    static func write(_ fd: Int32, _ bytes: UnsafeRawPointer, _ count: Int) -> Int {
+        #if canImport(Darwin)
+        Foundation.write(fd, bytes, count)
+        #else
+        send(fd, bytes, count, Int32(MSG_NOSIGNAL))
+        #endif
+    }
+
+    #if !canImport(Darwin)
+    /// Linux `struct ucred` (`pid`, `uid`, `gid`), which Glibc only declares under `_GNU_SOURCE`.
+    private struct PeerCredentials {
+        var pid: Int32 = 0
+        var uid: uid_t = 0
+        var gid: gid_t = 0
+    }
+    #endif
+
     static func address(_ path: String) throws(UnixSocketError) -> sockaddr_un {
         let bytes = Array(path.utf8)
         guard !bytes.isEmpty, bytes.count <= maxPathLength else { throw .pathTooLong(path) }
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
+        #if canImport(Darwin)
         address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        #endif
         withUnsafeMutableBytes(of: &address.sun_path) { raw in
             for (index, byte) in bytes.enumerated() {
                 raw[index] = byte
@@ -80,12 +128,14 @@ enum UnixSocketSupport {
         var size = Int32(socketBufferSize)
         _ = setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, socklen_t(MemoryLayout<Int32>.size))
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, socklen_t(MemoryLayout<Int32>.size))
+        #if canImport(Darwin)
         if noSigPipe {
             var one: Int32 = 1
             guard setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
                 throw .system(call: "setsockopt(SO_NOSIGPIPE)", errno: errno)
             }
         }
+        #endif
     }
 }
 
@@ -99,7 +149,7 @@ enum UnixSocketSupport {
 /// `@unchecked Sendable`: the fd, both dispatch sources and the pending read and writes are touched only on
 /// `queue`, a serial queue; `peerUID` and `fd` are immutable.
 public final class UnixSocketConnection: @unchecked Sendable {
-    /// The peer's effective uid (`getpeereid`).
+    /// The peer's effective uid (`getpeereid`, `SO_PEERCRED` on Linux).
     public let peerUID: uid_t
 
     private let fd: Int32
@@ -143,21 +193,16 @@ public final class UnixSocketConnection: @unchecked Sendable {
         repeat {
             result = withUnsafePointer(to: &address) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                    Foundation.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
                 }
             }
         } while result != 0 && errno == EINTR
         if result != 0 && errno != EINPROGRESS {
             let failure = errno
-            Darwin.close(fd)
+            Foundation.close(fd)
             throw .system(call: "connect", errno: failure)
         }
-        var uid: uid_t = 0
-        var gid: gid_t = 0
-        if getpeereid(fd, &uid, &gid) != 0 {
-            uid = uid_t.max
-        }
-        return UnixSocketConnection(fd: fd, peerUID: uid)
+        return UnixSocketConnection(fd: fd, peerUID: UnixSocketSupport.peerUID(of: fd) ?? uid_t.max)
     }
 
     private func startSources() {
@@ -244,7 +289,7 @@ public final class UnixSocketConnection: @unchecked Sendable {
             suspendRead()
             return
         }
-        let n = readBuffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+        let n = readBuffer.withUnsafeMutableBytes { Foundation.read(fd, $0.baseAddress, $0.count) }
         if n > 0 {
             pendingRead = nil
             suspendRead()
@@ -268,7 +313,7 @@ public final class UnixSocketConnection: @unchecked Sendable {
     private func writeReady() {
         while !isClosed, var head = pendingWrites.first {
             let n = head.data.withUnsafeBytes { raw in
-                Darwin.write(fd, raw.baseAddress! + head.offset, raw.count - head.offset)
+                UnixSocketSupport.write(fd, raw.baseAddress! + head.offset, raw.count - head.offset)
             }
             if n > 0 {
                 head.offset += n
@@ -357,7 +402,7 @@ public final class UnixSocketConnection: @unchecked Sendable {
     private func sourceCancelled() {
         cancelledSources += 1
         if cancelledSources == 2 {
-            Darwin.close(fd)
+            Foundation.close(fd)
         }
     }
 }
@@ -403,7 +448,7 @@ public final class UnixSocketListener: @unchecked Sendable {
         let fd = try UnixSocketSupport.makeSocket(noSigPipe: false)
         func fail(_ call: String) -> UnixSocketError {
             let failure = errno
-            Darwin.close(fd)
+            Foundation.close(fd)
             return .system(call: call, errno: failure)
         }
         let bound = withUnsafePointer(to: &address) {
@@ -436,7 +481,7 @@ public final class UnixSocketListener: @unchecked Sendable {
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         source.setEventHandler { [self] in acceptAll() }
         source.setCancelHandler { [fd, continuation] in
-            Darwin.close(fd)
+            Foundation.close(fd)
             continuation.finish()
         }
         queue.sync { self.source = source }
@@ -482,15 +527,13 @@ public final class UnixSocketListener: @unchecked Sendable {
                 return
             }
             if let failure = accepted.configured {
-                Darwin.close(client)
+                Foundation.close(client)
                 logger.error("cannot configure an accepted socket: \(String(describing: failure), privacy: .public)")
                 continue
             }
-            var uid: uid_t = 0
-            var gid: gid_t = 0
-            guard getpeereid(client, &uid, &gid) == 0, uid == allowedUID else {
+            guard let uid = UnixSocketSupport.peerUID(of: client), uid == allowedUID else {
                 // Not a byte read or written: the peer only sees the close.
-                Darwin.close(client)
+                Foundation.close(client)
                 rejected.withLock { $0 += 1 }
                 logger.notice("closed a local peer with a foreign uid")
                 continue
@@ -498,7 +541,7 @@ public final class UnixSocketListener: @unchecked Sendable {
             do {
                 try UnixSocketSupport.configure(client, noSigPipe: true)
             } catch {
-                Darwin.close(client)
+                Foundation.close(client)
                 logger.error("cannot configure an accepted socket: \(String(describing: error), privacy: .public)")
                 continue
             }

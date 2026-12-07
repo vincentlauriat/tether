@@ -1,5 +1,10 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if canImport(os)
 import os
+#endif
 import Synchronization
 import TetherCore
 
@@ -34,7 +39,9 @@ public final class URLSessionAPNsClient: APNsHTTPClient {
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.timeoutIntervalForRequest = 15
         configuration.timeoutIntervalForResource = 30
+        #if !canImport(FoundationNetworking)
         configuration.waitsForConnectivity = false
+        #endif
         configuration.httpMaximumConnectionsPerHost = 1
         return URLSession(configuration: configuration)
     }

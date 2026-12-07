@@ -1,4 +1,8 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
 
 /// The append-only output journal `sessions/<id>/scrollback.log` (AD-13).
@@ -30,7 +34,7 @@ final class JournalWriter {
     }
 
     deinit {
-        if fd >= 0 { Darwin.close(fd) }
+        if fd >= 0 { Foundation.close(fd) }
     }
 
     /// Bytes not yet written to the file.
@@ -65,7 +69,7 @@ final class JournalWriter {
     /// Flushes and closes the file. Later appends are ignored.
     func close() throws(HostSessionError) {
         defer {
-            if fd >= 0 { Darwin.close(fd) }
+            if fd >= 0 { Foundation.close(fd) }
             fd = -1
         }
         try flush()
@@ -78,7 +82,7 @@ final class JournalWriter {
         if keep > 0 {
             let readFD = open(path, O_RDONLY | O_CLOEXEC)
             guard readFD >= 0 else { throw .storage(path: path, errno: errno) }
-            defer { Darwin.close(readFD) }
+            defer { Foundation.close(readFD) }
             var offset = 0
             let failure: Int32? = tail.withUnsafeMutableBytes { buffer in
                 while offset < keep {
@@ -98,7 +102,7 @@ final class JournalWriter {
         try HostStorage.writeAtomically(tail, to: url)
         // The old descriptor now points at the unlinked file: reopen the new one for appending.
         let newFD = try HostStorage.openPrivateFile(url, flags: O_APPEND)
-        Darwin.close(fd)
+        Foundation.close(fd)
         fd = newFD
         startSeq += UInt64(dropped)
         fileSize = keep

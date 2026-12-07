@@ -1,6 +1,12 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
+#if canImport(os)
 import os
+#endif
 import TetherCore
 
 /// The host root and its layout (AD-13). The contract is `docs/contracts/host-storage.md`.
@@ -14,8 +20,16 @@ public struct HostStorage: Sendable {
     }
 
     /// `~/Library/Application Support/Tether/`.
+    /// Linux: `$XDG_DATA_HOME/tether`, else `~/.local/share/tether` (XDG Base Directory).
     public static var defaultRoot: URL {
+        #if canImport(Darwin)
         URL.applicationSupportDirectory.appending(path: "Tether", directoryHint: .isDirectory)
+        #else
+        let environment = ProcessInfo.processInfo.environment
+        let base = environment["XDG_DATA_HOME"].flatMap { $0.hasPrefix("/") ? URL(filePath: $0, directoryHint: .isDirectory) : nil }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: ".local/share", directoryHint: .isDirectory)
+        return base.appending(path: "tether", directoryHint: .isDirectory)
+        #endif
     }
 
     public var hostSettingsURL: URL { root.appending(path: "host.json") }
@@ -122,7 +136,7 @@ public struct HostStorage: Sendable {
     static func writeAll(_ fd: Int32, _ bytes: UnsafeRawBufferPointer, path: String) throws(HostSessionError) {
         var offset = 0
         while offset < bytes.count {
-            let n = Darwin.write(fd, bytes.baseAddress! + offset, bytes.count - offset)
+            let n = Foundation.write(fd, bytes.baseAddress! + offset, bytes.count - offset)
             if n > 0 {
                 offset += n
             } else if n < 0 && errno == EINTR {

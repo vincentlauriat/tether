@@ -1,7 +1,14 @@
+#if canImport(Network)
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
 import Testing
+#if canImport(TetherClient)
 import TetherClient
+#endif
 import TetherCore
 import TetherTransport
 @testable import TetherHost
@@ -558,3 +565,4 @@ extension HostSessionTests {
         }
     }
 }
+#endif

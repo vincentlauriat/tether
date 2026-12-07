@@ -1,6 +1,12 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
+#if canImport(os)
 import os
+#endif
 import TetherCore
 
 /// One session (AD-14): owns its PTY child, its output ring, its journal and its screen model.

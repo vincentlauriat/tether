@@ -1,4 +1,8 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
 import Synchronization
 import Testing
@@ -645,7 +649,9 @@ extension ClaudeHookInstallerTests {
         process.standardInput = input
         process.standardOutput = output
         try process.run()
-        input.fileHandleForWriting.write(stdin)
+        // A command that exits without reading its input (outside a Tether session) closes the pipe first: the
+        // broken pipe is expected, and Linux Foundation's non-throwing write would trap on it.
+        try? input.fileHandleForWriting.write(contentsOf: stdin)
         try input.fileHandleForWriting.close()
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()

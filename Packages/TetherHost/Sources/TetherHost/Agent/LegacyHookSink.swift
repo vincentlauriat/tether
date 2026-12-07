@@ -1,7 +1,9 @@
 import Foundation
 import NIOCore
 import NIOPosix
+#if canImport(os)
 import os
+#endif
 import Synchronization
 import TetherCore
 

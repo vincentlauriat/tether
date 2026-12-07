@@ -15,10 +15,16 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-certificates.git", from: "1.21.2"),
+        // Linux host only (E05): CryptoKit's API on platforms without CryptoKit. Already resolved via
+        // swift-certificates; Apple builds never link it.
+        .package(url: "https://github.com/apple/swift-crypto.git", from: "5.2.0"),
     ],
     targets: [
         .target(
             name: "TetherCore",
+            dependencies: [
+                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux])),
+            ],
             swiftSettings: strictSettings
         ),
         .target(
@@ -26,17 +32,25 @@ let package = Package(
             dependencies: [
                 "TetherCore",
                 .product(name: "X509", package: "swift-certificates"),
+                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux])),
             ],
             swiftSettings: strictSettings
         ),
         .testTarget(
             name: "TetherCoreTests",
-            dependencies: ["TetherCore"],
+            dependencies: [
+                "TetherCore",
+                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux])),
+            ],
             swiftSettings: strictSettings
         ),
         .testTarget(
             name: "TetherTransportTests",
-            dependencies: ["TetherTransport", "TetherCore"],
+            dependencies: [
+                "TetherTransport",
+                "TetherCore",
+                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux])),
+            ],
             swiftSettings: strictSettings
         ),
     ]

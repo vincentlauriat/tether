@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(os)
 import os
+#endif
 import TetherCore
 
 /// One device's APNs registration, as `devices.json` keeps it (`docs/contracts/host-storage.md` §4).

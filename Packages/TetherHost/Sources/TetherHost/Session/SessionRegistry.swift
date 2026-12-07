@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(os)
 import os
+#endif
 import TetherCore
 
 /// The host's session table (AD-14) over one storage root (AD-13).

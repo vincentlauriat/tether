@@ -1,21 +1,14 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
 import Synchronization
 import Testing
 import TetherCore
 import TetherTransport
 @testable import TetherHost
-
-/// A clock the tests move by hand.
-final class TestClock: Sendable {
-    private let current = Mutex(Date(timeIntervalSince1970: 1_764_547_200))
-
-    var now: Date { current.withLock { $0 } }
-
-    func advance(_ seconds: TimeInterval) {
-        current.withLock { $0 = $0.addingTimeInterval(seconds) }
-    }
-}
 
 /// A server with pairing on a loopback ephemeral port, plus a local Unix-socket client past `Hello` (the Mac UI).
 func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
@@ -127,6 +120,7 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
 
     // MARK: - End to end
 
+    // Drives the host through the Network.framework client: Apple platforms only.
     @Test func aFreshDevicePairsThenConnectsAndRevocationCutsIt() async throws {
         let clock = TestClock()
         try await withPairingServer(host: host, clock: clock) { server, pairing, storage, port, local in
@@ -222,6 +216,7 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
         }
     }
 
+    // Drives the host through the Network.framework client: Apple platforms only.
     @Test func anExpiredCodeIsRefusedAndDevicesJSONIsUnchanged() async throws {
         let clock = TestClock()
         try await withPairingServer(host: host, clock: clock) { server, _, storage, port, local in
@@ -240,6 +235,7 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
         }
     }
 
+    // Drives the host through the Network.framework client: Apple platforms only.
     @Test func aCodeServesOneAttemptOnly() async throws {
         try await withPairingServer(host: host) { server, pairing, storage, port, local in
             let (invitation, _) = try await issue(local)
@@ -334,6 +330,7 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
         }
     }
 
+    // Drives the host through the Network.framework client: Apple platforms only.
     @Test func aPairingConnectionAcceptsOnlyPairComplete() async throws {
         try await withPairingServer(host: host) { _, pairing, _, port, local in
             _ = try await issue(local)
@@ -351,6 +348,7 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
         }
     }
 
+    // Drives the host through the Network.framework client: Apple platforms only.
     @Test func pairCompleteOnAPairedConnectionIsUnauthorized() async throws {
         try await withPairingServer(host: host) { _, _, _, port, local in
             let (invitation, _) = try await issue(local)

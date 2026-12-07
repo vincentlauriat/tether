@@ -1,6 +1,17 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
+#if canImport(Security)
 import Security
+#endif
 import SwiftASN1
 import Synchronization
 import TetherCore
@@ -14,8 +25,8 @@ public enum TLSIdentityError: Error, Sendable, Equatable {
     case certificate(String)
     /// A Security framework call failed (`SecCertificateCreateWithData`, `SecKeyCreateWithData`, `SecIdentityCreate`).
     case security(String)
-    /// A Keychain call failed with this status.
-    case keyStore(OSStatus)
+    /// A Keychain call failed with this status (`OSStatus`), or a file key store call with this `errno`.
+    case keyStore(Int32)
 }
 
 /// `host_id` / `device_id` (AD-9): the lowercase RFC 4648 base32 encoding, unpadded, of the first 16 bytes of the
@@ -55,6 +66,15 @@ public enum SPKIPin {
         Data(SHA256.hash(data: publicKey.derRepresentation))
     }
 
+    /// The pin of a DER certificate's P-256 key, or `nil` when it is not a certificate with a P-256 key. Used where
+    /// the TLS stack hands over raw certificates (the SwiftNIO listener of the Linux host).
+    public static func of(certificateDER der: some Sequence<UInt8>) -> Data? {
+        guard let certificate = try? Certificate(derEncoded: Array(der)),
+              let publicKey = P256.Signing.PublicKey(certificate.publicKey) else { return nil }
+        return of(publicKey: publicKey)
+    }
+
+    #if canImport(Security)
     /// The pin of a certificate's P-256 key, or `nil` when it has no P-256 key.
     public static func of(certificate: SecCertificate) -> Data? {
         guard let key = SecCertificateCopyKey(certificate),
@@ -62,6 +82,7 @@ public enum SPKIPin {
               let publicKey = try? P256.Signing.PublicKey(x963Representation: raw) else { return nil }
         return of(publicKey: publicKey)
     }
+    #endif
 }
 
 /// A P-256 key and its self-signed certificate, the identity a host or device presents over mutual TLS (AD-9, Q-2).
@@ -125,6 +146,7 @@ public struct TLSIdentity: Sendable {
         return try TLSIdentity(privateKey: key, commonName: commonName)
     }
 
+    #if canImport(Security)
     /// The identity as a `SecIdentity`, built in memory with `SecIdentityCreate`; nothing touches the Keychain.
     public func secIdentity() throws(TLSIdentityError) -> SecIdentity {
         guard let certificate = SecCertificateCreateWithData(nil, certificateDER as CFData) else {
@@ -145,6 +167,7 @@ public struct TLSIdentity: Sendable {
         }
         return identity
     }
+    #endif
 }
 
 /// Where an identity's raw P-256 private key (x963) lives. Nothing else about an identity is stored.
@@ -175,6 +198,98 @@ public final class InMemoryKeyStore: HostKeyStore {
     }
 }
 
+/// A key store of one file per account in a private directory (the Linux host, E05; there is no Keychain).
+///
+/// The directory is created `0700`; each key is written to a fresh `0600` temporary file opened with `O_EXCL`, then
+/// renamed over the old one, so the key is never readable by others, not even for a moment, and never half-written.
+public struct FileKeyStore: HostKeyStore {
+    public let directory: URL
+
+    public init(directory: URL) {
+        self.directory = directory
+    }
+
+    /// Creates `directory` and every missing parent `0700`, top down; existing directories are left as they are.
+    static func makePrivateDirectory(_ directory: URL) throws(TLSIdentityError) {
+        var missing: [String] = []
+        var cursor = directory.standardizedFileURL
+        while true {
+            let path = cursor.path(percentEncoded: false)
+            var info = stat()
+            if stat(path, &info) == 0 { break }
+            guard errno == ENOENT else { throw .keyStore(errno) }
+            missing.append(path)
+            let parent = cursor.deletingLastPathComponent()
+            guard parent.path(percentEncoded: false) != path else { break }
+            cursor = parent
+        }
+        for path in missing.reversed() where mkdir(path, 0o700) != 0 && errno != EEXIST {
+            throw .keyStore(errno)
+        }
+    }
+
+    private func path(_ account: String) -> String {
+        directory.appending(path: account + ".key").path(percentEncoded: false)
+    }
+
+    public func loadKey(account: String) throws(TLSIdentityError) -> Data? {
+        let file = path(account)
+        // No symlink: the key must be the file the store wrote, not one an attacker points it to.
+        let descriptor = open(file, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+        guard descriptor >= 0 else {
+            if errno == ENOENT { return nil }
+            throw .keyStore(errno)
+        }
+        defer { close(descriptor) }
+        // A key others could read (restored from a backup 0644, or not ours) is refused, not used.
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else { throw .keyStore(errno) }
+        guard info.st_uid == geteuid(), info.st_mode & 0o077 == 0 else { throw .keyStore(EPERM) }
+        var bytes: [UInt8] = []
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let count = chunk.withUnsafeMutableBytes { read(descriptor, $0.baseAddress, $0.count) }
+            if count < 0 {
+                if errno == EINTR { continue }
+                throw .keyStore(errno)
+            }
+            if count == 0 { break }
+            bytes.append(contentsOf: chunk[..<count])
+        }
+        return Data(bytes)
+    }
+
+    public func saveKey(_ key: Data, account: String) throws(TLSIdentityError) {
+        try Self.makePrivateDirectory(directory)
+        let final = path(account)
+        let temporary = final + ".tmp-\(getpid())"
+        unlink(temporary)
+        let descriptor = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { throw .keyStore(errno) }
+        var failure: Int32 = 0
+        key.withUnsafeBytes { buffer in
+            var offset = 0
+            while offset < buffer.count {
+                let written = write(descriptor, buffer.baseAddress! + offset, buffer.count - offset)
+                if written < 0 {
+                    if errno == EINTR { continue }
+                    failure = errno
+                    return
+                }
+                offset += written
+            }
+        }
+        if failure == 0, fsync(descriptor) != 0 { failure = errno }
+        close(descriptor)
+        if failure == 0, rename(temporary, final) != 0 { failure = errno }
+        if failure != 0 {
+            unlink(temporary)
+            throw .keyStore(failure)
+        }
+    }
+}
+
+#if canImport(Security)
 /// The Keychain key store (AD-13, INV-8): one generic password per account, readable after first unlock, never
 /// synchronised or migrated to another device.
 ///
@@ -229,3 +344,4 @@ public struct KeychainKeyStore: HostKeyStore {
         guard status == errSecSuccess else { throw .keyStore(status) }
     }
 }
+#endif

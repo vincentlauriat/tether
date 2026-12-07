@@ -1,4 +1,8 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
 
 /// The pairing proof of AD-9 (`docs/protocol/pairing-v1.md` §4):

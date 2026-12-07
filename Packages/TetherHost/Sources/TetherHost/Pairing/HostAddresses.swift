@@ -1,4 +1,8 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
 
 /// The host addresses the pairing QR and `Welcome.host_addrs` carry (`pairing-v1.md` §2), in dialling order:
@@ -22,30 +26,62 @@ public enum HostAddresses {
         var head: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&head) == 0, let first = head else { return [] }
         defer { freeifaddrs(head) }
+        #if canImport(Darwin)
         let flagsSocket = socket(AF_INET6, SOCK_DGRAM, 0)
         defer { if flagsSocket >= 0 { close(flagsSocket) } }
+        #endif
         var ipv4: [UInt32] = []
         var ipv6: [IPv6Address] = []
         var cursor: UnsafeMutablePointer<ifaddrs>? = first
         while let entry = cursor {
             defer { cursor = entry.pointee.ifa_next }
-            let flags = Int32(entry.pointee.ifa_flags)
-            guard flags & IFF_UP != 0, flags & IFF_LOOPBACK == 0, let address = entry.pointee.ifa_addr else { continue }
+            let flags = Int32(truncatingIfNeeded: entry.pointee.ifa_flags)
+            guard flags & Int32(IFF_UP) != 0, flags & Int32(IFF_LOOPBACK) == 0, let address = entry.pointee.ifa_addr
+            else { continue }
             switch Int32(address.pointee.sa_family) {
             case AF_INET:
                 let value = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
                 ipv4.append(UInt32(bigEndian: value.s_addr))
+            #if canImport(Darwin)
             case AF_INET6:
                 let socketAddress = address.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee }
                 let bytes = withUnsafeBytes(of: socketAddress.sin6_addr) { Array($0) }
                 guard let addressFlags = ipv6Flags(socketAddress, interface: entry.pointee.ifa_name,
                                                    socket: flagsSocket) else { continue }
                 ipv6.append(IPv6Address(bytes: bytes, flags: addressFlags))
+            #endif
             default:
                 continue
             }
         }
+        #if !canImport(Darwin)
+        ipv6 = linuxIPv6(procNetIfInet6: (try? String(contentsOfFile: "/proc/net/if_inet6", encoding: .utf8)) ?? "")
+        #endif
         return ordered(ipv4: ipv4, ipv6: ipv6)
+    }
+
+    /// Linux `IFA_F_TEMPORARY | IFA_F_DADFAILED | IFA_F_DEPRECATED | IFA_F_TENTATIVE` (linux/if_addr.h): the same
+    /// unusable addresses as `excludedIPv6Flags` on Darwin.
+    static let linuxExcludedIPv6Flags = 0x01 | 0x08 | 0x20 | 0x40
+
+    /// The IPv6 addresses listed in `/proc/net/if_inet6` (`address ifindex prefixlen scope flags name`, the address
+    /// as 32 hex digits), loopback skipped. Linux flags that make an address unusable map to Darwin's `TEMPORARY`
+    /// bit, so `ordered` filters both platforms alike.
+    static func linuxIPv6(procNetIfInet6 text: String) -> [IPv6Address] {
+        text.split(separator: "\n").compactMap { line in
+            let fields = line.split(separator: " ", omittingEmptySubsequences: true)
+            guard fields.count >= 6, fields[5] != "lo", fields[0].count == 32,
+                  let linuxFlags = Int(fields[4], radix: 16) else { return nil }
+            var bytes: [UInt8] = []
+            var index = fields[0].startIndex
+            while index < fields[0].endIndex {
+                let next = fields[0].index(index, offsetBy: 2)
+                guard let byte = UInt8(fields[0][index ..< next], radix: 16) else { return nil }
+                bytes.append(byte)
+                index = next
+            }
+            return IPv6Address(bytes: bytes, flags: linuxFlags & linuxExcludedIPv6Flags != 0 ? 0x0080 : 0)
+        }
     }
 
     /// Orders host-order IPv4 addresses: LAN first, then Tailscale.
@@ -99,6 +135,7 @@ public enum HostAddresses {
     /// addresses a peer cannot rely on (temporary ones rotate within a day; CLAT46 is the translator's).
     static let excludedIPv6Flags: Int32 = 0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0080 | 0x1000
 
+    #if canImport(Darwin)
     /// `SIOCGIFAFLAG_IN6` (`_IOWR('i', 73, struct in6_ifreq)`), not imported into Swift as a macro.
     private static let getAddressFlagsRequest: UInt =
         0xC000_0000 | (UInt(MemoryLayout<in6_ifreq>.size & 0x1FFF) << 16) | (UInt(UInt8(ascii: "i")) << 8) | 73
@@ -115,6 +152,7 @@ public enum HostAddresses {
         guard ioctl(socket, getAddressFlagsRequest, &request) == 0 else { return nil }
         return request.ifr_ifru.ifru_flags6
     }
+    #endif
 
     static func dotted(_ address: UInt32) -> String {
         "\(address >> 24).\(address >> 16 & 0xFF).\(address >> 8 & 0xFF).\(address & 0xFF)"

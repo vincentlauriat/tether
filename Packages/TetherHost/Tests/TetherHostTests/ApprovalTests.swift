@@ -102,11 +102,7 @@ extension TLSRawClient {
     }
 }
 
-func jsonObject(_ data: Data) -> [String: Any]? {
-    try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-}
 
-let allowBody = #"{"hookSpecificOutput":{"decision":{"behavior":"allow"},"hookEventName":"PermissionRequest"}}"#
 
 // MARK: - Round trip
 
@@ -556,6 +552,12 @@ let allowBody = #"{"hookSpecificOutput":{"decision":{"behavior":"allow"},"hookEv
 }
 
 // MARK: - Unit
+
+
+func jsonObject(_ data: Data) -> [String: Any]? {
+    try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+}
+let allowBody = #"{"hookSpecificOutput":{"decision":{"behavior":"allow"},"hookEventName":"PermissionRequest"}}"#
 
 @Suite struct ApprovalBrokerUnitTests {
     @Test func decisionBodiesMatchClaudeCodesSchema() throws {

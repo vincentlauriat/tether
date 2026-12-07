@@ -1,6 +1,10 @@
 import Foundation
+#if canImport(IOKit)
 import IOKit.pwr_mgt
+#endif
+#if canImport(os)
 import os
+#endif
 import Synchronization
 import TetherCore
 
@@ -10,6 +14,10 @@ public protocol IdleSleepAssertion: Sendable {
     func acquire() -> Bool
     func release()
 }
+
+#if canImport(IOKit)
+/// The platform's idle-sleep assertion: IOKit's on macOS.
+public typealias SystemIdleSleepAssertion = IOPMIdleSleepAssertion
 
 /// `IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleSystemSleep)` (AD-17). The display may still sleep; lid-closed
 /// and battery-forced sleep are not overridden.
@@ -46,6 +54,18 @@ public final class IOPMIdleSleepAssertion: IdleSleepAssertion {
     }
 }
 
+#else
+/// The platform's idle-sleep assertion: none on Linux, where the host is a server that does not idle-sleep.
+public typealias SystemIdleSleepAssertion = NoIdleSleepAssertion
+#endif
+
+/// An idle-sleep assertion that holds nothing (Linux hosts).
+public final class NoIdleSleepAssertion: IdleSleepAssertion {
+    public init() {}
+    public func acquire() -> Bool { true }
+    public func release() {}
+}
+
 /// AD-17: holds one idle-sleep assertion while at least one live session is `working` or `waiting_for_approval`,
 /// and releases it `releaseDelay` (2 minutes) after the last one leaves those states. Fed from the registry's
 /// `SessionUpdate` deltas; no timer runs unless a release is pending.
@@ -65,7 +85,7 @@ public final class IdleSleepPolicy: Sendable {
         var releasePending = false
     }
 
-    public init(assertion: any IdleSleepAssertion = IOPMIdleSleepAssertion(),
+    public init(assertion: any IdleSleepAssertion = SystemIdleSleepAssertion(),
                 releaseDelay: Duration = IdleSleepPolicy.defaultReleaseDelay) {
         self.assertion = assertion
         self.releaseDelay = releaseDelay

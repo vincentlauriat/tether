@@ -1,6 +1,12 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
+#if canImport(os)
 import os
+#endif
 import TetherCore
 
 /// The host-wide agent event log (AD-7, AD-13, `docs/contracts/agent-events-v1.md` §5): assigns `ev_seq`, keeps the
@@ -97,8 +103,8 @@ public actor AgentEventLog {
             logger.error("events.jsonl: open failed, errno \(errno, privacy: .public)")
             return
         }
-        defer { Darwin.close(fd) }
-        let written = line.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+        defer { Foundation.close(fd) }
+        let written = line.withUnsafeBytes { Foundation.write(fd, $0.baseAddress, $0.count) }
         if written == line.count {
             fileSize += line.count
         } else {

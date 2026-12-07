@@ -1,6 +1,12 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
+#if canImport(os)
 import os
+#endif
 import TetherCore
 
 /// Client-side resume instrumentation (OKR-2, spine telemetry hooks): an `os_signpost` interval from `resume.start`

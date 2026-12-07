@@ -1,7 +1,13 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
 import Testing
+#if canImport(TetherClient)
 import TetherClient
+#endif
 import TetherCore
 @testable import TetherHost
 
@@ -10,7 +16,7 @@ import TetherCore
 @Suite(.serialized) struct LegacyHookSinkTests {
     /// A loopback port nobody holds right now (never 7341 or 7342).
     static func freePort() throws -> UInt16 {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        let fd = socket(AF_INET, streamSocket, 0)
         try #require(fd >= 0)
         defer { close(fd) }
         var address = sockaddr_in()
@@ -39,7 +45,7 @@ import TetherCore
 
     /// One raw HTTP exchange on `127.0.0.1:port`: everything read until the peer closes.
     static func exchange(port: UInt16, _ request: String) throws -> String {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        let fd = socket(AF_INET, streamSocket, 0)
         try #require(fd >= 0)
         defer { close(fd) }
         var tv = timeval(tv_sec: 5, tv_usec: 0)

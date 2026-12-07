@@ -1,6 +1,8 @@
 import Foundation
 import Synchronization
+#if canImport(os)
 import os
+#endif
 import TetherCore
 import TetherTransport
 

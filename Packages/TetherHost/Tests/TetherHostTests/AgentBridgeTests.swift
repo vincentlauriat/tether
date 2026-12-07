@@ -1,6 +1,12 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
+#if canImport(OSLog)
 import OSLog
+#endif
 import Testing
 import TetherCore
 import TetherTransport
@@ -142,14 +148,17 @@ extension AgentBridgeTests {
         @Test func theSocketIsPrivateAndOnlyItsUIDIsServed() async throws {
             let token = HookToken.random()
             let handled = HandledRequests()
-            let listener = HookListener(socketPath: shortSocketPath(), token: token) { _ in
+            // Its own folder: /tmp is shared with the listeners of suites running in parallel.
+            let folder = "/tmp/tth-\(UUID().uuidString.prefix(8).lowercased())"
+            try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(atPath: folder) }
+            let listener = HookListener(socketPath: folder + "/h.sock", token: token) { _ in
                 await handled.record()
                 return nil
             }
             try await listener.start()
             #expect(posixMode(URL(filePath: listener.socketPath)) & 0o777 == 0o600)
             // Bound in a private staging directory, then renamed into place: none is left behind.
-            let folder = (listener.socketPath as NSString).deletingLastPathComponent
             let staging = try FileManager.default.contentsOfDirectory(atPath: folder)
                 .filter { $0.hasPrefix(".h") && $0.count == 8 }
             #expect(staging.isEmpty, "\(staging)")
@@ -602,6 +611,7 @@ extension AgentBridgeTests {
             #expect(IdleSleepPolicy.defaultReleaseDelay == .seconds(120))
         }
 
+        #if os(macOS)
         @Test func theIOKitAssertionCanBeTakenAndReleased() {
             let assertion = IOPMIdleSleepAssertion()
             #expect(assertion.acquire())
@@ -609,6 +619,7 @@ extension AgentBridgeTests {
             assertion.release()
             assertion.release()
         }
+        #endif
     }
 }
 
@@ -642,6 +653,8 @@ extension AgentBridgeTests {
                 #expect(!log.contains(toolInputSentinel) && !log.contains(token))
                 #expect(log.split(separator: "\n").count == bodies.count)
             }
+            // The unified log is searchable on Apple platforms only; elsewhere the events log check above stands.
+            #if canImport(OSLog)
             let store = try OSLogStore(scope: .currentProcessIdentifier)
             let entries = try store.getEntries(at: store.position(date: since))
             var checked = 0
@@ -652,6 +665,7 @@ extension AgentBridgeTests {
                 #expect(!entry.composedMessage.contains(token), "\(entry.composedMessage)")
             }
             #expect(checked > 0, "the host logged something to search")
+            #endif
         }
     }
 }

@@ -1,9 +1,15 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
 import NIOCore
 import NIOHTTP1
 import NIOPosix
+#if canImport(os)
 import os
+#endif
 import Synchronization
 import TetherCore
 
@@ -207,10 +213,17 @@ public final class HookListener: Sendable {
         guard let provider = channel as? any SocketOptionProvider else {
             return channel.eventLoop.makeFailedFuture(Refused.noCredentials)
         }
+        #if canImport(Darwin)
         let credentials: EventLoopFuture<xucred> = provider.unsafeGetSocketOption(
             level: SocketOptionLevel(SOL_LOCAL), name: SocketOptionName(LOCAL_PEERCRED))
-        return credentials.flatMapThrowing { [self] (credentials: xucred) in
-            guard credentials.cr_version == UInt32(XUCRED_VERSION), credentials.cr_uid == allowedUID else {
+        let peerUID = credentials.map { $0.cr_version == UInt32(XUCRED_VERSION) ? $0.cr_uid : nil }
+        #else
+        let credentials: EventLoopFuture<LinuxPeerCredentials> = provider.unsafeGetSocketOption(
+            level: SocketOptionLevel(SOL_SOCKET), name: SocketOptionName(SO_PEERCRED))
+        let peerUID = credentials.map { Optional($0.uid) }
+        #endif
+        return peerUID.flatMapThrowing { [self] (uid: uid_t?) in
+            guard uid == allowedUID else {
                 counters.withLock { $0.refusedForUID += 1 }
                 Self.logger.notice("closed a hook peer with a foreign uid")
                 throw Refused.foreignUID
@@ -328,3 +341,12 @@ public final class HookListener: Sendable {
         return (.ok, answer)
     }
 }
+
+#if !canImport(Darwin)
+/// Linux `struct ucred` (`pid`, `uid`, `gid`), which Glibc only declares under `_GNU_SOURCE`.
+struct LinuxPeerCredentials {
+    var pid: Int32 = 0
+    var uid: uid_t = 0
+    var gid: gid_t = 0
+}
+#endif
