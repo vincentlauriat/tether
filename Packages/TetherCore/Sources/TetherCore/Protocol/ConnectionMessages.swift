@@ -69,9 +69,12 @@ public struct Welcome: Sendable, Equatable, Codable {
     /// The host's current addresses (remote connections only), in dialling order: devices refresh the addresses
     /// they stored at pairing from it. Older hosts omit it.
     public var hostAddresses: [String]?
+    /// What this host can do beyond TSP v1's base (`HostFeature`). A host skips message types it does not know, so a
+    /// client sends an optional request only when its feature is listed. Older hosts omit it.
+    public var features: [String]?
 
     public init(proto: UInt16, hostID: String, hostVersion: String, sessions: [SessionInfo], evSeq: UInt64,
-                hostName: String? = nil, hostAddresses: [String]? = nil) {
+                hostName: String? = nil, hostAddresses: [String]? = nil, features: [String]? = nil) {
         self.proto = proto
         self.hostID = hostID
         self.hostVersion = hostVersion
@@ -79,6 +82,12 @@ public struct Welcome: Sendable, Equatable, Codable {
         self.evSeq = evSeq
         self.hostName = hostName
         self.hostAddresses = hostAddresses
+        self.features = features
+    }
+
+    /// Whether this host listed `feature`.
+    public func supports(_ feature: String) -> Bool {
+        features?.contains(feature) ?? false
     }
 
     enum CodingKeys: String, CodingKey {
@@ -89,7 +98,16 @@ public struct Welcome: Sendable, Equatable, Codable {
         case evSeq = "ev_seq"
         case hostName = "host_name"
         case hostAddresses = "host_addrs"
+        case features
     }
+}
+
+/// Feature names a host lists in `Welcome.features`.
+public enum HostFeature {
+    /// The host accepts `SessionRemove`.
+    public static let sessionRemove = "session.remove"
+    /// The host accepts `SessionRestart`.
+    public static let sessionRestart = "session.restart"
 }
 
 /// `Error` (both directions): the typed error envelope.

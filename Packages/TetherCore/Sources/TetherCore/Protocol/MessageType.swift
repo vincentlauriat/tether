@@ -10,12 +10,14 @@ public enum MessageType: UInt16, Sendable, Equatable, Hashable, CaseIterable {
     case error = 0x0003
     case ping = 0x0004
     case pong = 0x0005
-    // 0x0010–0x0014 sessions
+    // 0x0010–0x0016 sessions
     case sessionList = 0x0010
     case sessionUpdate = 0x0011
     case sessionCreate = 0x0012
     case sessionCreated = 0x0013
     case sessionKill = 0x0014
+    case sessionRemove = 0x0015
+    case sessionRestart = 0x0016
     // 0x0020–0x0022 attach and output cursor
     case attach = 0x0020
     case detach = 0x0021
@@ -69,6 +71,8 @@ public enum MessageType: UInt16, Sendable, Equatable, Hashable, CaseIterable {
         case .sessionCreate: "SessionCreate"
         case .sessionCreated: "SessionCreated"
         case .sessionKill: "SessionKill"
+        case .sessionRemove: "SessionRemove"
+        case .sessionRestart: "SessionRestart"
         case .attach: "Attach"
         case .detach: "Detach"
         case .ack: "Ack"
@@ -108,7 +112,7 @@ public enum MessageType: UInt16, Sendable, Equatable, Hashable, CaseIterable {
         switch self {
         case .error, .ping, .pong:
             .both
-        case .hello, .sessionCreate, .sessionKill, .attach, .detach, .ack, .input, .resize,
+        case .hello, .sessionCreate, .sessionKill, .sessionRemove, .sessionRestart, .attach, .detach, .ack, .input, .resize,
              .approvalAnswer, .pushRegister, .pairComplete,
              .hostKeyImport, .hostPairingIssue, .hostDeviceList, .hostDeviceRevoke,
              .hostSettingsGet, .hostSettingsSet, .hostPairingCancel, .hostSessionFocus, .hostPushStatusGet:

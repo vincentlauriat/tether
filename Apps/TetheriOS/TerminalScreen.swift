@@ -19,6 +19,9 @@ struct TerminalScreen: View {
     /// iPhone Duo half open, held laptop-style (story 2.7): the terminal above the hinge, the keyboard area below.
     var tabletop = false
     @Environment(\.colorScheme) private var colorScheme
+    /// Restart from the exited footer failed (folder or command gone, host unreachable).
+    @State private var restartFailure: String?
+    @State private var restarting = false
 
     var body: some View {
         Group {
@@ -79,9 +82,11 @@ struct TerminalScreen: View {
             .safeAreaInset(edge: .bottom) {
                 if let footer = terminal.footerText {
                     ExitedFooter(text: footer, copy: { UIPasteboard.general.string = terminal.outputText() },
-                                 close: { navigation.path = [] })
+                                 close: { navigation.path = [] },
+                                 restart: canRestart ? { restart() } : nil)
                 }
             }
+            .sessionCommandFailureAlert($restartFailure)
             .sheet(isPresented: Binding(get: { terminal.pendingPaste != nil },
                                         set: { if !$0 { terminal.cancelPaste() } })) {
                 if let paste = terminal.pendingPaste {
@@ -93,6 +98,21 @@ struct TerminalScreen: View {
 }
 
 extension TerminalScreen {
+    /// Restart from the exited footer: the session has ended, so it runs again at once and the screen follows it.
+    /// Not while a restart is under way, nor once the host has dropped the session (another device removed it).
+    private var canRestart: Bool {
+        link.canRestartSessions && !restarting && link.session(route.session.sessionID) != nil
+    }
+
+    private func restart() {
+        guard let session = link.session(route.session.sessionID), !restarting else { return }
+        restarting = true
+        Task {
+            restartFailure = await SessionCommand.restart(session).run(on: link, navigation: navigation, follow: true)
+            restarting = false
+        }
+    }
+
     /// The connection capsule (EXPERIENCE.md, connection and resume): Connecting, Reconnecting with the queue and
     /// Cancel, asleep or offline with Retry, Resumed.
     @ViewBuilder fileprivate func capsule(_ terminal: TerminalSessionModel, text: String) -> some View {
@@ -393,17 +413,22 @@ struct PasteConfirmation: View {
     }
 }
 
-/// "Exited with status {code} at {time}", Copy output and Close (EXPERIENCE.md, empty and error states).
+/// "Exited with status {code} at {time}", Copy output, Close and, when the host accepts it, Restart
+/// (EXPERIENCE.md, empty and error states).
 struct ExitedFooter: View {
     let text: String
     let copy: () -> Void
     let close: () -> Void
+    var restart: (() -> Void)?
 
     var body: some View {
         VStack(spacing: 8) {
             Text(text).font(.footnote).foregroundStyle(.secondary)
             HStack(spacing: 12) {
                 Button("Copy output", systemImage: "doc.on.doc", action: copy).buttonStyle(.bordered)
+                if let restart {
+                    Button("Restart", systemImage: "arrow.clockwise", action: restart).buttonStyle(.bordered)
+                }
                 Button("Close", action: close).buttonStyle(.borderedProminent)
             }
         }

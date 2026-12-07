@@ -44,6 +44,8 @@ public actor SessionRegistry {
     /// Sessions of previous host instances, read at boot.
     private var past: [WireID: SessionMeta]
     private var closed = false
+    /// Sessions a remove or restart is ending: a second request for one of them is refused.
+    private var busy: Set<WireID> = []
 
     /// - Parameters:
     ///   - storage: the host root; created (0700) if missing.
@@ -216,6 +218,66 @@ public actor SessionRegistry {
         guard let session = live[id] else { return false }
         await session.kill(grace: killGrace)
         return true
+    }
+
+    /// `SessionRemove`: ends the session if it still runs (`SessionKill`'s grace), deletes its journal and meta, and
+    /// publishes `SessionUpdate{removed: true}`. False when no session, live or past, has this id, or when another
+    /// remove or restart of it is under way.
+    @discardableResult
+    public func remove(_ id: WireID) async -> Bool {
+        guard !busy.contains(id) else { return false }
+        if let session = live[id] {
+            busy.insert(id)
+            defer { busy.remove(id) }
+            await end(session)
+            guard live[id] === session else { return false }
+        } else if past[id] == nil {
+            return false
+        }
+        drop(id)
+        return true
+    }
+
+    /// `SessionRestart`: ends the session if it still runs, launches its command again (as stored, so not wrapped a
+    /// second time) in its directory and under its launch name at `cols`×`rows`, then removes the old session.
+    /// `nil` when no session, live or past, has this id, or when another remove or restart of it is under way (one
+    /// request wins). When the launch fails, the old session stays, ended.
+    public func restart(_ id: WireID, cols: UInt16, rows: UInt16) async throws(HostSessionError) -> SessionActor? {
+        guard !busy.contains(id) else { return nil }
+        busy.insert(id)
+        defer { busy.remove(id) }
+        let command: (argv: [String], cwd: String?, name: String?)
+        if let session = live[id] {
+            command = await session.launchCommand
+            await end(session)
+            guard live[id] === session else { return nil }
+        } else if let meta = past[id] {
+            command = (meta.argv, meta.cwd, nil)
+        } else {
+            return nil
+        }
+        let fresh = try await create(argv: command.argv, cwd: command.cwd, cols: cols, rows: rows, name: command.name)
+        drop(id)
+        return fresh
+    }
+
+    /// Forgets the session, deletes its files and tells every client.
+    private func drop(_ id: WireID) {
+        live[id] = nil
+        past[id] = nil
+        do {
+            try storage.removeSession(id)
+        } catch {
+            logger.error("session \(id.string, privacy: .public): could not delete its files")
+        }
+        logger.info("session \(id.string, privacy: .public): removed")
+        updatesContinuation.yield(SessionUpdate(sessionID: id, removed: true))
+    }
+
+    /// Hangs `session` up (`SIGKILL` after `killGrace`) and waits for its exit; returns at once if it already ended.
+    private func end(_ session: SessionActor) async {
+        await session.kill(grace: killGrace)
+        _ = await session.waitForExit()
     }
 
     /// Graceful teardown: ends every live session (SIGHUP, SIGKILL after 2 s), reaps the children and flushes

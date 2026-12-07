@@ -512,6 +512,32 @@ public actor HostConnection {
         send(.sessionKill(SessionKill(sessionID: sessionID)))
     }
 
+    /// `SessionRemove`: the host ends the session if it runs, deletes it and publishes `SessionUpdate{removed}`.
+    /// Send it only to a host whose `Welcome` lists `HostFeature.sessionRemove` (older hosts ignore it).
+    public func removeSession(_ sessionID: WireID) throws(HostConnectionError) {
+        guard socket != nil else { throw .notConnected }
+        send(.sessionRemove(SessionRemove(sessionID: sessionID)))
+    }
+
+    /// `SessionRestart`: returns the new session (`SessionCreated`); the old one is removed. Throws `.rejected` with
+    /// `session.launch_failed` when the command could not run again. Send it only to a host whose `Welcome` lists
+    /// `HostFeature.sessionRestart` (older hosts ignore it, and this call would wait for the connection to close).
+    public func restartSession(_ sessionID: WireID, cols: UInt16 = 80,
+                               rows: UInt16 = 24) async throws(HostConnectionError) -> SessionInfo {
+        guard socket != nil else { throw .notConnected }
+        let requestID = WireID.makeV7()
+        send(.sessionRestart(SessionRestart(requestID: requestID, sessionID: sessionID, cols: cols, rows: rows)))
+        do {
+            return try await withCheckedThrowingContinuation { continuation in
+                createWaiters[requestID] = continuation
+            }
+        } catch let error as HostConnectionError {
+            throw error
+        } catch {
+            throw .connectionClosed
+        }
+    }
+
     /// `Attach` from `from` (default: the rendered offset). Unacked input is resent after the host's `InputAck`.
     public func attach(_ sessionID: WireID, from: UInt64? = nil) throws(HostConnectionError) {
         guard socket != nil else { throw .notConnected }
