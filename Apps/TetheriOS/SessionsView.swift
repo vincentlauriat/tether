@@ -58,6 +58,8 @@ struct HostSection: View {
     /// A running session's Restart or Delete, waiting for the owner's confirmation.
     @State private var pending: SessionCommand?
     @State private var failure: String?
+    /// Sessions with a Restart or Delete under way: their actions are off until the host answers.
+    @State private var inFlight: Set<WireID> = []
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -88,11 +90,17 @@ struct HostSection: View {
 
     /// Asks first for a running session, runs at once for an ended one.
     private func request(_ command: SessionCommand) {
+        guard !inFlight.contains(command.session.sessionID) else { return }
         if command.needsConfirmation { pending = command } else { run(command) }
     }
 
     private func run(_ command: SessionCommand) {
-        Task { failure = await command.run(on: link, navigation: navigation) }
+        let id = command.session.sessionID
+        guard inFlight.insert(id).inserted else { return }
+        Task {
+            failure = await command.run(on: link, navigation: navigation)
+            inFlight.remove(id)
+        }
     }
 
     private func copyLastOutput(_ session: SessionInfo) {
@@ -120,9 +128,11 @@ struct HostSection: View {
             }
         }
         // EXPERIENCE.md: the swipe never offers Approve or Deny. Delete and Restart show when the host accepts them.
-        .swipeActions(edge: .trailing) {
+        // No full swipe and no destructive role: the row must stay while a running session's Delete is confirmed.
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if link.canRemoveSessions {
-                Button("Delete", systemImage: "trash", role: .destructive) { request(.delete(session)) }
+                Button("Delete", systemImage: "trash") { request(.delete(session)) }
+                    .tint(.red)
             }
             if link.canRestartSessions {
                 Button("Restart", systemImage: "arrow.clockwise") { request(.restart(session)) }

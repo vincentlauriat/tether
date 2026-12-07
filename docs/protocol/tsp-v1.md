@@ -275,7 +275,11 @@ has a new `session_id`, and removes the old one as `SessionRemove` does. An unkn
 `Error(session.not_found)`: `ref` is the `session_id` for `SessionRemove` and the `request_id` for `SessionRestart`
 (the client waits on it). A restart whose command cannot run again (its directory or program is gone) gets
 `Error(session.launch_failed, ref: request_id)`, non-fatal: the old session stays, ended, and the connection
-carries on. A session of a previous host instance has no name on record, so its restart is unnamed.
+carries on. A session of a previous host instance has no name on record, so its restart is unnamed. "Its name" is
+the name the session was created with, not a title the program set since. While a remove or restart of a session
+is ending it, a second one for the same `session_id` gets `session.not_found` (one request wins). For a restart,
+`SessionCreated` and `SessionUpdate{removed}` of the old session arrive in either order. The host answers both
+messages off its read loop, so other traffic on the connection keeps flowing while a session ends.
 
 ### Streams
 

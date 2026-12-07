@@ -21,6 +21,7 @@ struct TerminalScreen: View {
     @Environment(\.colorScheme) private var colorScheme
     /// Restart from the exited footer failed (folder or command gone, host unreachable).
     @State private var restartFailure: String?
+    @State private var restarting = false
 
     var body: some View {
         Group {
@@ -82,10 +83,10 @@ struct TerminalScreen: View {
                 if let footer = terminal.footerText {
                     ExitedFooter(text: footer, copy: { UIPasteboard.general.string = terminal.outputText() },
                                  close: { navigation.path = [] },
-                                 restart: link.canRestartSessions ? { restart() } : nil)
+                                 restart: canRestart ? { restart() } : nil)
                 }
             }
-            .sessionCommandDialogs(pending: .constant(nil), failure: $restartFailure, run: { _ in })
+            .sessionCommandFailureAlert($restartFailure)
             .sheet(isPresented: Binding(get: { terminal.pendingPaste != nil },
                                         set: { if !$0 { terminal.cancelPaste() } })) {
                 if let paste = terminal.pendingPaste {
@@ -98,9 +99,18 @@ struct TerminalScreen: View {
 
 extension TerminalScreen {
     /// Restart from the exited footer: the session has ended, so it runs again at once and the screen follows it.
+    /// Not while a restart is under way, nor once the host has dropped the session (another device removed it).
+    private var canRestart: Bool {
+        link.canRestartSessions && !restarting && link.session(route.session.sessionID) != nil
+    }
+
     private func restart() {
-        let session = link.session(route.session.sessionID) ?? route.session
-        Task { restartFailure = await SessionCommand.restart(session).run(on: link, navigation: navigation, follow: true) }
+        guard let session = link.session(route.session.sessionID), !restarting else { return }
+        restarting = true
+        Task {
+            restartFailure = await SessionCommand.restart(session).run(on: link, navigation: navigation, follow: true)
+            restarting = false
+        }
     }
 
     /// The connection capsule (EXPERIENCE.md, connection and resume): Connecting, Reconnecting with the queue and

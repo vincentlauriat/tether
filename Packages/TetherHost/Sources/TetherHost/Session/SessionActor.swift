@@ -81,6 +81,8 @@ public actor SessionActor {
     private var killTask: Task<Void, Never>?
     /// The title the program set, else the name given at creation.
     private var name: String?
+    /// The name the session was created with, kept when the program sets a title: `SessionRestart` reuses it.
+    private let launchName: String?
     /// `nil` until the first agent event: the session is listed without `agent_state` ("Shell").
     private var agent: AgentStateMachine?
     private var agentKind: AgentKind?
@@ -94,6 +96,7 @@ public actor SessionActor {
          onChange: @escaping @Sendable (SessionUpdate) -> Void = { _ in }) throws(HostSessionError) {
         id = meta.sessionID
         self.name = name
+        self.launchName = name
         self.onChange = onChange
         pid = pty.pid
         self.meta = meta
@@ -145,7 +148,7 @@ public actor SessionActor {
 
     /// What `SessionRestart` runs again: the command as launched, its directory and its listed name.
     public var launchCommand: (argv: [String], cwd: String?, name: String?) {
-        (meta.argv, meta.cwd, name)
+        (meta.argv, meta.cwd, launchName)
     }
 
     /// Output head: exclusive end of the bytes produced so far.

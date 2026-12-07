@@ -48,7 +48,8 @@ enum SessionCommand: Identifiable {
     var needsConfirmation: Bool { session.state != .exited }
 
     /// Runs the command on `link`. A restarted session that is open (or `follow`) is replaced by the new one; a
-    /// deleted session that is open closes. Returns the message to show when it fails.
+    /// deleted session that is open closes. Returns the message to show when it fails; `nil` also when the session
+    /// is already gone (another device or window removed or restarted it).
     @MainActor
     func run(on link: RemoteHostLink, navigation: WindowNavigation, follow: Bool = false) async -> String? {
         let id = session.sessionID
@@ -61,13 +62,19 @@ enum SessionCommand: Identifiable {
                 return nil
             } catch HostConnectionError.rejected(let error) where error.code == TetherError.sessionLaunchFailed.wireCode {
                 return "\(session.displayTitle) couldn't start again: its folder or command is no longer there."
+            } catch HostConnectionError.rejected(let error) where error.code == TetherError.sessionNotFound.wireCode {
+                return nil
             } catch {
                 return "Couldn't restart \(session.displayTitle). Check that \(link.name) is reachable and try again."
             }
         case .delete:
-            if isOpen { navigation.path = [] }
-            link.removeSession(id)
-            return nil
+            do {
+                try await link.removeSession(id)
+                if isOpen { navigation.path = [] }
+                return nil
+            } catch {
+                return "Couldn't delete \(session.displayTitle). Check that \(link.name) is reachable and try again."
+            }
         }
     }
 }
@@ -84,7 +91,12 @@ extension View {
         } message: { command in
             Text(command.confirmationMessage)
         }
-        .alert("Couldn't complete", isPresented: Binding(get: { failure.wrappedValue != nil },
+        .sessionCommandFailureAlert(failure)
+    }
+
+    /// The alert when a Restart or Delete fails.
+    func sessionCommandFailureAlert(_ failure: Binding<String?>) -> some View {
+        alert("Couldn't complete", isPresented: Binding(get: { failure.wrappedValue != nil },
                                                          set: { if !$0 { failure.wrappedValue = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {

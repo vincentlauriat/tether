@@ -108,6 +108,36 @@ extension HostSessionTests {
             }
         }
 
+        @Test func restartKeepsTheLaunchNameEvenAfterTheProgramSetATitle() async throws {
+            try await withRegistry { registry, _ in
+                let old = try await registry.create(
+                    argv: ["/bin/sh", "-c", "printf '\\033]0;some title\\007'; echo ready; exec cat"], name: "agent")
+                try await waitForOutput(old, containing: "ready")
+                try await waitUntil("title") { await old.info.name == "some title" }
+                let fresh = try #require(try await registry.restart(old.id, cols: 80, rows: 24))
+                #expect(await fresh.launchCommand.name == "agent")
+            }
+        }
+
+        @Test func concurrentRestartsAndRemovesOfOneSessionLaunchAtMostOnce() async throws {
+            try await withTempRoot { root in
+                try await withRegistry(root: root, killGrace: .milliseconds(400)) { registry, _ in
+                    // Ignores SIGHUP, so every request waits the grace and they all overlap.
+                    let old = try await registry.create(
+                        argv: ["/bin/sh", "-c", "trap '' HUP; echo ready; while :; do sleep 0.1; done"])
+                    try await waitForOutput(old, containing: "ready")
+                    async let first = registry.restart(old.id, cols: 80, rows: 24)
+                    async let second = registry.restart(old.id, cols: 80, rows: 24)
+                    async let removed = registry.remove(old.id)
+                    let launched = [try await first, try await second].compactMap { $0 }
+                    let didRemove = await removed
+                    #expect(launched.count <= 1, "one request wins")
+                    #expect(launched.count + (didRemove ? 1 : 0) == 1)
+                    #expect(await registry.list().count == launched.count, "nothing launched behind a delete")
+                }
+            }
+        }
+
         @Test func restartOfAnExitedSessionRunsItAgain() async throws {
             try await withRegistry { registry, _ in
                 let old = try await registry.create(argv: ["/bin/sh", "-c", "echo again; exec cat"])

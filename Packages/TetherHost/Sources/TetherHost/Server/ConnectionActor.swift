@@ -295,14 +295,12 @@ actor ConnectionActor {
             await handleCreate(create)
         case .sessionKill(let kill):
             if !(await registry.kill(kill.sessionID)) { notFound(kill.sessionID) }
+        // Both wait for a running session to end (up to the kill grace): off the read loop, so input and resizes to
+        // other sessions on this connection keep flowing. Answers carry their own id (`ref`, `request_id`).
         case .sessionRemove(let remove):
-            if await registry.remove(remove.sessionID) {
-                await onSessionsChanged()
-            } else {
-                notFound(remove.sessionID)
-            }
+            Task { await self.handleRemove(remove) }
         case .sessionRestart(let restart):
-            await handleRestart(restart)
+            Task { await self.handleRestart(restart) }
         case .attach(let attach):
             await startAttachment(attach.sessionID, from: attach.fromOutSeq, inNext: attach.inNext, trigger: .attach)
         case .detach(let detach):
@@ -462,10 +460,21 @@ actor ConnectionActor {
     /// What this host accepts beyond TSP v1's base, listed in `Welcome.features`.
     static let features = [HostFeature.sessionRemove, HostFeature.sessionRestart]
 
+    private func handleRemove(_ remove: SessionRemove) async {
+        if await registry.remove(remove.sessionID) {
+            await onSessionsChanged()
+        } else {
+            notFound(remove.sessionID)
+        }
+    }
+
     private func handleRestart(_ restart: SessionRestart) async {
         let session: SessionActor?
         do {
             session = try await registry.restart(restart.sessionID, cols: restart.cols, rows: restart.rows)
+        } catch .registryClosed {
+            // The host is stopping: the connection closes next, which ends the client's wait.
+            return
         } catch {
             // Not a protocol fault: the old session stays (ended) and the connection carries on.
             enqueue(.error(ProtocolError(.sessionLaunchFailed,

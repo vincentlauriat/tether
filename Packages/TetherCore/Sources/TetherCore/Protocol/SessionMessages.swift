@@ -2,7 +2,7 @@ import Foundation
 
 // Session payloads: SessionList, SessionUpdate, SessionCreate, SessionCreated, SessionKill, SessionRemove,
 // SessionRestart
-// (codes 0x0010–0x0014), plus the SessionInfo record they share.
+// (codes 0x0010–0x0016), plus the SessionInfo record they share.
 
 /// One session as the host describes it.
 public struct SessionInfo: Sendable, Equatable, Codable {

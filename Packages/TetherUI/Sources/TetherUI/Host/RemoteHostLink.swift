@@ -130,9 +130,9 @@ public final class RemoteHostLink {
 
     /// `SessionRemove`: the host ends the session if it runs and deletes it; the list drops it on
     /// `SessionUpdate{removed}`.
-    public func removeSession(_ id: WireID) {
-        guard canRemoveSessions else { return }
-        enqueue { try? await $0.removeSession(id) }
+    public func removeSession(_ id: WireID) async throws {
+        guard canRemoveSessions, let connection else { throw HostConnectionError.notConnected }
+        try await connection.removeSession(id)
     }
 
     /// The owner's answer, straight to the connection (not the command queue, which drops calls while the link is
