@@ -40,6 +40,8 @@ final class AppController {
     @ObservationIgnored var rebuiltHostGrace: Duration = .seconds(4)
     /// One silent re-registration per launch at most, so a version that never matches cannot loop.
     @ObservationIgnored private var restartedSilently = false
+    /// A restart (unregister → register) is under way: Start host and the silent restart wait for it.
+    @ObservationIgnored private var isRestarting = false
     /// SwiftUI's `openWindow`, captured by the menu bar label (always alive) for Dock reopen and launch flags.
     @ObservationIgnored var openWindowAction: (@MainActor (String) -> Void)?
     /// Asks the owner (title, message, action button); tests replace it.
@@ -206,9 +208,12 @@ final class AppController {
 
     /// Start host: registers the agent, or sends the owner to Login Items when approval is pending. Offered only while
     /// no host answers, so an agent macOS still lists as enabled is one launchd dropped (`launchctl bootout`, KeepAlive
-    /// given up): `register()` would succeed without loading it, so it is registered afresh (nothing runs to end).
+    /// given up): `register()` would succeed without loading it, so it is registered afresh. A host that runs but
+    /// refuses this app (protocol mismatch, socket deleted) would end too: an accepted trade-off, the owner asked to
+    /// start it. A restart already under way ignores the click.
     func registerHost() {
         if daemon.registration == .enabled {
+            guard !isRestarting else { return }
             Task { await restartHost() }
             return
         }
@@ -246,10 +251,15 @@ final class AppController {
         await restartHost()
     }
 
-    /// Unregister → register: the new build's tetherd replaces the old one (sessions end, AD-4).
+    /// Unregister → register: the new build's tetherd replaces the old one (sessions end, AD-4). An unregister that
+    /// fails (the agent launchd already dropped) does not stop the register; one restart runs at a time, and a
+    /// re-registration macOS holds for approval sends the owner to Login Items.
     func restartHost() async {
+        guard !isRestarting else { return }
+        isRestarting = true
+        defer { isRestarting = false }
         do {
-            try await daemon.unregister()
+            try? await daemon.unregister()
             try daemon.register()
             daemon.recordBundledBinary()
             binaryChanged = false
@@ -257,6 +267,9 @@ final class AppController {
             lastError = nil
         } catch {
             lastError = "Couldn't restart the host: \(error.localizedDescription)"
+        }
+        if daemon.registration == .requiresApproval {
+            daemon.openLoginItemsSettings()
         }
         link?.reconnect()
     }
