@@ -502,10 +502,20 @@ private final class RecordingDaemon: DaemonControlling {
     var registration: DaemonRegistration = .enabled
     var bundledBinaryChanged: Bool
     private(set) var calls: [String] = []
+    /// What `register()` leaves the agent in (BTM may ask for approval again after a re-registration).
+    var stateAfterRegister: DaemonRegistration?
+    var unregisterFails = false
     init(changed: Bool) { bundledBinaryChanged = changed }
-    func register() throws { calls.append("register") }
-    func unregister() async throws { calls.append("unregister") }
-    func openLoginItemsSettings() {}
+    func register() throws {
+        calls.append("register")
+        if let stateAfterRegister { registration = stateAfterRegister }
+    }
+    func unregister() async throws {
+        calls.append("unregister")
+        try await Task.sleep(for: .milliseconds(20))
+        if unregisterFails { throw CocoaError(.fileNoSuchFile) }
+    }
+    func openLoginItemsSettings() { calls.append("openSettings") }
     func recordBundledBinary() { calls.append("record"); bundledBinaryChanged = false }
 }
 
@@ -528,6 +538,54 @@ private final class RecordingDaemon: DaemonControlling {
         controller.checkBundledBinary()
         try await Task.sleep(for: .milliseconds(500))
         #expect(daemon.calls.isEmpty)
+    }
+
+    /// Start host on an agent macOS still lists as enabled but launchd no longer runs (`launchctl bootout`, KeepAlive
+    /// given up): a bare `register()` succeeds without loading anything, so the agent is registered afresh.
+    @Test func startHostOnAnEnabledButAbsentAgentReloadsIt() async throws {
+        let daemon = RecordingDaemon(changed: false)
+        let controller = AppController(daemon: daemon)
+        controller.registerHost()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(daemon.calls == ["unregister", "register", "record"])
+    }
+
+    @Test func aReRegistrationAwaitingApprovalOpensLoginItems() async throws {
+        let daemon = RecordingDaemon(changed: false)
+        daemon.stateAfterRegister = .requiresApproval
+        let controller = AppController(daemon: daemon)
+        controller.registerHost()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(daemon.calls == ["unregister", "register", "record", "openSettings"])
+    }
+
+    /// After `launchctl bootout` the unregister may report the agent already gone: register it anyway.
+    @Test func aFailedUnregisterStillRegisters() async throws {
+        let daemon = RecordingDaemon(changed: false)
+        daemon.unregisterFails = true
+        let controller = AppController(daemon: daemon)
+        controller.registerHost()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(daemon.calls == ["unregister", "register", "record"])
+        #expect(controller.lastError == nil)
+    }
+
+    @Test func aSecondClickDuringARestartIsIgnored() async throws {
+        let daemon = RecordingDaemon(changed: false)
+        let controller = AppController(daemon: daemon)
+        controller.registerHost()
+        controller.registerHost()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(daemon.calls == ["unregister", "register", "record"])
+    }
+
+    @Test func startHostOnAnUnregisteredAgentRegistersIt() async throws {
+        let daemon = RecordingDaemon(changed: false)
+        daemon.registration = .notRegistered
+        let controller = AppController(daemon: daemon)
+        controller.registerHost()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(daemon.calls == ["register", "record"])
     }
 
     @Test func theBundledDaemonHasACodeHash() {
