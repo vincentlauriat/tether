@@ -264,10 +264,18 @@ struct TabletopLayout<Terminal: View>: View {
     /// Points kept clear on each side of the fold.
     static var foldClearance: CGFloat { 12 }
     static var keyboardInsetThreshold: CGFloat { 120 }
+    /// Where the keys start below the hinge with the keyboard up. Measured on the iPhone Duo, iOS 27.3 (2026-12-07):
+    /// keys at 555 pt of a 951 pt window, hinge at 475.5, while the declared keyboard frame starts at 456.
+    static var keysBelowHinge: CGFloat { 80 }
+
+    /// The bar's top, in the layout's coordinates (`fold` is the hinge there): its bottom edge on the keys.
+    static func barTop(fold: CGFloat) -> CGFloat {
+        fold + keysBelowHinge - AccessoryBarView.height
+    }
 
     let title: String
     let terminal: Terminal
-    /// The accessory bar, drawn here right above the keys; `nil` with a hardware keyboard.
+    /// The accessory bar, drawn here on the keys (bottom screen); `nil` with a hardware keyboard.
     let bar: UIView?
     let showKeyboard: () -> Void
     let close: () -> Void
@@ -280,17 +288,13 @@ struct TabletopLayout<Terminal: View>: View {
             // The keyboard's frame starts at its keys, below the hinge: it covers far more than the home indicator.
             let keyboardUp = proxy.safeAreaInsets.bottom > Self.keyboardInsetThreshold
             let top = max(0, min(fold - Self.foldClearance, proxy.size.height))
-            // The bar ends right above the hinge, the terminal above it. iOS 27 declares its keyboard 52 pt above the
-            // keys and would lay its own accessory bar across the hinge; the app cannot draw in that band, so the bar
-            // stays whole on the top screen. One terminal in every branch: re-hosting it would drop the keyboard.
-            let barShown = keyboardUp && bar != nil
+            // One terminal in every branch: re-hosting it would drop the keyboard. The terminal keeps the top screen;
+            // the bar sits on the keys, on the bottom screen, below the keyboard frame iOS declares (it starts above
+            // the hinge, but the keyboard is transparent there and the app draws through it).
             VStack(spacing: 0) {
                 terminal
-                    .frame(height: max(0, top - (barShown ? AccessoryBarView.height : 0)))
+                    .frame(height: top)
                 if keyboardUp {
-                    if let bar {
-                        InlineAccessoryBar(view: bar).frame(height: AccessoryBarView.height)
-                    }
                     Spacer(minLength: 0)
                 } else {
                     Color.clear.frame(height: Self.foldClearance * 2)
@@ -304,6 +308,13 @@ struct TabletopLayout<Terminal: View>: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(.bar)
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                if keyboardUp, let bar {
+                    InlineAccessoryBar(view: bar)
+                        .frame(width: proxy.size.width, height: AccessoryBarView.height)
+                        .offset(y: Self.barTop(fold: fold))
                 }
             }
         }
