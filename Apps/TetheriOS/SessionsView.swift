@@ -5,7 +5,7 @@ import TetherUI
 
 /// Sessions (tab 1): every paired Mac as a section, its sessions sorted by attention with their display status, kept
 /// current by the host (epic-multi-agent-cockpit story 3). Tapping a row pushes the live terminal; Review opens the
-/// session's approval card. Nothing here creates a session (UXD-10).
+/// session's approval card. A host that accepts it offers New Session (+) in its header.
 struct SessionsView: View {
     let app: AppModel
     let hosts: PairedHostsModel
@@ -60,6 +60,7 @@ struct HostSection: View {
     @State private var failure: String?
     /// Sessions with a Restart or Delete under way: their actions are off until the host answers.
     @State private var inFlight: Set<WireID> = []
+    @State private var creating = false
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -68,7 +69,7 @@ struct HostSection: View {
                     ContentUnavailableView {
                         Label(link.emptyTitle, systemImage: "terminal")
                     } description: {
-                        Text(RemoteHostLink.emptyMessage)
+                        Text(link.emptyMessage)
                     }
                 } else {
                     ForEach(link.sessions, id: \.sessionID) { session in
@@ -82,10 +83,18 @@ struct HostSection: View {
                     if let header = link.header(row.status, now: context.date) {
                         ConnectionCapsule(text: header.text, symbol: header.symbol)
                     }
+                    if link.canCreateSessions {
+                        Button("New Session on \(link.name)", systemImage: "plus") { creating = true }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                    }
                 }
             }
         }
         .sessionCommandDialogs(pending: $pending, failure: $failure, run: run)
+        .sheet(isPresented: $creating) {
+            NewSessionSheet(link: link, navigation: navigation)
+        }
     }
 
     /// Asks first for a running session, runs at once for an ended one.

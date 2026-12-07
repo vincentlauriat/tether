@@ -113,15 +113,18 @@ extension HostSessionTests {
             }
         }
 
-        @Test func createFailureIsAFatalInternalError() async throws {
+        @Test func createFailureIsANonFatalLaunchFailure() async throws {
             try await withServer { server, _, _ in
                 try await withClient(server) { client, _, _ in
                     await #expect {
                         _ = try await client.createSession(argv: ["/bin/sh"], cwd: "/nonexistent/tether-dir")
                     } throws: { error in
                         guard case HostConnectionError.rejected(let refusal) = error else { return false }
-                        return refusal.code == "internal" && refusal.fatal && refusal.ref != nil
+                        return refusal.code == "session.launch_failed" && !refusal.fatal && refusal.ref != nil
                     }
+                    // The connection carries on: the next create succeeds.
+                    let session = try await client.createSession(argv: ["/bin/sh", "-c", "exec cat"])
+                    #expect(session.state != .exited)
                 }
             }
         }
