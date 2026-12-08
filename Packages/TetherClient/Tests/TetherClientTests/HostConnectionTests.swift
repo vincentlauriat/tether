@@ -171,6 +171,57 @@ struct HostConnectionTests {
         await client.disconnect()
     }
 
+    /// Delete waits for the host's verdict: `SessionUpdate{removed}` or `not_found` end it, a dropped connection or
+    /// a silent host fails it (the iOS in-flight guard and failure alert rely on this).
+    @Test func removeSessionWaitsForTheHost() async throws {
+        let host = try FakeHost()
+        defer { host.stop() }
+        let client = HostConnection()
+        await #expect(throws: HostConnectionError.notConnected) { try await client.removeSession(WireID.makeV7()) }
+        async let welcome = client.connect(socketPath: host.path)
+        try await host.accept()
+        _ = try await host.receive()
+        try await host.send(host.welcome())
+        _ = try await welcome
+
+        // Removed: two concurrent calls on the same session both end on the one update.
+        let id = WireID.makeV7()
+        let first = Task { try await client.removeSession(id) }
+        let second = Task { try await client.removeSession(id) }
+        for _ in 0..<2 {
+            guard case .sessionRemove(let remove)? = try await host.receive() else {
+                Issue.record("no SessionRemove")
+                return
+            }
+            #expect(remove.sessionID == id)
+        }
+        try await host.send(.sessionUpdate(SessionUpdate(sessionID: id, removed: true)))
+        try await first.value
+        try await second.value
+
+        // Already gone: `session.not_found` with the session id as `ref` counts as done.
+        let gone = WireID.makeV7()
+        let raced = Task { try await client.removeSession(gone) }
+        _ = try await host.receive()
+        try await host.send(.error(ProtocolError(code: TetherError.sessionNotFound.wireCode,
+                                                 message: "no live session with this id", fatal: false,
+                                                 ref: gone.string)))
+        try await raced.value
+
+        // A host that never answers: timedOut.
+        await #expect(throws: HostConnectionError.timedOut) {
+            try await client.removeSession(WireID.makeV7(), timeout: .milliseconds(200))
+        }
+        _ = try await host.receive()
+
+        // The connection ends first: connectionClosed.
+        let dropped = Task { try await client.removeSession(WireID.makeV7()) }
+        _ = try await host.receive()
+        host.peer?.close()
+        await #expect(throws: HostConnectionError.connectionClosed) { try await dropped.value }
+        await client.disconnect()
+    }
+
     @Test func pairingRequestsWaitForTheirAnswers() async throws {
         let host = try FakeHost()
         defer { host.stop() }

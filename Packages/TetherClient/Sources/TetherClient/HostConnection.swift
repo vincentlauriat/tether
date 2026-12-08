@@ -131,6 +131,9 @@ public actor HostConnection {
     private var createWaiters: [WireID: CheckedContinuation<SessionInfo, any Error>] = [:]
     /// Local `host.*` requests waiting for their answer (`host.devices`, `host.pairing_issued`, `host.ok`).
     private var hostWaiters: [WireID: CheckedContinuation<TSPMessage, any Error>] = [:]
+    /// `SessionRemove` calls waiting for the host's verdict, per session (each call has its own token).
+    private var removeWaiters: [WireID: [UInt64: CheckedContinuation<Void, any Error>]] = [:]
+    private var nextRemoveToken: UInt64 = 0
     private var streams: [WireID: StreamState] = [:]
 
     /// The last `Welcome` received.
@@ -405,6 +408,9 @@ public actor HostConnection {
         let hostWaiters = hostWaiters.values
         self.hostWaiters.removeAll()
         for waiter in hostWaiters { waiter.resume(throwing: HostConnectionError.connectionClosed) }
+        let removeWaiters = removeWaiters.values.flatMap(\.values)
+        self.removeWaiters.removeAll()
+        for waiter in removeWaiters { waiter.resume(throwing: HostConnectionError.connectionClosed) }
         eventsContinuation.yield(.disconnected)
     }
 
@@ -513,10 +519,41 @@ public actor HostConnection {
     }
 
     /// `SessionRemove`: the host ends the session if it runs, deletes it and publishes `SessionUpdate{removed}`.
-    /// Send it only to a host whose `Welcome` lists `HostFeature.sessionRemove` (older hosts ignore it).
-    public func removeSession(_ sessionID: WireID) throws(HostConnectionError) {
+    /// Returns once the host says the session is gone: `SessionUpdate{removed}`, or `Error(session.not_found)`
+    /// (another device or window removed it first). Throws `connectionClosed` when the connection ends first and
+    /// `timedOut` after `timeout` (the host waits up to its kill grace for a running session to exit). Send it only
+    /// to a host whose `Welcome` lists `HostFeature.sessionRemove` (older hosts ignore it).
+    public func removeSession(_ sessionID: WireID,
+                              timeout: Duration = .seconds(20)) async throws(HostConnectionError) {
         guard socket != nil else { throw .notConnected }
+        nextRemoveToken += 1
+        let token = nextRemoveToken
         send(.sessionRemove(SessionRemove(sessionID: sessionID)))
+        Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            await self?.expireRemove(sessionID, token: token)
+        }
+        do {
+            try await withCheckedThrowingContinuation { continuation in
+                removeWaiters[sessionID, default: [:]][token] = continuation
+            }
+        } catch let error as HostConnectionError {
+            throw error
+        } catch {
+            throw .connectionClosed
+        }
+    }
+
+    private func expireRemove(_ sessionID: WireID, token: UInt64) {
+        guard let waiter = removeWaiters[sessionID]?.removeValue(forKey: token) else { return }
+        if removeWaiters[sessionID]?.isEmpty == true { removeWaiters[sessionID] = nil }
+        waiter.resume(throwing: HostConnectionError.timedOut)
+    }
+
+    /// Ends every `removeSession` wait on `sessionID`: the session is gone.
+    private func finishRemoves(_ sessionID: WireID) {
+        guard let waiters = removeWaiters.removeValue(forKey: sessionID) else { return }
+        for waiter in waiters.values { waiter.resume() }
     }
 
     /// `SessionRestart`: returns the new session (`SessionCreated`); the old one is removed. Throws `.rejected` with
@@ -647,10 +684,15 @@ public actor HostConnection {
             if let ref = error.ref, let id = WireID(string: ref), let waiter = hostWaiters.removeValue(forKey: id) {
                 waiter.resume(throwing: HostConnectionError.rejected(error))
             }
+            // `SessionRemove`'s `not_found` carries the session id: already gone, which is what Delete wanted.
+            if error.code == TetherError.sessionNotFound.wireCode, let ref = error.ref, let id = WireID(string: ref) {
+                finishRemoves(id)
+            }
             eventsContinuation.yield(.error(error))
         case .sessionList(let list):
             eventsContinuation.yield(.sessionList(list.sessions))
         case .sessionUpdate(let update):
+            if update.removed == true { finishRemoves(update.sessionID) }
             eventsContinuation.yield(.sessionUpdate(update))
         case .sessionCreated(let created):
             createWaiters.removeValue(forKey: created.requestID)?.resume(returning: created.session)

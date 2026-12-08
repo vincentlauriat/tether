@@ -152,7 +152,8 @@ public final class RemoteHostLink {
     }
 
     /// `SessionRemove`: the host ends the session if it runs and deletes it; the list drops it on
-    /// `SessionUpdate{removed}`.
+    /// `SessionUpdate{removed}`. Returns once the host confirms (or says it was already gone); throws when the
+    /// connection ends or the host does not answer, so the caller can say Delete failed.
     public func removeSession(_ id: WireID) async throws {
         guard canRemoveSessions, let connection else { throw HostConnectionError.notConnected }
         try await connection.removeSession(id)
