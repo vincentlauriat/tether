@@ -31,3 +31,11 @@ title = "Multi-agent cockpit (macOS and iOS)"
 description = "Both apps list every session on a host with its agent state, pending approvals and a one-tap jump into the session. (PRD E04)"
 covers = ["R4"]
 after = [{ epic = 1, needs = "the session list, SessionUpdate stream and Mac app shell" }, { epic = 2, needs = "the iOS app shell, iPad split view and terminal" }, { epic = 3, needs = "agent states, the AgentEvent contract, approvals and the shared approval card" }] # pinned per entry; see the epic Notes
+
+[[epic]]
+id = 5
+slug = "epic-remote-mac-client"
+title = "Tether Remote: a Mac with nothing local drives remote hosts, cmux-style"
+description = "A separate Mac app pairs with remote hosts by pasted link and drives their sessions in one cmux-style window: host and session sidebar with attention marks, notification panel, split terminal panes. (PRD E12, Mac-to-Mac part; owner request 2026-12-07/08)"
+covers = ["R2", "R4"]
+after = [{ epic = 2, needs = "story 2.3: TetherClient connection, pairing client and resumable terminal" }, { epic = 4, needs = "story 4.3: agent status vocabulary and the shared approval card" }] # pinned per entry
