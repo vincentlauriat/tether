@@ -24,7 +24,9 @@ When this document and the code disagree, that is a bug in one of them; `Message
 - Pairing-mode connections (story 1.9, `docs/protocol/pairing-v1.md`): while a pairing code is live, the host also
   completes the handshake with an unknown device certificate. Such a connection skips `Hello`: its first and only
   client frame is `PairComplete`, answered by `PairAccepted` or `Error(pair.failed)`, after which the host closes it.
-  Any other frame gets `Error(auth.unauthorized, fatal)`; so does `PairComplete` on any other connection.
+  Any other frame gets `Error(auth.unauthorized, fatal)`. On a paired connection, `PairComplete` as the first frame
+  (instead of `Hello`) is a re-pair handled the same way (`pairing-v1.md` §3); after `Hello`, and on the Unix socket,
+  it gets `Error(auth.unauthorized, fatal)`.
 - Discovery and address racing (E02 story 2.2): the host advertises `_tether._tcp` over Bonjour with the TXT record
   `id=<host_id>` (keys not listed here are ignored). A client dials a discovered service only when its `id` is a
   paired host, and pins that host's SPKI like any stored address; services of other hosts are never contacted
@@ -146,8 +148,8 @@ Direction: C→H client to host, H→C host to client. Codes are grouped by area
 | 0x0061 | ApprovalAnswer | C→H | control | JSON | Decision; idempotent |
 | 0x0062 | ApprovalResolved | H→C | control | JSON | Final state, broadcast to every client |
 | 0x0070 | PushRegister | C→H | control | JSON | APNs token |
-| 0x0071 | PairComplete | C→H | control | JSON | Pairing proof (pairing-mode connections only) |
-| 0x0072 | PairAccepted | H→C | control | JSON | Pairing succeeded (pairing-mode connections only) |
+| 0x0071 | PairComplete | C→H | control | JSON | Pairing proof (pairing-mode connections; first frame of a paired one: re-pair) |
+| 0x0072 | PairAccepted | H→C | control | JSON | Pairing succeeded (answer to `PairComplete`) |
 | 0x0080 | FolderList | C→H | control | JSON | List the sub-folders of a host path (feature `folder.list`) |
 | 0x0081 | FolderListing | H→C | control | JSON | The sub-folders of that path |
 | 0x0100 | host.key_import | C→H | control | JSON | Import the APNs `.p8` key |

@@ -17,7 +17,8 @@ When this document and the code disagree, that is a bug in one of them.
 3. The device scans the QR, connects over mutual TLS 1.3 to one of `addrs` on `port`, pins `spki`, and presents
    its own certificate (§3).
 4. It sends `PairComplete` with the proof of §4. The host verifies it, records the device in `devices.json`, pins
-   its SPKI, answers `PairAccepted` and closes the connection.
+   its SPKI, answers `PairAccepted` and closes the connection. A device the host already pins takes the same steps on
+   a normal connection (re-pair, §3).
 5. The device reconnects as a paired device (`Hello`/`Welcome`, `tsp-v1.md` §1).
 
 A device that cannot scan pastes the same URI instead (the Mac panel's "Copy Pairing Link"); nothing in the protocol
@@ -62,9 +63,13 @@ tether://pair?v=1&host=<host_id>&spki=<b64u>&addrs=<a,b,…>&port=<p>&otp=<b64u>
   `{device_name string R, nonce b64u R, proof b64u R}`. `device_name` is shown in Settings → Devices; the host trims
   it, drops control characters and keeps at most 64 characters (`Device` when empty).
 - **Answer.** `PairAccepted{host_id, device_id, paired_at (ms)}` on success, `Error(pair.failed, fatal)` otherwise;
-  then the host closes. Any other first frame gets `Error(auth.unauthorized, fatal)`. A pairing connection that sends
+  then the host closes. Any other first frame on a pairing connection gets `Error(auth.unauthorized, fatal)`. A pairing connection that sends
   nothing is closed after 25 s (the liveness timeout).
-- `PairComplete` on a normal connection is `Error(auth.unauthorized, fatal)`.
+- **Re-pair.** A paired device that forgot the host (app reinstalled, host removed on the device) is admitted as a
+  normal connection. If its first frame is `PairComplete` instead of `Hello`, the host handles it exactly as on a
+  pairing connection: same live code, proof, refusals and answer, then close. On success the device keeps its
+  `device_id` and push registration; its name and `paired_at` are updated.
+- `PairComplete` on a normal connection after `Hello` is `Error(auth.unauthorized, fatal)`.
 
 ## 4. The proof
 
@@ -123,7 +128,7 @@ Test vector (`PairingProofTests`): `otp` = bytes 0x00…0x0F, `host_spki` = 32 �
 Without a running remote endpoint with pairing, these four answer `Error(internal, fatal)`.
 
 While the pairing panel is open the Mac app sends `host.device_list` once a second. A device id that was not listed when
-the panel opened means the code was used: the panel says who paired, with the way to remove it. Codes live only while
+the panel opened, or a listed one whose `paired_at` changed (a re-pair, §3), means the code was used: the panel says who paired, with the way to remove it. Codes live only while
 the panel is open (closing it sends `host.pairing_cancel`), so every pairing is seen this way.
 
 ## 7. Revocation
