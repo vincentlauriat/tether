@@ -35,21 +35,6 @@ struct SessionsView: View {
     }
 }
 
-/// A session the stack can push: its host and id, plus the record the row showed.
-struct SessionRoute: Hashable {
-    let hostID: String
-    let session: SessionInfo
-
-    static func == (lhs: SessionRoute, rhs: SessionRoute) -> Bool {
-        lhs.hostID == rhs.hostID && lhs.session.sessionID == rhs.session.sessionID
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(hostID)
-        hasher.combine(session.sessionID.string)
-    }
-}
-
 /// One host: its header (name, and its state while not connected: "Connecting to {host}…", "Updated {age}", or
 /// `moon.zzz` "Last seen {age}") and its sessions by attention, or the empty state. Rows keep their last known status,
 /// greyed, while the host is not live.
@@ -176,43 +161,6 @@ struct HostSection: View {
                 Button("Delete", systemImage: "trash", role: .destructive) { request(.delete(session)) }
             }
         }
-    }
-}
-
-/// The glass capsule of a non-normal connection state (DESIGN.md `connection-capsule`).
-struct ConnectionCapsule: View {
-    let text: String
-    var symbol: String?
-    /// No spinner (a settled state such as "Resumed…").
-    var plain = false
-    /// "3 keys queued", under the text.
-    var detail: String?
-    /// One action in the capsule (Cancel for the queue, Retry for an offline host).
-    var action: (title: String, run: () -> Void)?
-
-    var body: some View {
-        HStack(spacing: 8) {
-            if let symbol {
-                Image(systemName: symbol)
-            } else if !plain {
-                ProgressView().controlSize(.mini)
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(text).font(.caption).lineLimit(2)
-                if let detail {
-                    Text(detail).font(.caption2).foregroundStyle(.secondary)
-                }
-            }
-            if let action {
-                Button(action.title, action: action.run)
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.borderless)
-            }
-        }
-        .padding(.horizontal, 12).padding(.vertical, 6)
-        .glassEffect(.regular, in: .capsule)
-        .textCase(nil)
-        .accessibilityElement(children: .combine)
     }
 }
 

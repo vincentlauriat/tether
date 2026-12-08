@@ -25,7 +25,7 @@ final class AppModel {
     private(set) var cachedScreen: TerminalScreenCache?
     let cacheURL = TerminalScreenCache.defaultURL()
     /// Each host's last session list, for the cockpit while it connects or is offline (App Group container).
-    let sessionCacheURL = HostSessionCache.defaultURL(directory: PairedHostStore.defaultDirectory())
+    let sessionCacheURL = ClientStorage.shared.sessionCacheURL
     private let logger = Logger(subsystem: "fr.lauriat.tether", category: "app")
     /// The pairing flow is on screen as a sheet (Settings → Add Mac, or Pair again).
     var isAddingHost = false
@@ -62,16 +62,13 @@ final class AppModel {
             let hosts = PairedHostsModel(directory: store,
                                          connector: RemoteHostConnector(identity: identity, pins: store,
                                                                         appVersion: version, discovery: discovery),
-                                         metrics: ClientMetrics(url: ClientMetrics.defaultURL()))
+                                         metrics: ClientMetrics(url: ClientStorage.shared.metricsURL))
             self.pairing = pairing
             self.hosts = hosts
             // The new host joins the list on "Continue" (`finishPairing`), so "Paired with {host}" stays on screen.
             hosts.reload()
             hosts.announce = { text in UIAccessibility.post(notification: .announcement, argument: text) }
-            let sessionCache = HostSessionCache.load(from: sessionCacheURL)
-            for (hostID, entry) in sessionCache.hosts {
-                hosts.link(hostID)?.seed(sessions: entry.sessions, seenAt: entry.seenDate)
-            }
+            hosts.seedSessions(from: sessionCacheURL)
             restoreTerminal(hosts: hosts)
             // Before the first scene: a tap that launched the app reaches the delegate set here.
             push.start(app: self)
@@ -85,11 +82,12 @@ final class AppModel {
 
     /// The real stores: the device key and host pins in the Keychain, the host cache in the App Group container.
     static func live() -> AppModel {
+        let storage = ClientStorage.shared
         let identity = Result { () throws(TLSIdentityError) -> TLSIdentity in
-            try DeviceIdentity.loadOrCreate(store: KeychainSecretStore(service: KeychainSecretStore.identityService))
+            try DeviceIdentity.loadOrCreate(store: KeychainSecretStore(service: storage.identityService))
         }
-        let store = PairedHostStore(secrets: KeychainSecretStore(service: KeychainSecretStore.hostPinService),
-                                    directory: PairedHostStore.defaultDirectory())
+        let store = PairedHostStore(secrets: KeychainSecretStore(service: storage.hostPinService),
+                                    directory: storage.hostsDirectory)
         let defaults = UserDefaults(suiteName: PairedHostStore.appGroup) ?? .standard
         return AppModel(identity: identity, store: store, defaults: defaults)
     }
@@ -162,13 +160,8 @@ final class AppModel {
 
     /// Every host's last sessions and when they were true, for the next launch's cockpit.
     private func saveSessionCache(_ hosts: PairedHostsModel) {
-        var cache = HostSessionCache.load(from: sessionCacheURL)
-        for (hostID, link) in hosts.links {
-            if let snapshot = link.cacheSnapshot { cache.record(hostID, sessions: snapshot.sessions, seenAt: snapshot.seenAt) }
-        }
-        cache.retain(Set(hosts.rows.map(\.id)))
         do {
-            try cache.save(to: sessionCacheURL)
+            try hosts.saveSessionCache(to: sessionCacheURL)
         } catch {
             logger.error("could not save the session cache")
         }

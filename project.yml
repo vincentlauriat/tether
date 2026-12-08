@@ -82,6 +82,37 @@ targets:
       testTargets:
         - TetherMacTests
 
+  # Tether Remote (epic-remote-mac-client): a Mac client of remote tetherd hosts, with no host of its own. No tetherd,
+  # no LaunchAgent, no menu bar mode, no entitlements: its files live in Application Support/fr.lauriat.tether.remote
+  # and its Keychain items under fr.lauriat.tether.remote.* (ClientStorage.remote), never in tetherd's.
+  TetherRemote:
+    type: application
+    platform: macOS
+    sources:
+      - path: Apps/TetherRemote
+      - path: Resources/AppIcon.icon
+    info:
+      path: Apps/TetherRemote/Info.plist
+      properties:
+        CFBundleDisplayName: Tether Remote
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        LSApplicationCategoryType: public.app-category.developer-tools
+        NSLocalNetworkUsageDescription: Tether Remote connects to the hosts you have paired on your local network.
+        NSBonjourServices:
+          - _tether._tcp
+    settings:
+      base:
+        PRODUCT_NAME: "Tether Remote"
+        PRODUCT_MODULE_NAME: TetherRemote
+        PRODUCT_BUNDLE_IDENTIFIER: fr.lauriat.tether.remote
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    dependencies:
+      - package: TetherUI
+      - package: TetherClient
+    scheme: {}
+
   tetherd:
     type: tool
     platform: macOS
