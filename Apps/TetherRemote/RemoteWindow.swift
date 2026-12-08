@@ -87,9 +87,10 @@ struct SidebarHostHeader: View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Circle()
-                        .fill(color)
-                        .frame(width: 8, height: 8)
+                    // DESIGN.md: a status colour always comes with its own symbol, never colour alone.
+                    Image(systemName: symbol)
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(color)
                         .accessibilityHidden(true)
                     Text(group.name)
                         .font(.headline)
@@ -106,7 +107,23 @@ struct SidebarHostHeader: View {
                 }
             }
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(group.name), \(group.dot.label)")
+            .accessibilityLabel(accessibilityText(now: context.date))
+        }
+    }
+
+    /// "{host}, {state}", then the state line when there is one ("Last seen …", "Connecting to …").
+    private func accessibilityText(now: Date) -> String {
+        var parts = [group.name, group.dot.label]
+        if let status, let header = link?.header(status, now: now) { parts.append(header.text) }
+        return parts.joined(separator: ", ")
+    }
+
+    private var symbol: String {
+        switch group.dot {
+        case .connected: "checkmark.circle.fill"
+        case .connecting: "arrow.triangle.2.circlepath"
+        case .offline: "moon.zzz"
+        case .revoked: "xmark.circle"
         }
     }
 

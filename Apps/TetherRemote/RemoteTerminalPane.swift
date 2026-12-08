@@ -41,7 +41,9 @@ struct RemoteTerminalPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TerminalCanvas(surface: model.surface)
+            // Focusing counts as activity (AD-8): the pane takes the size back from another device, as a key
+            // TetherMac window does. `focused()` does nothing until the link is live.
+            TerminalCanvas(surface: model.surface, onFocus: { model.focused() })
             if let footer = model.footerText {
                 HStack(spacing: 12) {
                     Image(systemName: "stop.circle")
@@ -66,6 +68,9 @@ struct RemoteTerminalPane: View {
                 capsule(text: text)
                     .padding(.top, 8)
             }
+        }
+        .onChange(of: model.link) { _, link in
+            if link == .live { model.focused() }
         }
         .navigationTitle(model.title)
         .navigationSubtitle(model.session.cwd ?? link.name)
@@ -92,9 +97,11 @@ struct RemoteTerminalPane: View {
 /// and the model sends it to the host).
 struct TerminalCanvas: NSViewRepresentable {
     let surface: any TerminalSurface
+    /// The canvas took the keys, or its window became key.
+    let onFocus: @MainActor () -> Void
 
     func makeNSView(context: Context) -> RemoteCanvasView {
-        RemoteCanvasView(surface: surface)
+        RemoteCanvasView(surface: surface, onFocus: onFocus)
     }
 
     func updateNSView(_ view: RemoteCanvasView, context: Context) {}
@@ -106,9 +113,12 @@ struct TerminalCanvas: NSViewRepresentable {
 final class RemoteCanvasView: NSView {
     static let inset: CGFloat = 4
     private let surface: any TerminalSurface
+    private let onFocus: @MainActor () -> Void
+    private var keyObserver: (any NSObjectProtocol)?
 
-    init(surface: any TerminalSurface) {
+    init(surface: any TerminalSurface, onFocus: @escaping @MainActor () -> Void) {
         self.surface = surface
+        self.onFocus = onFocus
         super.init(frame: .zero)
         wantsLayer = true
         // The host view holds the grid and letter-boxes it while another device owns the size (AD-8).
@@ -129,11 +139,17 @@ final class RemoteCanvasView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        guard window != nil else { return }
+        if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
+        keyObserver = nil
+        guard let window else { return }
+        keyObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.onFocus() }
+        }
         // After a sidebar click the list still holds focus for this turn of the run loop: take it on the next one.
         DispatchQueue.main.async { [weak self] in
             guard let self, let window = self.window else { return }
-            window.makeFirstResponder(self.surface.view)
+            if window.makeFirstResponder(self.surface.view) { self.onFocus() }
         }
     }
 

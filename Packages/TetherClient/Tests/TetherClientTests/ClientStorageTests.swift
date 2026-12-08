@@ -32,9 +32,11 @@ import Testing
         let shared = ClientStorage.shared
         #expect(shared.identityService == "fr.lauriat.tether.identity")
         #expect(shared.hostPinService == "fr.lauriat.tether.hosts")
-        #expect(shared.directory == PairedHostStore.defaultDirectory())
-        #expect(shared.hostsDirectory == PairedHostStore.defaultDirectory())
-        #expect(shared.sessionCacheURL == HostSessionCache.defaultURL(directory: PairedHostStore.defaultDirectory()))
+        #expect(shared.directory.lastPathComponent == "Tether")
+        #expect(shared.hostsDirectory == shared.directory)
+        #expect(shared.sessionCacheURL.lastPathComponent == "sessions-cache.json")
+        #expect(shared.sessionCacheURL.deletingLastPathComponent().standardizedFileURL
+                == shared.directory.standardizedFileURL)
         #expect(shared.metricsURL == URL.documentsDirectory.appending(path: "metrics.jsonl"))
     }
 }
