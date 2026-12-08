@@ -25,6 +25,12 @@ if CommandLine.arguments.count > 1, CommandLine.arguments[1] == "hooks" {
                               environment: ProcessInfo.processInfo.environment, io: io))
 }
 
+// `tetherd pair|devices|revoke`: pair from a terminal, as on the Linux host; over SSH, a Mac pairs with no one at
+// its screen. Run as `/Applications/TetherMac.app/Contents/MacOS/tetherd pair`.
+if CommandLine.arguments.count > 1, HostControlCLI.handles(CommandLine.arguments[1]) {
+    exit(await HostControlCLI.run(Array(CommandLine.arguments.dropFirst())))
+}
+
 let options: HostDaemon.Options
 do {
     options = try HostDaemon.Options.parse(Array(CommandLine.arguments.dropFirst()), hostVersion: appBuildVersion())
