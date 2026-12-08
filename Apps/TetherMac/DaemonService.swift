@@ -14,10 +14,15 @@ enum DaemonRegistration: Equatable {
         switch self {
         case .notRegistered: "The host is not registered. Start host registers it."
         case .requiresApproval: "Approve Tether in System Settings → General → Login Items."
-        case .notFound: "Tether.app is missing the host's launch agent. Reinstall Tether."
+        case .notFound: "macOS has no record of the host yet. Start host registers it."
         case .enabled: "launchd has the host enabled, but it is not answering yet."
         }
     }
+
+    /// First launch registers the agent. `notFound` counts as unregistered: a Mac that never registered it has no
+    /// Background Task Management record ("record not found"), even with the plist in the bundle (minim6, macOS
+    /// 27.3). A plist that is really missing makes `register()` throw, and the error shows.
+    var registersOnLaunch: Bool { self == .notRegistered || self == .notFound }
 }
 
 /// Registers and unregisters `tetherd` (AD-3, AD-4). Behind a protocol so the app hosted by XCTest never touches

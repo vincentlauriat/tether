@@ -114,7 +114,7 @@ final class AppController {
         guard !Self.isHostedByTests, link == nil else { return }
         dock.start()
         loginItem.registerOnFirstInstalledLaunch()
-        if options.manageHost, daemon.registration == .notRegistered {
+        if options.manageHost, daemon.registration.registersOnLaunch {
             registerHost()
         } else if options.manageHost {
             checkBundledBinary()
