@@ -10,8 +10,9 @@ enum ConnectionKind: Sendable, Equatable {
     /// The local Unix socket: the implicit device `local` (AD-3); `host.*` allowed; no liveness watchdog.
     case local
     /// A mutual-TLS TCP peer (AD-5, AD-9) whose verified SPKI gives `deviceID`. `Hello.device_id` must match it,
-    /// `host.*` is refused with `host.local_only`, and a silent peer is closed after the liveness timeout.
-    case remote(deviceID: String, liveness: Liveness)
+    /// `host.*` is refused with `host.local_only`, and a silent peer is closed after the liveness timeout. A
+    /// `PairComplete` instead of `Hello` re-pairs the device under its pin `devicePin` (`pairing-v1.md` §3).
+    case remote(deviceID: String, devicePin: Data, liveness: Liveness)
     /// An unknown TLS peer admitted while a pairing code is live (story 1.9): its first and only frame must be
     /// `PairComplete`; the host answers and closes. No Hello, no sessions, no `host.*`.
     case pairing(devicePin: Data, liveness: Liveness)
@@ -19,21 +20,21 @@ enum ConnectionKind: Sendable, Equatable {
     var deviceID: String {
         switch self {
         case .local: "local"
-        case .remote(let deviceID, _): deviceID
+        case .remote(let deviceID, _, _): deviceID
         case .pairing(let pin, _): PeerID.of(spkiHash: pin)
         }
     }
 
     /// A paired remote connection of `deviceID`.
     func isRemoteDevice(_ deviceID: String) -> Bool {
-        if case .remote(let id, _) = self { return id == deviceID }
+        if case .remote(let id, _, _) = self { return id == deviceID }
         return false
     }
 
     var liveness: Liveness? {
         switch self {
         case .local: nil
-        case .remote(_, let liveness), .pairing(_, let liveness): liveness
+        case .remote(_, _, let liveness), .pairing(_, let liveness): liveness
         }
     }
 }
@@ -272,6 +273,12 @@ actor ConnectionActor {
             return
         }
         guard helloDone else {
+            // A device the host still pins but that forgot the host scans a new QR: its first frame is
+            // `PairComplete` on a normal connection. Treated exactly as on a pairing connection (re-pair).
+            if case .remote(_, let devicePin, _) = kind, case .pairComplete = message {
+                await handlePairing(message, devicePin: devicePin)
+                return
+            }
             guard case .hello(let hello) = message else {
                 fail(.unauthorized, "Hello must be the first frame")
                 return

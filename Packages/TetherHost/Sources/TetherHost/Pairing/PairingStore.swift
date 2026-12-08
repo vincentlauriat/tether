@@ -257,7 +257,8 @@ public actor PairingStore {
     }
 
     /// Checks one `PairComplete` from a pairing-mode connection whose verified certificate has pin `devicePin`, and
-    /// records the device on success.
+    /// records the device on success. A device already paired under `devicePin` (a re-pair) gets the new name and
+    /// `paired_at` and keeps its push registration.
     public func complete(_ request: PairComplete, devicePin: Data) throws(PairingError) -> PairedDevice {
         let hostSPKI = hostSPKI
         do {
@@ -270,7 +271,8 @@ public actor PairingStore {
             throw .invalidProof
         }
         let device = PairedDevice(deviceID: PeerID.of(spkiHash: devicePin), spki: devicePin,
-                                  name: Self.cleanName(request.deviceName), pairedAt: now())
+                                  name: Self.cleanName(request.deviceName), pairedAt: now(),
+                                  push: paired.first(where: { $0.spki == devicePin })?.push)
         var updated = paired.filter { $0.spki != devicePin }
         updated.append(device)
         try write(updated)

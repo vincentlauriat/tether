@@ -320,7 +320,7 @@ public actor TSPServer {
     /// Ids of the paired devices with a live TSP connection.
     func connectedDeviceIDs() -> Set<String> {
         Set(connections.values.compactMap { connection -> String? in
-            if case .remote(let deviceID, _) = connection.kind { return deviceID }
+            if case .remote(let deviceID, _, _) = connection.kind { return deviceID }
             return nil
         })
     }
@@ -362,7 +362,7 @@ public actor TSPServer {
                 connection.close()
                 return
             }
-            kind = .remote(deviceID: connection.peerID, liveness: remote.liveness)
+            kind = .remote(deviceID: connection.peerID, devicePin: connection.peerPin, liveness: remote.liveness)
         case .pairing:
             guard remote.pairing != nil else {
                 connection.close()

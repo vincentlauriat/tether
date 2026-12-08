@@ -375,6 +375,47 @@ func withPairingServer<T>(host: TLSIdentity, clock: TestClock = TestClock(),
         }
     }
 
+    /// The device still pinned by the host forgot it and scans a new QR: `PairComplete` as the first frame of its
+    /// (normal) connection re-pairs it, renamed, push registration kept, still one record.
+    @Test func aPinnedDeviceThatForgotTheHostPairsAgain() async throws {
+        try await withPairingServer(host: host) { server, pairing, _, port, local in
+            let (first, _) = try await issue(local)
+            let device = try TLSIdentity.generate(commonName: "tether-device")
+            guard case .pairAccepted = try await pair(port: port, device: device,
+                                                      try pairComplete(first, device: device)) else {
+                Issue.record("first pairing failed")
+                return
+            }
+            let push = PushRegistration(token: "abcd", environment: .sandbox, bundleID: "fr.lauriat.tether.ios",
+                                        registeredAt: Date(timeIntervalSince1970: 1_700_000_000))
+            #expect(try await pairing.registerPush(deviceID: device.id, push))
+
+            // A used code is refused on the re-pair path too, and changes nothing.
+            expectPairFailed(try await pair(port: port, device: device,
+                                            try pairComplete(first, device: device, name: "Renamed")), .alreadyUsed)
+
+            let (second, _) = try await issue(local)
+            let answer = try await pair(port: port, device: device,
+                                        try pairComplete(second, device: device, name: "Renamed"))
+            guard case .pairAccepted(let accepted) = answer else {
+                Issue.record("no PairAccepted on re-pair: \(String(describing: answer))")
+                return
+            }
+            #expect(accepted.deviceID == device.id)
+            let records = await pairing.devices()
+            #expect(records.count == 1)
+            #expect(records.first?.name == "Renamed")
+            #expect(records.first?.push == push)
+            let listed = try await devices(local)
+            #expect(listed.map(\.name) == ["Renamed"], "host.device_list (tetherd devices) shows one renamed entry")
+            #expect(listed.first?.pairedAt == accepted.pairedAt)
+
+            // The code was consumed: with no live code, another device is dropped in the handshake.
+            try await expectDropped(try TLSIdentity.generate(commonName: "tether-other-device"), server: server,
+                                    port: port)
+        }
+    }
+
     @Test func pairingRequestsWithoutAPairingStoreAreRefused() async throws {
         try await withServer { server, _, _ in
             let local = try RawClient(server.socketPath)
