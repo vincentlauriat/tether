@@ -538,6 +538,15 @@ public actor HostConnection {
         }
     }
 
+    /// `FolderList`: the sub-folders of a host path (read as `SessionCreate.cwd`; `nil` is home). Throws `.rejected`
+    /// with `folder.unreadable` for a missing or unreadable path, `.timedOut` after 15 s. Send it only to a host whose
+    /// `Welcome` lists `HostFeature.folderList`.
+    public func listFolders(_ path: String? = nil) async throws(HostConnectionError) -> FolderListing {
+        let answer = try await hostRequest(timeout: .seconds(15)) { .folderList(FolderList(requestID: $0, path: path)) }
+        guard case .folderListing(let listing) = answer else { throw .connectionClosed }
+        return listing
+    }
+
     /// `Attach` from `from` (default: the rendered offset). Unacked input is resent after the host's `InputAck`.
     public func attach(_ sessionID: WireID, from: UInt64? = nil) throws(HostConnectionError) {
         guard socket != nil else { throw .notConnected }
@@ -681,6 +690,8 @@ public actor HostConnection {
             hostWaiters.removeValue(forKey: request.requestID)?.resume(returning: message)
         case .hostPushStatus(let status):
             hostWaiters.removeValue(forKey: status.requestID)?.resume(returning: message)
+        case .folderListing(let listing):
+            hostWaiters.removeValue(forKey: listing.requestID)?.resume(returning: message)
         default:
             logger.debug("ignored \(message.type.name, privacy: .public)")
         }

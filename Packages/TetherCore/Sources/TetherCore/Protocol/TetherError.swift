@@ -34,6 +34,8 @@ public enum TetherError: Error, Sendable, Equatable, Hashable, CaseIterable {
     /// `SessionRestart` could not launch the command again (its directory or program is gone). The old session stays,
     /// ended.
     case sessionLaunchFailed
+    /// `FolderList` named a path that is missing, not a folder, or cannot be read.
+    case folderUnreadable
 
     /// The dotted wire code carried by `Error{code}`.
     public var wireCode: String {
@@ -52,6 +54,7 @@ public enum TetherError: Error, Sendable, Equatable, Hashable, CaseIterable {
         case .internalError: "internal"
         case .pushKeyInvalid: "push.key_invalid"
         case .sessionLaunchFailed: "session.launch_failed"
+        case .folderUnreadable: "folder.unreadable"
         }
     }
 
@@ -61,7 +64,7 @@ public enum TetherError: Error, Sendable, Equatable, Hashable, CaseIterable {
         case .frameTooLarge, .malformedFrame, .malformedPayload, .payloadTooLarge, .incompatible,
              .sequenceOverflow, .unauthorized, .pairingFailed, .internalError:
             true
-        case .sessionNotFound, .approvalNotPending, .hostOnly, .pushKeyInvalid, .sessionLaunchFailed:
+        case .sessionNotFound, .approvalNotPending, .hostOnly, .pushKeyInvalid, .sessionLaunchFailed, .folderUnreadable:
             false
         }
     }

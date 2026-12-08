@@ -40,6 +40,19 @@ import TetherCore
         await #expect(throws: HostConnectionError.notConnected) { _ = try await link.restartSession(shell.sessionID) }
     }
 
+    @Test func folderBrowsingShowsOnlyForAHostThatListsIt() async {
+        let link = RemoteHostLink(hostID: "h1", name: "Mac")
+        link.route(.welcome(Welcome(proto: 1, hostID: "h1", hostVersion: "1", sessions: [], evSeq: 0,
+                                    features: [HostFeature.sessionCreate])))
+        #expect(!link.canListFolders, "a host without folder.list gets the typed field only")
+        link.route(.welcome(Welcome(proto: 1, hostID: "h1", hostVersion: "1", sessions: [], evSeq: 0,
+                                    features: [HostFeature.sessionCreate, HostFeature.folderList])))
+        #expect(link.canListFolders)
+        link.route(.disconnected)
+        #expect(!link.canListFolders)
+        await #expect(throws: HostConnectionError.notConnected) { _ = try await link.listFolders("~") }
+    }
+
     @Test func newSessionShowsOnlyForAHostThatListsIt() async {
         let link = RemoteHostLink(hostID: "h1", name: "Mac")
         link.route(welcome([]))

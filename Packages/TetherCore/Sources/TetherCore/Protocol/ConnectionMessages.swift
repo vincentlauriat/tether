@@ -111,6 +111,8 @@ public enum HostFeature {
     /// A paired device may send `SessionCreate`, and a launch that fails is answered `session.launch_failed`
     /// (non-fatal) instead of closing the connection.
     public static let sessionCreate = "session.create"
+    /// The host answers `FolderList` (folder picker for a new session).
+    public static let folderList = "folder.list"
 }
 
 /// `Error` (both directions): the typed error envelope.

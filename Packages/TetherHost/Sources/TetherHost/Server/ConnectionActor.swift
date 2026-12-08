@@ -301,6 +301,9 @@ actor ConnectionActor {
             Task { await self.handleRemove(remove) }
         case .sessionRestart(let restart):
             Task { await self.handleRestart(restart) }
+        // Reading a large or slow (network) folder stays off the read loop too.
+        case .folderList(let request):
+            Task { await self.handleFolderList(request) }
         case .attach(let attach):
             await startAttachment(attach.sessionID, from: attach.fromOutSeq, inNext: attach.inNext, trigger: .attach)
         case .detach(let detach):
@@ -462,8 +465,12 @@ actor ConnectionActor {
         await onSessionsChanged()
     }
 
+    /// A `FolderList` is being read on this connection (`handleFolderList`).
+    private var readingFolder = false
+
     /// What this host accepts beyond TSP v1's base, listed in `Welcome.features`.
-    static let features = [HostFeature.sessionCreate, HostFeature.sessionRemove, HostFeature.sessionRestart]
+    static let features = [HostFeature.sessionCreate, HostFeature.sessionRemove, HostFeature.sessionRestart,
+                           HostFeature.folderList]
 
     private func handleRemove(_ remove: SessionRemove) async {
         if await registry.remove(remove.sessionID) {
@@ -496,6 +503,27 @@ actor ConnectionActor {
         }
         enqueue(.sessionCreated(SessionCreated(requestID: restart.requestID, session: await session.info)))
         await onSessionsChanged()
+    }
+
+    private func handleFolderList(_ request: FolderList) async {
+        // One read at a time per connection: a folder that hangs (network mount, privacy prompt) holds one thread,
+        // and a device retrying cannot pile up more.
+        guard !readingFolder else {
+            enqueue(.error(ProtocolError(.folderUnreadable, message: "another folder is still being read",
+                                         ref: request.requestID.string)))
+            return
+        }
+        readingFolder = true
+        defer { readingFolder = false }
+        switch await FolderLister.listOffPool(request.path) {
+        case .success(let listing):
+            enqueue(.folderListing(FolderLister.fitted(FolderListing(requestID: request.requestID, path: listing.path,
+                                                                     folders: listing.folders,
+                                                                     truncated: listing.truncated))))
+        case .failure(let failure):
+            enqueue(.error(ProtocolError(.folderUnreadable, message: "cannot list \(failure.path)",
+                                         ref: request.requestID.string)))
+        }
     }
 
     private static func describe(_ error: HostSessionError) -> String {

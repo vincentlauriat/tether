@@ -40,7 +40,7 @@ enum MessageSamples {
             .welcome(Welcome(proto: 1, hostID: hostID, hostVersion: "1.0.0", sessions: [fullSession, minimalSession],
                              evSeq: .max, hostName: "Studio Mac",
                              hostAddresses: ["192.168.1.20", "2001:db8:1:2::a", "100.64.0.1"],
-                             features: [HostFeature.sessionRemove, HostFeature.sessionRestart]))
+                             features: [HostFeature.sessionRemove, HostFeature.sessionRestart, HostFeature.folderList]))
         case .error:
             .error(ProtocolError(.approvalNotPending, message: "already answered", ref: rid.string))
         case .ping: .ping(Ping(id: .max, sentAt: 1_764_547_200_123))
@@ -58,6 +58,10 @@ enum MessageSamples {
         case .sessionKill: .sessionKill(SessionKill(sessionID: sid))
         case .sessionRemove: .sessionRemove(SessionRemove(sessionID: sid))
         case .sessionRestart: .sessionRestart(SessionRestart(requestID: rid, sessionID: sid, cols: 120, rows: 40))
+        case .folderList: .folderList(FolderList(requestID: rid, path: "~/src"))
+        case .folderListing:
+            .folderListing(FolderListing(requestID: rid, path: "/Users/ada/src", folders: ["app", ".config", "été"],
+                                         truncated: true))
         case .attach: .attach(Attach(sessionID: sid, fromOutSeq: 8_388_608, inNext: 3))
         case .detach: .detach(Detach(sessionID: sid))
         case .ack: .ack(Ack(sessionID: sid, outAck: .max))
@@ -131,6 +135,8 @@ enum MessageSamples {
         case .sessionKill: .sessionKill(SessionKill(sessionID: sid))
         case .sessionRemove: .sessionRemove(SessionRemove(sessionID: sid))
         case .sessionRestart: .sessionRestart(SessionRestart(requestID: rid, sessionID: sid, cols: 80, rows: 24))
+        case .folderList: .folderList(FolderList(requestID: rid))
+        case .folderListing: .folderListing(FolderListing(requestID: rid, path: "/", folders: []))
         case .attach: .attach(Attach(sessionID: sid, fromOutSeq: 0, inNext: 0))
         case .detach: .detach(Detach(sessionID: sid))
         case .ack: .ack(Ack(sessionID: sid, outAck: 0))
@@ -179,6 +185,8 @@ enum MessageSamples {
         case .sessionList: ["sessions"]
         case .sessionUpdate, .sessionKill, .sessionRemove, .detach: ["session_id"]
         case .sessionRestart: ["request_id", "session_id", "cols", "rows"]
+        case .folderList: ["request_id"]
+        case .folderListing: ["request_id", "path", "folders"]
         case .sessionCreate: ["request_id", "argv", "cols", "rows"]
         case .sessionCreated: ["request_id", "session"]
         case .attach: ["session_id", "from_out_seq", "in_next"]
