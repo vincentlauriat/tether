@@ -16,7 +16,7 @@ public enum TerminalQR {
 
     #if canImport(CoreImage)
     /// Two modules per character row (▀ ▄ █). Every row is wrapped in black-on-white colours, so a dark terminal theme
-    /// still shows dark modules on a light ground, which is what a camera reads; a two-module quiet zone surrounds it.
+    /// still shows dark modules on a light ground, which is what a camera reads; CoreImage adds a one-module margin and three more make the four-module quiet zone the QR spec asks for.
     static func coreImage(_ text: String) -> String? {
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(text.utf8)
@@ -27,7 +27,7 @@ public enum TerminalQR {
         var pixels = [UInt8](repeating: 255, count: width * height * 4)
         CIContext().render(image, toBitmap: &pixels, rowBytes: width * 4,
                            bounds: image.extent, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
-        let quiet = 2
+        let quiet = 3
         let size = width + 2 * quiet, rows = height + 2 * quiet
         // CoreImage's origin is bottom-left: row 0 of the bitmap is the top of the image.
         func dark(_ x: Int, _ y: Int) -> Bool {

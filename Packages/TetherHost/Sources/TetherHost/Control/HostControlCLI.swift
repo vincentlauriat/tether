@@ -49,11 +49,15 @@ public enum HostControlCLI {
                 }
                 let issued = try await LocalHostControl.issuePairingCode(socketPath: path)
                 let expiry = Date(timeIntervalSince1970: Double(issued.expiresAt) / 1000)
-                io.out("Scan this code with Tether on the iPhone (Settings → Add Mac):\n")
+                io.out("Scan this code with Tether on the iPhone (Settings → Add host):\n")
                 if let art = qrCode(issued.uri) {
                     io.out(art + "\n")
                 } else {
+                    #if os(Linux)
+                    io.out("(no QR here: `sudo apt install qrencode` to see one)\n")
+                    #else
                     io.out("(no QR here: install qrencode to see one)\n")
+                    #endif
                 }
                 io.out("Or open this link on the iPhone:\n\(issued.uri)\n")
                 io.out("The code is valid until \(expiry.formatted(date: .omitted, time: .standard)). "
