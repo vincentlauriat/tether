@@ -588,6 +588,24 @@ private final class RecordingDaemon: DaemonControlling {
         #expect(daemon.calls == ["register", "record"])
     }
 
+    /// A Mac that never registered the agent reports `notFound` (BTM "record not found", observed on minim6 with the
+    /// plist in the bundle): first launch registers it then too.
+    @Test func launchRegistersAnAgentMacOSHasNoRecordOf() {
+        #expect(DaemonRegistration.notRegistered.registersOnLaunch)
+        #expect(DaemonRegistration.notFound.registersOnLaunch)
+        #expect(!DaemonRegistration.enabled.registersOnLaunch)
+        #expect(!DaemonRegistration.requiresApproval.registersOnLaunch)
+    }
+
+    @Test func startHostOnAnAgentMacOSHasNoRecordOfRegistersIt() async throws {
+        let daemon = RecordingDaemon(changed: false)
+        daemon.registration = .notFound
+        let controller = AppController(daemon: daemon)
+        controller.registerHost()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(daemon.calls == ["register", "record"])
+    }
+
     @Test func theBundledDaemonHasACodeHash() {
         let hash = LaunchAgentDaemon.bundledCDHash()
         #expect(hash?.count == 40 || hash?.count == 64)
