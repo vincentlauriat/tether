@@ -61,6 +61,22 @@ import TetherCore
         }
     }
 
+    @Test func aListingTooLargeForOneFrameIsTrimmedAndMarkedTruncated() throws {
+        // 2 000 names of 255 control characters: each escapes to `\u00XX` in JSON, far past the 1 MiB frame cap.
+        let long = String(repeating: "\u{01}", count: 250)
+        let names = (0..<2_000).map { String(format: "%04d", $0) + long }
+        let listing = FolderLister.fitted(FolderListing(requestID: WireID.makeV7(), path: "/x", folders: names))
+        let frame = try TSPMessage.folderListing(listing).encodedFrame()
+        #expect(frame.count <= TSPLimits.maxFrameLength)
+        #expect(listing.truncated && !listing.folders.isEmpty && listing.folders.count < names.count)
+        #expect(listing.folders == Array(names.prefix(listing.folders.count)), "the first names in order are kept")
+    }
+
+    @Test func aListingThatFitsIsUnchanged() {
+        let small = FolderListing(requestID: WireID.makeV7(), path: "/x", folders: ["a", "b"])
+        #expect(FolderLister.fitted(small) == small)
+    }
+
     @Test func dotsInThePathAreResolved() async throws {
         try await withTempRoot { root in
             try makeTree(root)

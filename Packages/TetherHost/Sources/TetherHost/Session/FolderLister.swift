@@ -38,6 +38,39 @@ enum FolderLister {
         return Result(path: resolved, folders: Array(folders.prefix(limit)), truncated: folders.count > limit)
     }
 
+    /// `listing` trimmed to its longest prefix that encodes within one frame (names escape up to 6× in JSON, so the
+    /// name cap alone does not bound the size), marked `truncated` when names were dropped.
+    static func fitted(_ listing: FolderListing) -> FolderListing {
+        func fits(_ count: Int) -> Bool {
+            var trial = listing
+            trial.folders = Array(listing.folders.prefix(count))
+            trial.truncated = listing.truncated || count < listing.folders.count
+            return (try? TSPMessage.folderListing(trial).encodedFrame()) != nil
+        }
+        guard !fits(listing.folders.count) else { return listing }
+        var (low, high) = (0, listing.folders.count)  // fits(low) holds, fits(high) does not
+        while high - low > 1 {
+            let mid = (low + high) / 2
+            if fits(mid) { low = mid } else { high = mid }
+        }
+        var trimmed = listing
+        trimmed.folders = Array(listing.folders.prefix(low))
+        trimmed.truncated = true
+        return trimmed
+    }
+
+    /// Lists on its own GCD queue, not Swift's cooperative pool: a hung network mount or a pending privacy prompt
+    /// blocks this call in the kernel, and must not take a pool thread the host's actors need.
+    static func listOffPool(_ path: String?) async -> Swift.Result<Result, Failure> {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                continuation.resume(returning: Swift.Result { () throws(Failure) in try list(path) })
+            }
+        }
+    }
+
+    private static let queue = DispatchQueue(label: "tether.folder-lister", qos: .userInitiated, attributes: .concurrent)
+
     /// `.` and `..` resolved without following links; no trailing slash except for the root.
     static func absolute(_ path: String) -> String {
         var parts: [Substring] = []

@@ -300,7 +300,11 @@ messages off its read loop, so other traffic on the connection keeps flowing whi
 
 A device sends `FolderList` only to hosts that list `folder.list`, to let its user pick the working directory of a
 new session. A path that is missing, not a folder, or unreadable gets `Error(folder.unreadable, ref: request_id)`,
-non-fatal. Listing exposes nothing a paired device cannot already reach: it can run a shell as the same user.
+non-fatal. `.` and `..` are resolved on the path's text, without following links, so the `path` returned is the one
+browsed. A host reads one folder at a time per connection, off its read loop and its task pool; a second
+`FolderList` while one is still being read gets `folder.unreadable`. A listing that would not fit in one frame is
+cut short and marked `truncated`. Listing exposes nothing a paired device cannot already reach: it can run a shell
+as the same user.
 
 ### Streams
 

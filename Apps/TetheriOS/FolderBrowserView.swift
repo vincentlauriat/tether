@@ -16,6 +16,10 @@ struct FolderBrowserView: View {
     @State private var loading = false
     @State private var failure: String?
     @State private var showHidden = false
+    /// Bumped by each load: only the latest one may show its answer (a slow folder must not land after Home).
+    @State private var generation = 0
+    /// A typed folder that could not be opened, shown above home instead.
+    @State private var notice: String?
 
     private var visibleFolders: [String] {
         guard let listing else { return [] }
@@ -51,12 +55,20 @@ struct FolderBrowserView: View {
                     }
                 }
             }
+            if let notice {
+                Text(notice).foregroundStyle(.secondary).font(.callout)
+            }
             if let failure {
                 Text(failure).foregroundStyle(.red).font(.callout)
             }
         }
         .overlay {
-            if loading && listing == nil { ProgressView() }
+            if loading {
+                ProgressView()
+                    .padding()
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .accessibilityLabel("Loading folders")
+            }
         }
         .disabled(loading)
         .navigationTitle(listing.map { Self.lastComponent($0.path) } ?? "Folders")
@@ -65,6 +77,7 @@ struct FolderBrowserView: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { load(nil) } label: { Image(systemName: "house") }
                     .accessibilityLabel("Home folder")
+                    .disabled(loading)
                 Toggle(isOn: $showHidden) { Image(systemName: showHidden ? "eye" : "eye.slash") }
                     .toggleStyle(.button)
                     .accessibilityLabel("Show hidden folders")
@@ -83,22 +96,34 @@ struct FolderBrowserView: View {
     }
 
     private func load(_ path: String?) {
+        generation += 1
+        let current = generation
         loading = true
         failure = nil
         Task {
-            defer { loading = false }
+            let answer: FolderListing?
+            var problem: String?
+            var note: String?
             do {
-                listing = try await link.listFolders(path)
+                answer = try await link.listFolders(path)
             } catch HostConnectionError.rejected(let error) where error.code == TetherError.folderUnreadable.wireCode {
-                // A typed folder that is not there yet: start from home rather than an empty screen.
-                if listing == nil, path != nil, let home = try? await link.listFolders(nil) {
-                    listing = home
-                    return
+                // A typed folder that is missing or unreadable: show home rather than an empty screen, and say why.
+                if listing == nil, let path, let home = try? await link.listFolders(nil) {
+                    answer = home
+                    note = "Couldn't open \(path) on \(link.name); showing the home folder."
+                } else {
+                    answer = nil
+                    problem = "Tether can't open this folder on \(link.name)."
                 }
-                failure = "Tether can't open this folder on \(link.name)."
             } catch {
-                failure = "Couldn't list folders. Check that \(link.name) is reachable and try again."
+                answer = nil
+                problem = "Couldn't list folders. Check that \(link.name) is reachable and try again."
             }
+            guard current == generation else { return }
+            if let answer { listing = answer }
+            failure = problem
+            notice = note
+            loading = false
         }
     }
 

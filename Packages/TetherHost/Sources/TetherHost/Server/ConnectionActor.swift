@@ -465,6 +465,9 @@ actor ConnectionActor {
         await onSessionsChanged()
     }
 
+    /// A `FolderList` is being read on this connection (`handleFolderList`).
+    private var readingFolder = false
+
     /// What this host accepts beyond TSP v1's base, listed in `Welcome.features`.
     static let features = [HostFeature.sessionCreate, HostFeature.sessionRemove, HostFeature.sessionRestart,
                            HostFeature.folderList]
@@ -503,13 +506,20 @@ actor ConnectionActor {
     }
 
     private func handleFolderList(_ request: FolderList) async {
-        let result = await Task.detached { () -> Result<FolderLister.Result, FolderLister.Failure> in
-            Result { () throws(FolderLister.Failure) in try FolderLister.list(request.path) }
-        }.value
-        switch result {
+        // One read at a time per connection: a folder that hangs (network mount, privacy prompt) holds one thread,
+        // and a device retrying cannot pile up more.
+        guard !readingFolder else {
+            enqueue(.error(ProtocolError(.folderUnreadable, message: "another folder is still being read",
+                                         ref: request.requestID.string)))
+            return
+        }
+        readingFolder = true
+        defer { readingFolder = false }
+        switch await FolderLister.listOffPool(request.path) {
         case .success(let listing):
-            enqueue(.folderListing(FolderListing(requestID: request.requestID, path: listing.path,
-                                                 folders: listing.folders, truncated: listing.truncated)))
+            enqueue(.folderListing(FolderLister.fitted(FolderListing(requestID: request.requestID, path: listing.path,
+                                                                     folders: listing.folders,
+                                                                     truncated: listing.truncated))))
         case .failure(let failure):
             enqueue(.error(ProtocolError(.folderUnreadable, message: "cannot list \(failure.path)",
                                          ref: request.requestID.string)))
