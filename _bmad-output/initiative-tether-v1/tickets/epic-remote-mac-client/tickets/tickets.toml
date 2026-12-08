@@ -1,0 +1,40 @@
+# E12 (Mac part) Tether Remote: stories in build order, one code lane. Each is sized for one bmad-build run.
+
+[[entry]]
+id = 1
+type = "story"
+title = "A Mac with only Tether Remote pairs with a host and works in a live terminal"
+description = "Tracer bullet: the new TetherRemote app pairs with a host from a pasted link, lists its sessions in a vertical sidebar grouped under the host, and opens a live, resumable terminal in the window's main area."
+verify = "xcodebuild builds TetherRemote; swift tests for the shared models pass; on the MacBook (no host role used by the app), pasting a link from 'tetherd pair' on azuredev pairs it, its sessions appear, one opens and takes input, and it resumes after Wi-Fi off/on."
+covers = ["R1"]
+after = ["2.3"]
+hitl = true
+risk = "high"
+references = ["design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/DESIGN.md", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#agent-and-session-status-vocabulary", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#component-patterns", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#empty-and-error-states", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#accessibility-floor", "architecture — _bmad-output/initiative-tether-v1/arch-spine-tether-v1/arch-spine-tether-v1.md", "contract — docs/protocol/pairing-v1.md", "contract — docs/protocol/tsp-v1.md"]
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "The sidebar shows which agent needs the owner across hosts, and he answers from the app"
+description = "Every paired host's sessions show as cmux-style tabs with name, folder, agent state and last event line; sessions that need the owner are marked on the tab and ringed on the pane; a notification panel lists pending approvals and attention events, jumps to the latest unread, and answers approvals; New Session, Restart and Delete work per host."
+verify = "swift test passes the shared tab-model and attention-ordering tests; on the Mac, with azuredev and minim6 paired, an approval raised on minim6 marks its tab, appears in the panel, is answered with the approval card, and the iPhone shows it answered; New Session with a browsed folder starts a session on azuredev; Delete removes one."
+covers = ["R2", "R3", "R4"]
+after = [1, "4.3"]
+hitl = true
+risk = "medium"
+references = ["design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/DESIGN.md", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#agent-and-session-status-vocabulary", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#component-patterns", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#empty-and-error-states", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#accessibility-floor", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#approval-states", "contract — docs/protocol/tsp-v1.md, section 6 (approvals)", "design reference — https://github.com/manaflow-ai/cmux"]
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "Split panes, restored layout and a notarized DMG"
+description = "The terminal area splits into side-by-side and stacked panes, one session each, across hosts; windows, panes and selections come back at next launch; Tether Remote ships as a notarized Developer ID DMG."
+verify = "On the Mac, two sessions of two hosts run side by side, keyboard shortcuts move focus and close panes, quitting and relaunching restores the layout; release/TetherRemote-<version>.dmg passes notarytool (Accepted), stapler validate and spctl, and runs on a Mac that never had Tether."
+covers = ["R5", "R6"]
+after = [2]
+hitl = true
+risk = "medium"
+references = ["design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/DESIGN.md", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#agent-and-session-status-vocabulary", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#component-patterns", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#empty-and-error-states", "design — _bmad-output/initiative-tether-v1/ux-system-tether-v1/EXPERIENCE.md#accessibility-floor", "design reference — https://github.com/manaflow-ai/cmux"]
+refine = true
