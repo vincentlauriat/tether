@@ -422,9 +422,9 @@ public final class TerminalSessionModel {
     /// The host answered (this record came in `Welcome` or `SessionList`) for a session that has ended: no output
     /// will ever make the link live, so "Reconnecting…" or "offline" ends here, under the "Exited" footer.
     /// Only a lost link: `.connecting` (first open, relaunch) still has its attach to come, which may resume from the
-    /// cached screen's cursor.
-    private func hostAnsweredForEndedSession() {
-        guard link == .reconnecting || link == .offline else { return }
+    /// cached screen's cursor; `includingConnecting` once the host has refused that attach (`session.not_found`).
+    private func hostAnsweredForEndedSession(includingConnecting: Bool = false) {
+        guard link == .reconnecting || link == .offline || (includingConnecting && link == .connecting) else { return }
         link = .live
         graceTask?.cancel()
         reconnectingVisible = false
@@ -451,7 +451,9 @@ public final class TerminalSessionModel {
         case .sessionUpdate(let update) where update.sessionID == sessionID:
             apply(update)
         case .error(let error) where error.ref == sessionID.string && error.code == TetherError.sessionNotFound.wireCode:
-            refresh(nil)
+            // The host refused the attach: it answered, and no output will ever come, `.connecting` included.
+            if exit == nil { exit = Exit(code: nil, at: now()) }
+            hostAnsweredForEndedSession(includingConnecting: true)
         default:
             break
         }

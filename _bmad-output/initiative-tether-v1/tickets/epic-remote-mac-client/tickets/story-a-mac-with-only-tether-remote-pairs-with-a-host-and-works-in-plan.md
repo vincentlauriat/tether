@@ -3,14 +3,14 @@ title: 'Tether Remote tracer: pair by pasted link, cmux sidebar, live resumable 
 type: feature
 ticket: '1'
 created: '2026-12-08'
-status: done
+status: built
 baseline_revision: 'b7ab917a618c2954a6c4064233ae8cde6b699eef'
 route: full
 route_source: auto
 risk: high
-review: ''
-review_source: ''
-lenses_ran: []
+review: quick
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
 followup_review_recommended: false
 context:
@@ -99,10 +99,20 @@ deferred: []
 - Remote: wake observed on `NSWorkspace.shared.notificationCenter`; discovery starts before `enterForeground()` and is retargeted after a pairing; no background close; `NoCamera` stub, sheet driven through `scanned(_:)`/`phase`/`reset()`; terminal pane closes the old model before opening the new one, `.id(route)` on the pane, first responder taken on the next run-loop turn.
 - Debug signature carries only Xcode's injected `get-task-allow` (same as TetherMac Debug); no entitlements file, no App Group.
 - Verified live: a pairing with the local MBA13M5 host made in the app was stored in Remote's own dir and Keychain service, the sidebar showed the host (green dot) and its 3 sessions after a relaunch without re-pairing; `Application Support/Tether` gained only the host-side device record. Terminal typing/resize, Wi-Fi resume and azuredev remain owner checks.
+- Owner trial (2026-12-08, parent session): pairing of MBA13M5, azuredev and minim6 succeeded and all three showed connected with their sessions (window capture), but the selected tab, an exited MBA13M5 session listed after a tetherd restart, stayed on "Connecting to MBA13M5…" over its "Exited" footer: the host refused the `Attach` (`session.not_found`) and `TerminalSessionModel` only cleared `.reconnecting`/`.offline` on such an answer. Fixed in the shared model (refused attach ends `.connecting` too); red-then-green test `anAttachRefusedForAnEndedSessionEndsTheConnectingState`. The pairing → dial → live → sidebar path is now covered end to end over real TLS (`RemotePairingFlowTests`), through the new shared `PairedHostsModel.hostPaired()` that Remote's Continue calls.
 
 ## Plan Change Log
 
 ## Review Triage Log
+
+### 2026-12-08 — Review pass
+- verdicts: 5 findings — high 0, medium 2, low 2, false 1, maybe-false 0
+- findings:
+  - `[medium]` `[patch]` RemoteTerminalPane never calls `model.focused()`, so a session sized by another device stays letter-boxed until typing — patched (5c7a847): `focused()` on first responder, on window key, and when the link turns live.
+  - `[medium]` `[patch]` Sidebar dot is colour-only when connected (DESIGN.md: never colour alone) — patched: distinct tinted SF Symbol per state.
+  - `[low]` `[patch]` Explicit accessibility label drops the host state line for VoiceOver — patched: label appends the header text.
+  - `[low]` `[patch]` `sharedStorageKeepsTheLegacyValues` compared `.shared` to the calls it is built from — patched: literal `Tether` directory and `sessions-cache.json` assertions.
+  - `[false]` `[reject]` Detail may show "Select a session" with a selection whose link is missing — tabs are built only from existing links (`HostSidebar.groups` reads `links[row.id]`) and `reload()` creates a link for every row, so a selectable route always has its link.
 
 ## Design Notes
 
@@ -131,3 +141,15 @@ Sidebar copy reuses `RemoteHostLink.header` for the not-connected line and `empt
 
 **Manual checks (owner, hitl):**
 - Pair azuredev from `tetherd pair` link; sessions appear; open one, type, resize; Wi-Fi off/on resumes; relaunch reconnects without pairing.
+
+## Auto Run Result
+
+Status: built
+
+- Summary: new macOS app `TetherRemote` ("Tether Remote", `fr.lauriat.tether.remote`): pairs by pasted `tether://` link (⌘⇧N / empty-window Add Host), cmux-style sidebar (host group with symbol dot and state line, sessions as tabs with name and folder), live terminal in the main area on the shared TetherClient/TetherUI stack; own storage (`Application Support/fr.lauriat.tether.remote`, Keychain `fr.lauriat.tether.remote.*`), links kept up while running, resume on path change and wake.
+- Files: `Packages/TetherClient/.../ClientStorage.swift` (+tests); TetherUI `Host/SessionRoute.swift`, `Host/ConnectionCapsule.swift` (moved from iOS), `Host/HostSidebar.swift` (sidebar model, session-cache helpers, `hostPaired()`), `Terminal/TerminalSessionModel.swift` (refused attach ends Connecting) (+`HostSidebarTests`, `RemotePairingFlowTests`, one `TerminalSessionModelTests` case); `Apps/TetheriOS/AppModel.swift`, `SessionsView.swift` (use shared code); `Apps/TetherRemote/*`; `project.yml`; README/ARCHITECTURE EN+FR.
+- Review: 4 patches applied (2 medium, 2 low), 0 deferred, 1 rejected as false (detail without link: unreachable, tabs come only from existing links).
+- Follow-up review recommended: false (patched: 0 high, 2 medium — both mechanical UI/a11y fixes verified by build; the owner trial defect was fixed with a red-green test).
+- Verification: TetherClient 42 tests pass; TetherUI 182 tests pass; ClientStorageTests and the refused-attach test shown failing before their change; TetherRemote, TetherMac Debug and TetheriOS simulator builds succeed; TetheriOSTests pass on iPhone 18 Pro; bundle has no tetherd, no LaunchAgents, only Xcode's Debug `get-task-allow`.
+- Residual risks: terminal typing/resize, Wi-Fi off/on resume and relaunch are owner (hitl) checks; Debug signature is ad hoc (Keychain may prompt once per rebuild).
+

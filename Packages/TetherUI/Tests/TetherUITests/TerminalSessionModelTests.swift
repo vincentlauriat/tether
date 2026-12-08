@@ -167,6 +167,26 @@ import TetherCore
         #expect(model.footerText?.hasPrefix("Exited at ") == true)
     }
 
+    /// Tether Remote (story 5.1): an ended session opened after its host restarted is listed (exited) but refused on
+    /// `Attach` (`session.not_found`). The host has answered; no output will ever come, so the capsule must not stay
+    /// on "Connecting to {host}…" over the "Exited" footer.
+    @Test func anAttachRefusedForAnEndedSessionEndsTheConnectingState() {
+        var exited = info
+        exited.state = .exited
+        exited.exitCode = 0
+        let model = TerminalSessionModel(session: exited, surface: surface, control: control, hostName: "MBA13M5",
+                                         now: { [clock] in clock })
+        model.open()
+        model.willAttach(from: nil)
+        model.refresh(exited)
+        #expect(model.link == .connecting, "the attach is still to come")
+        model.receive(.error(ProtocolError(code: TetherError.sessionNotFound.wireCode, message: "gone", fatal: false,
+                                           ref: info.sessionID.string)))
+        #expect(model.footerText?.hasPrefix("Exited with status 0") == true)
+        #expect(model.link == .live)
+        #expect(model.capsuleText == nil)
+    }
+
     @Test func connectionLossShowsTheCapsuleAfterTheGraceAndReattachResets() async throws {
         let model = TerminalSessionModel(session: info, surface: surface, control: control,
                                          timing: .init(grace: .milliseconds(100)), now: { [clock] in clock })

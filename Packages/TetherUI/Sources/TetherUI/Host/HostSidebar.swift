@@ -74,6 +74,13 @@ public enum HostSidebar {
 }
 
 extension PairedHostsModel {
+    /// A pairing just stored a host ("Continue"): every host is dialled once and adopted, then, in the foreground,
+    /// each one's reconnect loop runs so a later loss resumes at once.
+    public func hostPaired() async {
+        await connectAll()
+        if isForeground { enterForeground() }
+    }
+
     /// Launch: each host's last session list from the cache at `url`, shown greyed and dated until its `Welcome`.
     public func seedSessions(from url: URL) {
         let cache = HostSessionCache.load(from: url)

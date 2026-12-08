@@ -104,8 +104,7 @@ final class RemoteAppModel {
         guard let hosts else { return }
         hosts.reload()
         discovery.start(paired: pairedIDs(hosts))
-        await hosts.connectAll()
-        hosts.enterForeground()
+        await hosts.hostPaired()
     }
 
     /// Retry in a host's offline capsule.
