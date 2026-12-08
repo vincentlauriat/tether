@@ -42,6 +42,9 @@ public enum MessageType: UInt16, Sendable, Equatable, Hashable, CaseIterable {
     case pushRegister = 0x0070
     case pairComplete = 0x0071
     case pairAccepted = 0x0072
+    // 0x0080–0x0081 folders
+    case folderList = 0x0080
+    case folderListing = 0x0081
     // 0x0100–0x01FF host.* (local Unix socket only)
     case hostKeyImport = 0x0100
     case hostPairingIssue = 0x0101
@@ -73,6 +76,8 @@ public enum MessageType: UInt16, Sendable, Equatable, Hashable, CaseIterable {
         case .sessionKill: "SessionKill"
         case .sessionRemove: "SessionRemove"
         case .sessionRestart: "SessionRestart"
+        case .folderList: "FolderList"
+        case .folderListing: "FolderListing"
         case .attach: "Attach"
         case .detach: "Detach"
         case .ack: "Ack"
@@ -112,14 +117,14 @@ public enum MessageType: UInt16, Sendable, Equatable, Hashable, CaseIterable {
         switch self {
         case .error, .ping, .pong:
             .both
-        case .hello, .sessionCreate, .sessionKill, .sessionRemove, .sessionRestart, .attach, .detach, .ack, .input, .resize,
+        case .hello, .sessionCreate, .sessionKill, .sessionRemove, .sessionRestart, .folderList, .attach, .detach, .ack, .input, .resize,
              .approvalAnswer, .pushRegister, .pairComplete,
              .hostKeyImport, .hostPairingIssue, .hostDeviceList, .hostDeviceRevoke,
              .hostSettingsGet, .hostSettingsSet, .hostPairingCancel, .hostSessionFocus, .hostPushStatusGet:
             .clientToHost
         case .welcome, .sessionList, .sessionUpdate, .sessionCreated, .output, .replay,
              .snapshotBegin, .snapshotChunk, .snapshotEnd, .inputAck, .event,
-             .approvalRequest, .approvalResolved, .pairAccepted,
+             .approvalRequest, .approvalResolved, .pairAccepted, .folderListing,
              .hostPairingIssued, .hostDevices, .hostSettings, .hostOK, .hostPushStatus:
             .hostToClient
         }

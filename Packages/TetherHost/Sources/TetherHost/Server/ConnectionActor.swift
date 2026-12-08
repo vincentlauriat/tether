@@ -301,6 +301,9 @@ actor ConnectionActor {
             Task { await self.handleRemove(remove) }
         case .sessionRestart(let restart):
             Task { await self.handleRestart(restart) }
+        // Reading a large or slow (network) folder stays off the read loop too.
+        case .folderList(let request):
+            Task { await self.handleFolderList(request) }
         case .attach(let attach):
             await startAttachment(attach.sessionID, from: attach.fromOutSeq, inNext: attach.inNext, trigger: .attach)
         case .detach(let detach):
@@ -463,7 +466,8 @@ actor ConnectionActor {
     }
 
     /// What this host accepts beyond TSP v1's base, listed in `Welcome.features`.
-    static let features = [HostFeature.sessionCreate, HostFeature.sessionRemove, HostFeature.sessionRestart]
+    static let features = [HostFeature.sessionCreate, HostFeature.sessionRemove, HostFeature.sessionRestart,
+                           HostFeature.folderList]
 
     private func handleRemove(_ remove: SessionRemove) async {
         if await registry.remove(remove.sessionID) {
@@ -496,6 +500,20 @@ actor ConnectionActor {
         }
         enqueue(.sessionCreated(SessionCreated(requestID: restart.requestID, session: await session.info)))
         await onSessionsChanged()
+    }
+
+    private func handleFolderList(_ request: FolderList) async {
+        let result = await Task.detached { () -> Result<FolderLister.Result, FolderLister.Failure> in
+            Result { () throws(FolderLister.Failure) in try FolderLister.list(request.path) }
+        }.value
+        switch result {
+        case .success(let listing):
+            enqueue(.folderListing(FolderListing(requestID: request.requestID, path: listing.path,
+                                                 folders: listing.folders, truncated: listing.truncated)))
+        case .failure(let failure):
+            enqueue(.error(ProtocolError(.folderUnreadable, message: "cannot list \(failure.path)",
+                                         ref: request.requestID.string)))
+        }
     }
 
     private static func describe(_ error: HostSessionError) -> String {

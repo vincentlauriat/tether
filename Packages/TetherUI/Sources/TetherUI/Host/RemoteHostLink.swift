@@ -45,6 +45,8 @@ public final class RemoteHostLink {
     public var canCreateSessions: Bool { isLive && features.contains(HostFeature.sessionCreate) }
     /// Delete is offered: the link is live and the host accepts `SessionRemove`.
     public var canRemoveSessions: Bool { isLive && features.contains(HostFeature.sessionRemove) }
+    /// The New Session folder picker is offered: the link is live and the host answers `FolderList`.
+    public var canListFolders: Bool { isLive && features.contains(HostFeature.folderList) }
 
     @ObservationIgnored private var connection: HostConnection?
     @ObservationIgnored private var pump: Task<Void, Never>?
@@ -140,6 +142,13 @@ public final class RemoteHostLink {
         let folder = directory?.trimmingCharacters(in: .whitespacesAndNewlines)
         return try await connection.createSession(argv: argv, cwd: folder?.isEmpty == false ? folder : nil,
                                                   name: preset.sessionName(customCommand: customCommand))
+    }
+
+    /// `FolderList`: the sub-folders of a host path (`nil` or `~` is the home folder). Throws
+    /// `rejected(folder.unreadable)` for a missing or unreadable folder.
+    public func listFolders(_ path: String?) async throws -> FolderListing {
+        guard canListFolders, let connection else { throw HostConnectionError.notConnected }
+        return try await connection.listFolders(path)
     }
 
     /// `SessionRemove`: the host ends the session if it runs and deletes it; the list drops it on

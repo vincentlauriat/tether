@@ -148,6 +148,8 @@ Direction: C→H client to host, H→C host to client. Codes are grouped by area
 | 0x0070 | PushRegister | C→H | control | JSON | APNs token |
 | 0x0071 | PairComplete | C→H | control | JSON | Pairing proof (pairing-mode connections only) |
 | 0x0072 | PairAccepted | H→C | control | JSON | Pairing succeeded (pairing-mode connections only) |
+| 0x0080 | FolderList | C→H | control | JSON | List the sub-folders of a host path (feature `folder.list`) |
+| 0x0081 | FolderListing | H→C | control | JSON | The sub-folders of that path |
 | 0x0100 | host.key_import | C→H | control | JSON | Import the APNs `.p8` key |
 | 0x0101 | host.pairing_issue | C→H | control | JSON | Ask for a pairing QR URI |
 | 0x0102 | host.pairing_issued | H→C | control | JSON | The pairing URI |
@@ -223,7 +225,7 @@ last completed `Hello`/`Welcome` since tetherd started; absent before that).
 | | ev_seq | u64 | R | Next event number the host will assign |
 | | host_name | string | O | The host's display name (the Mac's computer name, ≤ 64 characters); clients show it in their host list and keep the latest one. Older hosts omit it: clients fall back to the name stored at pairing |
 | | host_addrs | [string] | O | Remote connections only: the host's current addresses, same form and order as the pairing `addrs` (`pairing-v1.md` §2). The device stores them first and keeps its earlier ones after them (at most 8), so a Mac that changed network stays reachable. Older hosts omit it |
-| | features | [string] | O | What the host accepts beyond the base: `session.create`, `session.remove`, `session.restart`. A host skips message types it does not know, so a client sends `SessionRemove`/`SessionRestart` only when the matching feature is listed. `session.create` means a paired device's `SessionCreate` is offered in its UI and a failed launch is non-fatal (below); an older host closes the connection on a failed one. Older hosts omit it |
+| | features | [string] | O | What the host accepts beyond the base: `session.create`, `session.remove`, `session.restart`, `folder.list`. A host skips message types it does not know, so a client sends `SessionRemove`/`SessionRestart` only when the matching feature is listed. `session.create` means a paired device's `SessionCreate` is offered in its UI and a failed launch is non-fatal (below); an older host closes the connection on a failed one. Older hosts omit it |
 | Error | code | string | R | Dotted code (§7); unknown codes accepted |
 | | message | string | R | Human text, never secrets |
 | | fatal | bool | R | Sender closes after this frame |
@@ -284,6 +286,21 @@ the name the session was created with, not a title the program set since. While 
 is ending it, a second one for the same `session_id` gets `session.not_found` (one request wins). For a restart,
 `SessionCreated` and `SessionUpdate{removed}` of the old session arrive in either order. The host answers both
 messages off its read loop, so other traffic on the connection keeps flowing while a session ends.
+
+### Folders
+
+| Message | Key | Type | | Meaning |
+|---|---|---|---|---|
+| FolderList | request_id | uuid | R | Echoed in `FolderListing` or in the error's `ref` |
+| | path | string | O | A host path, read as `SessionCreate.cwd`: absent or blank is home; `~`, `~/…` and relative paths start from home |
+| FolderListing | request_id | uuid | R | |
+| | path | string | R | The resolved absolute path, to send back as `SessionCreate.cwd` |
+| | folders | [string] | R | Names of the sub-folders, sorted case-insensitively; hidden ones included; a symbolic link to a folder counts |
+| | truncated | bool | O | `true` when the host capped the list (2 000 names); absent means `false` |
+
+A device sends `FolderList` only to hosts that list `folder.list`, to let its user pick the working directory of a
+new session. A path that is missing, not a folder, or unreadable gets `Error(folder.unreadable, ref: request_id)`,
+non-fatal. Listing exposes nothing a paired device cannot already reach: it can run a shell as the same user.
 
 ### Streams
 
@@ -393,6 +410,7 @@ after the frame is sent.
 | `pair.failed` | yes | Pairing refused: proof did not verify, code expired, already used or cancelled |
 | `internal` | yes | Unexpected failure on the sender |
 | `session.not_found` | no | Unknown `session_id` (`ref` = the id; for `SessionRestart`, its `request_id`) |
+| `folder.unreadable` | no | `FolderList` named a missing, non-folder or unreadable path; `ref` = `request_id` |
 | `session.launch_failed` | no | `SessionCreate` could not launch the command, or `SessionRestart` could not launch it again (the old session stays, ended); `ref` = `request_id` |
 | `approval.not_pending` | no | Late or replayed approval answer (`ref` = `request_id`) |
 | `host.local_only` | no | `host.*` received on a TCP connection |

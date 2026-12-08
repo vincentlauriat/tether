@@ -41,10 +41,19 @@ struct NewSessionSheet: View {
                         .font(.system(.body, design: .monospaced))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                    if link.canListFolders {
+                        NavigationLink {
+                            FolderBrowserView(link: link, start: directory.isEmpty ? nil : directory) { directory = $0 }
+                        } label: {
+                            Label("Browse…", systemImage: "folder")
+                        }
+                    }
                 } header: {
                     Text("Folder on \(link.name)")
                 } footer: {
-                    Text("A full path, or ~/ for your home folder. Leave it empty to start in your home folder.")
+                    Text(link.canListFolders
+                         ? "Browse the folders on \(link.name), or type a full path or ~/…. Empty starts in your home folder."
+                         : "A full path, or ~/ for your home folder. Leave it empty to start in your home folder.")
                 }
                 if let failure {
                     Text(failure).foregroundStyle(.red).font(.callout)
