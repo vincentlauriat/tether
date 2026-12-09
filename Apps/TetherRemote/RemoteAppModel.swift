@@ -8,17 +8,22 @@ import TetherUI
 /// Tether Remote's state (epic-remote-mac-client story 1): the device identity, the paired hosts, the pairing flow and
 /// the selected session. Everything lives in Remote's own storage (`ClientStorage.remote()`), never in tetherd's.
 ///
+/// Launch: the window shows first ("Opening…"), then `load()` reads the device identity from the Keychain off the
+/// main thread (a Keychain prompt must never hold the window back), and only then builds the client stack.
+///
 /// Lifecycle: a Mac app has no background, so the links stay up while the app runs. At launch the hosts are read,
 /// the session cache seeds the sidebar, discovery starts and every host is dialled; a network path change or a wake
 /// from sleep resumes over the new path at once. Quitting saves the session cache.
 @MainActor @Observable
 final class RemoteAppModel {
-    static let shared = RemoteAppModel.live()
+    static let shared = RemoteAppModel(storage: .remote())
 
     /// Set when the device identity could not be read or created (the Keychain refused): nothing else works.
-    let startupError: String?
-    let pairing: DevicePairingModel?
-    let hosts: PairedHostsModel?
+    private(set) var startupError: String?
+    private(set) var pairing: DevicePairingModel?
+    private(set) var hosts: PairedHostsModel?
+    /// `load()` has finished (successfully or not).
+    private(set) var isLoaded = false
     let storage: ClientStorage
     /// The Add Host sheet is up (⌘⇧N, or the empty window's Add Host).
     var isAddingHost = false
@@ -32,8 +37,28 @@ final class RemoteAppModel {
     @ObservationIgnored private var wakeObserver: (any NSObjectProtocol)?
     private let logger = Logger(subsystem: "fr.lauriat.tether.remote", category: "app")
 
-    init(identity: Result<TLSIdentity, TLSIdentityError>, store: PairedHostStore, storage: ClientStorage) {
+    /// Cheap: touches neither the Keychain nor the network, so the window can show at once.
+    init(storage: ClientStorage) {
         self.storage = storage
+    }
+
+    /// Reads (or creates) the device identity under Remote's own Keychain service off the main thread, then builds
+    /// the pairing flow and the hosts and dials them. Runs once.
+    func load() async {
+        guard !isLoaded, hosts == nil, startupError == nil else { return }
+        let storage = storage
+        let identity = await Task.detached(priority: .userInitiated) {
+            Result { () throws(TLSIdentityError) -> TLSIdentity in
+                try DeviceIdentity.loadOrCreate(store: KeychainSecretStore(service: storage.identityService))
+            }
+        }.value
+        let store = PairedHostStore(secrets: KeychainSecretStore(service: storage.hostPinService),
+                                    directory: storage.hostsDirectory)
+        configure(identity: identity, store: store)
+        isLoaded = true
+    }
+
+    private func configure(identity: Result<TLSIdentity, TLSIdentityError>, store: PairedHostStore) {
         switch identity {
         case .success(let identity):
             startupError = nil
@@ -52,17 +77,6 @@ final class RemoteAppModel {
             pairing = nil
             hosts = nil
         }
-    }
-
-    /// The real stores: Remote's own Keychain services and its own Application Support directory.
-    static func live() -> RemoteAppModel {
-        let storage = ClientStorage.remote()
-        let identity = Result { () throws(TLSIdentityError) -> TLSIdentity in
-            try DeviceIdentity.loadOrCreate(store: KeychainSecretStore(service: storage.identityService))
-        }
-        let store = PairedHostStore(secrets: KeychainSecretStore(service: storage.hostPinService),
-                                    directory: storage.hostsDirectory)
-        return RemoteAppModel(identity: identity, store: store, storage: storage)
     }
 
     /// Launch: hosts from the store, the last sessions from the cache (greyed until each `Welcome`), discovery before

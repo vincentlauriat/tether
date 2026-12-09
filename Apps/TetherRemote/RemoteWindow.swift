@@ -9,6 +9,12 @@ struct RemoteWindow: View {
     @Bindable var app: RemoteAppModel
 
     var body: some View {
+        content
+            // The identity is read after the window is up (a Keychain prompt must not hold it back).
+            .task { await app.load() }
+    }
+
+    @ViewBuilder private var content: some View {
         if let error = app.startupError {
             ContentUnavailableView(error, systemImage: "exclamationmark.triangle")
         } else if let hosts = app.hosts, let pairing = app.pairing {
@@ -24,6 +30,9 @@ struct RemoteWindow: View {
             .onChange(of: app.selection, initial: true) { _, route in
                 app.pane.show(route, hosts: hosts)
             }
+        } else {
+            ProgressView("Opening Tether Remote…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
