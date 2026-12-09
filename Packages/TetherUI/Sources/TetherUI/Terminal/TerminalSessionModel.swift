@@ -61,9 +61,11 @@ public final class TerminalSessionModel {
     /// The session's end, as the footer shows it.
     public struct Exit: Equatable, Sendable {
         public var code: Int32?
-        public var at: Date
+        /// When this device saw the session end; `nil` when it was already ended when first listed (TSP carries no
+        /// `ended_at`, so the time is unknown rather than the moment this device learned it).
+        public var at: Date?
 
-        public init(code: Int32?, at: Date) {
+        public init(code: Int32?, at: Date?) {
             self.code = code
             self.at = at
         }
@@ -168,7 +170,7 @@ public final class TerminalSessionModel {
         self.timing = timing
         self.now = now
         if session.state == .exited {
-            exit = Exit(code: session.exitCode, at: now())
+            exit = Exit(code: session.exitCode, at: nil)
         }
         syncGrid()
         if let cached, cached.session.sessionID == session.sessionID {
@@ -191,9 +193,17 @@ public final class TerminalSessionModel {
     }
 
     /// "Exited with status 1 at 14:02" once the session has ended.
+    /// The host no longer holds this ended session's output (`session.not_found` on `Attach`, after a host restart):
+    /// one sentence for the empty terminal, instead of a blank grid. `nil` while the output is (or may be) replayed.
+    public private(set) var unavailableOutputText: String?
+
     public var footerText: String? {
         guard let exit else { return nil }
-        let time = exit.at.formatted(date: .omitted, time: .shortened)
+        guard let at = exit.at else {
+            if let code = exit.code { return "Exited with status \(code)" }
+            return session.exitReason == .hostRestarted ? "Ended when \(hostName) restarted" : "Exited"
+        }
+        let time = at.formatted(date: .omitted, time: .shortened)
         if let code = exit.code {
             return "Exited with status \(code) at \(time)"
         }
@@ -414,7 +424,8 @@ public final class TerminalSessionModel {
         session = info
         syncGrid()
         if info.state == .exited {
-            if exit == nil { exit = Exit(code: info.exitCode, at: now()) }
+            // Listed as ended: when it ended is unknown here.
+            if exit == nil { exit = Exit(code: info.exitCode, at: nil) }
             hostAnsweredForEndedSession()
         }
     }
@@ -453,6 +464,11 @@ public final class TerminalSessionModel {
         case .error(let error) where error.ref == sessionID.string && error.code == TetherError.sessionNotFound.wireCode:
             // The host refused the attach: it answered, and no output will ever come, `.connecting` included.
             if exit == nil { exit = Exit(code: nil, at: now()) }
+            if session.state == .exited, offset == 0 {
+                unavailableOutputText = session.exitReason == .hostRestarted
+                    ? "This session ended when \(hostName) restarted; its output is no longer available."
+                    : "This session's output is no longer available on \(hostName)."
+            }
             hostAnsweredForEndedSession(includingConnecting: true)
         default:
             break

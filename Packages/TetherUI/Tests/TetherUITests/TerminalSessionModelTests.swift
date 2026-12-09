@@ -167,6 +167,63 @@ import TetherCore
         #expect(model.footerText?.hasPrefix("Exited at ") == true)
     }
 
+    /// The end time comes from watching the session end, never from when this device learned it: TSP carries no
+    /// `ended_at`, so a session already ended when first listed shows no time rather than a wrong one.
+    @Test func aSessionAlreadyEndedWhenListedShowsNoInventedTime() {
+        var exited = info
+        exited.state = .exited
+        exited.exitReason = .processExited
+        exited.exitCode = 0
+        let opened = TerminalSessionModel(session: exited, surface: surface, control: control, hostName: "MBA13M5",
+                                          now: { [clock] in clock })
+        #expect(opened.footerText == "Exited with status 0")
+
+        let refreshed = model()
+        refreshed.open()
+        refreshed.refresh(exited)
+        #expect(refreshed.footerText == "Exited with status 0")
+
+        var restarted = info
+        restarted.state = .exited
+        restarted.exitReason = .hostRestarted
+        let past = TerminalSessionModel(session: restarted, surface: surface, control: control, hostName: "MBA13M5",
+                                        now: { [clock] in clock })
+        #expect(past.footerText == "Ended when MBA13M5 restarted")
+    }
+
+    /// After a host restart the host no longer holds an ended session (`session.not_found` on `Attach`): instead of a
+    /// blank grid the terminal says why its output is gone. An ended session the host still holds replays as usual.
+    @Test func anEndedSessionTheHostNoLongerHoldsSaysItsOutputIsGone() {
+        var restarted = info
+        restarted.state = .exited
+        restarted.exitReason = .hostRestarted
+        let model = TerminalSessionModel(session: restarted, surface: surface, control: control, hostName: "MBA13M5",
+                                         now: { [clock] in clock })
+        model.open()
+        #expect(model.unavailableOutputText == nil, "not before the host has answered")
+        model.receive(.error(ProtocolError(code: TetherError.sessionNotFound.wireCode, message: "gone", fatal: false,
+                                           ref: info.sessionID.string)))
+        #expect(model.unavailableOutputText
+                == "This session ended when MBA13M5 restarted; its output is no longer available.")
+
+        var ended = info
+        ended.state = .exited
+        ended.exitReason = .processExited
+        let other = TerminalSessionModel(session: ended, surface: surface, control: control, hostName: "MBA13M5",
+                                         now: { [clock] in clock })
+        other.open()
+        other.receive(.error(ProtocolError(code: TetherError.sessionNotFound.wireCode, message: "gone", fatal: false,
+                                           ref: info.sessionID.string)))
+        #expect(other.unavailableOutputText == "This session's output is no longer available on MBA13M5.")
+
+        let kept = TerminalSessionModel(session: ended, surface: surface, control: control, hostName: "MBA13M5",
+                                        now: { [clock] in clock })
+        kept.open()
+        kept.receive(.replay(sessionID: info.sessionID, seq: 0, bytes: Data("$ exit\r\n".utf8)))
+        #expect(kept.unavailableOutputText == nil)
+        #expect(kept.link == .live)
+    }
+
     /// Tether Remote (story 5.1): an ended session opened after its host restarted is listed (exited) but refused on
     /// `Attach` (`session.not_found`). The host has answered; no output will ever come, so the capsule must not stay
     /// on "Connecting to {host}…" over the "Exited" footer.

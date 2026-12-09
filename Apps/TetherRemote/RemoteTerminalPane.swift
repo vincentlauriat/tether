@@ -44,6 +44,13 @@ struct RemoteTerminalPane: View {
             // Focusing counts as activity (AD-8): the pane takes the size back from another device, as a key
             // TetherMac window does. `focused()` does nothing until the link is live.
             TerminalCanvas(surface: model.surface, onFocus: { model.focused() })
+                .overlay {
+                    // The host no longer holds this ended session's output: say so instead of a blank grid.
+                    if let text = model.unavailableOutputText {
+                        ContentUnavailableView(text, systemImage: "clock.badge.xmark")
+                            .background(.background)
+                    }
+                }
             if let footer = model.footerText {
                 HStack(spacing: 12) {
                     Image(systemName: "stop.circle")
