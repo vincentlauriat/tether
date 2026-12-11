@@ -2,8 +2,10 @@ import AppKit
 import Observation
 import os
 import TetherClient
+import TetherCore
 import TetherTransport
 import TetherUI
+import UserNotifications
 
 /// Tether Remote's state (epic-remote-mac-client story 1): the device identity, the paired hosts, the pairing flow and
 /// the selected session. Everything lives in Remote's own storage (`ClientStorage.remote()`), never in tetherd's.
@@ -31,6 +33,18 @@ final class RemoteAppModel {
     var selection: SessionRoute?
     /// The terminal of the selected session.
     let pane = RemotePaneState()
+    /// What needs the owner across the hosts, and what he has read.
+    let attention = AttentionModel()
+    /// The notification panel (inspector), ⌘⇧I or the toolbar bell.
+    var isPanelShown = false
+    /// The host New Session is open for (the sidebar's +, or ⌘N).
+    var newSessionHostID: String?
+
+    @ObservationIgnored private var notificationsAuthorized = false
+    /// A clicked notification whose session is not listed yet (the app was launched by the click, or the host has
+    /// not sent its `Welcome`): selected as soon as it is.
+    @ObservationIgnored private var pendingOpen: (hostID: String, sessionID: WireID)?
+    @ObservationIgnored private var inputMonitor: Any?
 
     @ObservationIgnored let discovery = HostDiscovery()
     @ObservationIgnored let pathWatcher = NetworkPathWatcher()
@@ -72,6 +86,9 @@ final class RemoteAppModel {
                                          metrics: ClientMetrics(url: storage.metricsURL))
             self.hosts = hosts
             start(hosts)
+            followAttention()
+            watchInput()
+            requestNotificationPermission()
         case .failure:
             startupError = "Tether Remote couldn't create its identity in the Keychain on this Mac."
             pairing = nil
@@ -124,6 +141,136 @@ final class RemoteAppModel {
     /// Retry in a host's offline capsule.
     func retry(_ hostID: String) {
         hosts?.retry(hostID)
+    }
+
+    // MARK: - Attention
+
+    /// The links in sidebar order.
+    private var orderedLinks: [RemoteHostLink] {
+        guard let hosts else { return [] }
+        return hosts.rows.compactMap { hosts.links[$0.id] }
+    }
+
+    /// Recomputes `attention` now, then again after any change to what it read (hosts, sessions, approval cards).
+    private func followAttention() {
+        let fresh = withObservationTracking {
+            attention.update(links: orderedLinks, now: Date())
+        } onChange: { [weak self] in
+            // Fires before the change lands: recompute on the next turn, once it has.
+            Task { @MainActor [weak self] in self?.followAttention() }
+        }
+        notify(fresh)
+        openPending()
+    }
+
+    /// Selects `route` (sidebar, panel, ⌘⇧U, a notification): the session is read.
+    func select(_ route: SessionRoute?) {
+        selection = route
+        markShownRead()
+    }
+
+    /// The owner works on the shown session: its mark and ring clear.
+    func markShownRead() {
+        guard let selection else { return }
+        attention.markRead(hostID: selection.hostID, sessionID: selection.session.sessionID)
+    }
+
+    /// ⌘⇧U: the most recent unread item's session.
+    func jumpToMostRecentUnread() {
+        guard let route = attention.mostRecentUnread?.route else { return }
+        select(route)
+    }
+
+    var canJumpToUnread: Bool { attention.mostRecentUnread?.route != nil }
+
+    /// A key or a click in the shown terminal reads it (a click elsewhere, such as another tab, does not).
+    private func watchInput() {
+        guard inputMonitor == nil else { return }
+        inputMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { event in
+            MainActor.assumeIsolated {
+                RemoteAppModel.shared.noteInput(event)
+            }
+            return event
+        }
+    }
+
+    private func noteInput(_ event: NSEvent) {
+        guard selection != nil, let window = event.window, let surface = pane.model?.surface,
+              surface.hostView.window === window else { return }
+        let inPane: Bool
+        if event.type == .keyDown {
+            inPane = window.firstResponder === surface.view
+        } else {
+            let pane = surface.hostView
+            inPane = pane.bounds.contains(pane.convert(event.locationInWindow, from: nil))
+        }
+        if inPane { markShownRead() }
+    }
+
+    // MARK: - Notifications
+
+    /// Asked once, after load. Denied: nothing is posted (the marks and the panel still work).
+    private func requestNotificationPermission() {
+        Task { @MainActor [weak self] in
+            let granted = (try? await UNUserNotificationCenter.current()
+                .requestAuthorization(options: [.alert, .sound])) ?? false
+            self?.notificationsAuthorized = granted
+        }
+    }
+
+    /// One local notification per new unread item, only while the app is not active. It names the agent, the session
+    /// and the host, never the request.
+    private func notify(_ items: [AttentionModel.Item]) {
+        guard !items.isEmpty, notificationsAuthorized, !NSApp.isActive else { return }
+        for item in items {
+            let content = UNMutableNotificationContent()
+            content.title = item.title
+            content.body = item.detail
+            content.sound = .default
+            content.userInfo = ["hostID": item.hostID, "sessionID": item.sessionID.string]
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: item.key, content: content,
+                                                                         trigger: nil))
+        }
+    }
+
+    /// A notification was clicked: bring the window forward on its session, if the host still lists it.
+    func openNotification(hostID: String, sessionID: String) {
+        NSApp.activate()
+        guard let id = WireID(string: sessionID) else { return }
+        pendingOpen = (hostID, id)
+        openPending()
+    }
+
+    private func openPending() {
+        guard let pending = pendingOpen, let session = hosts?.link(pending.hostID)?.session(pending.sessionID) else {
+            return
+        }
+        pendingOpen = nil
+        select(SessionRoute(hostID: pending.hostID, session: session))
+    }
+
+    // MARK: - Session commands
+
+    /// The host ⌘N starts a session on: the shown session's host when it can, else the first that can.
+    var newSessionTarget: RemoteHostLink? {
+        if let selection, let link = hosts?.link(selection.hostID), link.canCreateSessions { return link }
+        return orderedLinks.first { $0.canCreateSessions }
+    }
+
+    func newSession(on hostID: String? = nil) {
+        guard let link = hostID.flatMap({ hosts?.link($0) }) ?? newSessionTarget, link.canCreateSessions else { return }
+        newSessionHostID = link.hostID
+    }
+
+    /// After Restart or Delete: a restarted shown session is followed; a deleted shown session is cleared.
+    func apply(_ outcome: SessionCommand.Outcome, to command: SessionCommand, hostID: String) {
+        let wasShown = selection?.hostID == hostID && selection?.session.sessionID == command.session.sessionID
+        guard wasShown else { return }
+        switch outcome {
+        case .restarted(let fresh): select(SessionRoute(hostID: hostID, session: fresh))
+        case .deleted: selection = nil
+        case .gone, .failed: break
+        }
     }
 
     /// Quitting: every host's last sessions, for the next launch's sidebar.
