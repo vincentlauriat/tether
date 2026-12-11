@@ -12,31 +12,27 @@ struct FolderBrowserView: View {
     let pick: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var listing: FolderListing?
-    @State private var loading = false
-    @State private var failure: String?
-    @State private var showHidden = false
-    /// Bumped by each load: only the latest one may show its answer (a slow folder must not land after Home).
-    @State private var generation = 0
-    /// A typed folder that could not be opened, shown above home instead.
-    @State private var notice: String?
+    /// Listing, loading, notices and failures (TetherUI, shared with Tether Remote).
+    @State private var browser: FolderBrowserModel
 
-    private var visibleFolders: [String] {
-        guard let listing else { return [] }
-        return showHidden ? listing.folders : listing.folders.filter { !$0.hasPrefix(".") }
+    init(link: RemoteHostLink, start: String?, pick: @escaping (String) -> Void) {
+        self.link = link
+        self.start = start
+        self.pick = pick
+        _browser = State(initialValue: FolderBrowserModel(host: link))
     }
 
     var body: some View {
         List {
-            if let listing {
+            if let listing = browser.listing {
                 Section {
                     if let parent = listing.parent {
                         Button { load(parent) } label: {
-                            Label("Up to \(Self.lastComponent(parent))", systemImage: "arrow.turn.left.up")
+                            Label("Up to \(FolderBrowserModel.lastComponent(parent))", systemImage: "arrow.turn.left.up")
                         }
                     }
-                    ForEach(visibleFolders, id: \.self) { name in
-                        Button { load(Self.join(listing.path, name)) } label: {
+                    ForEach(browser.visibleFolders, id: \.self) { name in
+                        Button { load(FolderBrowserModel.join(listing.path, name)) } label: {
                             Label(name, systemImage: "folder")
                                 .foregroundStyle(.primary)
                         }
@@ -48,90 +44,54 @@ struct FolderBrowserView: View {
                         .lineLimit(2)
                         .truncationMode(.head)
                 } footer: {
-                    if visibleFolders.isEmpty {
+                    if browser.visibleFolders.isEmpty {
                         Text("No folders here.")
                     } else if listing.truncated {
                         Text("Showing the first \(listing.folders.count) folders.")
                     }
                 }
             }
-            if let notice {
+            if let notice = browser.notice {
                 Text(notice).foregroundStyle(.secondary).font(.callout)
             }
-            if let failure {
+            if let failure = browser.failure {
                 Text(failure).foregroundStyle(.red).font(.callout)
             }
         }
         .overlay {
-            if loading {
+            if browser.loading {
                 ProgressView()
                     .padding()
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                     .accessibilityLabel("Loading folders")
             }
         }
-        .disabled(loading)
-        .navigationTitle(listing.map { Self.lastComponent($0.path) } ?? "Folders")
+        .disabled(browser.loading)
+        .navigationTitle(browser.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { load(nil) } label: { Image(systemName: "house") }
                     .accessibilityLabel("Home folder")
-                    .disabled(loading)
-                Toggle(isOn: $showHidden) { Image(systemName: showHidden ? "eye" : "eye.slash") }
+                    .disabled(browser.loading)
+                Toggle(isOn: $browser.showHidden) { Image(systemName: browser.showHidden ? "eye" : "eye.slash") }
                     .toggleStyle(.button)
                     .accessibilityLabel("Show hidden folders")
             }
             ToolbarItem(placement: .bottomBar) {
                 Button("Use This Folder") {
-                    guard let listing else { return }
+                    guard let listing = browser.listing else { return }
                     pick(listing.path)
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(listing == nil || loading)
+                .disabled(browser.listing == nil || browser.loading)
             }
         }
-        .task { if listing == nil { load(start) } }
+        .task { if browser.listing == nil { load(start) } }
     }
 
     private func load(_ path: String?) {
-        generation += 1
-        let current = generation
-        loading = true
-        failure = nil
-        Task {
-            let answer: FolderListing?
-            var problem: String?
-            var note: String?
-            do {
-                answer = try await link.listFolders(path)
-            } catch HostConnectionError.rejected(let error) where error.code == TetherError.folderUnreadable.wireCode {
-                // A typed folder that is missing or unreadable: show home rather than an empty screen, and say why.
-                if listing == nil, let path, let home = try? await link.listFolders(nil) {
-                    answer = home
-                    note = "Couldn't open \(path) on \(link.name); showing the home folder."
-                } else {
-                    answer = nil
-                    problem = "Tether can't open this folder on \(link.name)."
-                }
-            } catch {
-                answer = nil
-                problem = "Couldn't list folders. Check that \(link.name) is reachable and try again."
-            }
-            guard current == generation else { return }
-            if let answer { listing = answer }
-            failure = problem
-            notice = note
-            loading = false
-        }
-    }
-
-    static func join(_ folder: String, _ name: String) -> String {
-        folder.hasSuffix("/") ? folder + name : folder + "/" + name
-    }
-
-    static func lastComponent(_ path: String) -> String {
-        path == "/" ? "/" : String(path.split(separator: "/").last ?? "/")
+        browser.open(path)
     }
 }

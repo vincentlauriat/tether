@@ -32,6 +32,10 @@ public enum HostSidebar {
         public var title: String
         /// The session's working directory on the host.
         public var folder: String?
+        /// The display status (symbol, label and colour of the status vocabulary).
+        public var status: SessionStatus
+        /// The latest agent event, as one line (`AgentEventLine`); `nil` until the session has one.
+        public var eventLine: String?
         public var id: SessionRoute { route }
     }
 
@@ -54,13 +58,15 @@ public enum HostSidebar {
         }
     }
 
-    /// The groups in pairing order (the order of `rows`); a host without a link yet has no tabs.
+    /// The groups in pairing order (the order of `rows`); a host without a link yet has no tabs. Tabs keep the link's
+    /// attention order.
     public static func groups(rows: [PairedHostsModel.Row], links: [String: RemoteHostLink]) -> [Group] {
         rows.map { row in
             let link = links[row.id]
             let tabs = (link?.sessions ?? []).map { session in
                 Tab(route: SessionRoute(hostID: row.id, session: session), title: title(of: session),
-                    folder: session.cwd)
+                    folder: session.cwd, status: SessionStatus.of(session),
+                    eventLine: link?.lastEvent(of: session.sessionID).flatMap(AgentEventLine.text))
             }
             return Group(hostID: row.id, name: link?.name ?? row.host.name,
                          dot: dot(row.status, isLive: link?.isLive == true), tabs: tabs)
