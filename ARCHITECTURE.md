@@ -40,7 +40,7 @@ Toute la logique vit dans des paquets SwiftPM locaux, ce qui permet de la tester
 | `TetherHost` | macOS | PTY, `SessionActor`, tampon circulaire et journal, écran sans affichage (SwiftTerm), serveur TSP, `ApprovalBroker`, écouteur de hooks (swift-nio, socket Unix), APNs, appairage, installeurs, assertion d'alimentation |
 | `TetherClient` | iOS, macOS | `HostConnection` : connexion, reprise, reconnexion, appairage côté client |
 | `TetherUI` | iOS, macOS | Protocole `TerminalSurface` et son adaptateur SwiftTerm ; vues partagées du cockpit et des approbations |
-| `TetherMac` / `tetherd` / `TetheriOS` | apps | Coquilles fines. Plus tard : `TetherNotificationService` (push chiffré) |
+| `TetherMac` / `tetherd` / `TetheriOS` / `TetherRemote` | apps | Coquilles fines. `TetherRemote` (« Tether Remote ») est un client Mac d'hôtes distants, sans hôte à lui : appairage par lien collé, hôtes en groupes dans la barre latérale avec leurs sessions en onglets, terminal en direct de la session choisie. Plus tard : `TetherNotificationService` (push chiffré) |
 
 Les dépendances vont dans un seul sens : apps → `TetherUI` / `TetherClient` / `TetherHost` → `TetherTransport` → `TetherCore`. Seuls les deux adaptateurs de terminal importent SwiftTerm.
 
@@ -60,6 +60,7 @@ Les dépendances vont dans un seul sens : apps → `TetherUI` / `TetherClient` /
 | AD-11 | Le push part du Mac directement vers APNs ; la clé `.p8` reste dans le trousseau. En v1, les alertes ne contiennent rien et n'ont **pas d'actions Approuver/Refuser** : la décision se prend dans l'app. Les charges chiffrées, la NSE et les actions de notification viendront plus tard. |
 | AD-12 | L'état des agents est calculé uniquement sur l'hôte, à partir d'un seul modèle normalisé, `AgentEvent`. |
 | AD-13 | La persistance repose sur des fichiers JSON et un journal d'historique dans `~/Library/Application Support/Tether/`. Les secrets restent uniquement dans le trousseau. Pas de base de données. Contrat de l'arborescence : [`docs/contracts/host-storage.md`](docs/contracts/host-storage.md). |
+| AD-13b | Chaque app cliente a son propre stockage, passé sous forme d'une valeur `ClientStorage`. `.shared` (iPhone/iPad) correspond au conteneur App Group et aux services de trousseau `fr.lauriat.tether.identity` / `.hosts`. `.remote()` (Tether Remote) correspond à `~/Library/Application Support/fr.lauriat.tether.remote/` et à `fr.lauriat.tether.remote.identity` / `.hosts`, sans App Group ni entitlements. Sur un Mac non sandboxé, les valeurs partagées par défaut désigneraient le dossier `Application Support/Tether` et le service de trousseau de tetherd lui-même : Remote ne les utilise donc jamais. |
 | AD-14 | Acteurs : un par session, un par connexion, un courtier d'approbations (la première réponse valide l'emporte), un service de push, un magasin d'appairage. L'interface tourne sur `@MainActor`. |
 | AD-15 | SwiftTerm 1.99.4 en version exacte, derrière `TerminalSurface` (côté client) et `ScreenModel` (côté hôte). |
 | AD-16 | Licence MIT. Une vérification en CI n'accepte que des dépendances MIT, Apache-2.0 ou de la famille BSD. |

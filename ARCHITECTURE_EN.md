@@ -40,7 +40,7 @@ All logic lives in local SwiftPM packages, so it can be tested with `swift test`
 | `TetherHost` | macOS | PTYs, `SessionActor`, ring buffer and journal, headless screen (SwiftTerm), TSP server, `ApprovalBroker`, hook listener (swift-nio, Unix socket), APNs, pairing, installers, power assertion |
 | `TetherClient` | iOS, macOS | `HostConnection`: connect, resume, reconnect, client-side pairing |
 | `TetherUI` | iOS, macOS | `TerminalSurface` protocol with its SwiftTerm adapter; shared cockpit and approval views |
-| `TetherMac` / `tetherd` / `TetheriOS` | apps | Thin shells. Later: `TetherNotificationService` (encrypted push) |
+| `TetherMac` / `tetherd` / `TetheriOS` / `TetherRemote` | apps | Thin shells. `TetherRemote` ("Tether Remote") is a Mac client of remote hosts with no host of its own: pasted-link pairing, hosts as sidebar groups with their sessions as tabs, the selected session's live terminal. Later: `TetherNotificationService` (encrypted push) |
 
 Dependencies point one way: apps → `TetherUI` / `TetherClient` / `TetherHost` → `TetherTransport` → `TetherCore`. Only the two terminal adapters import SwiftTerm.
 
@@ -60,6 +60,7 @@ Dependencies point one way: apps → `TetherUI` / `TetherClient` / `TetherHost` 
 | AD-11 | Push goes from the Mac straight to APNs; the `.p8` key stays in the Keychain. v1 sends content-free alerts **without Approve/Deny actions**, and the decision is made in the app. Encrypted payloads, the NSE and notification actions come later. |
 | AD-12 | Agent state is derived only on the host, from one normalized `AgentEvent` model. |
 | AD-13 | Persistence uses JSON files and a scrollback journal in `~/Library/Application Support/Tether/`. Secrets live only in the Keychain. No database. Layout contract: [`docs/contracts/host-storage.md`](docs/contracts/host-storage.md). |
+| AD-13b | Each client app has its own storage, passed in as a `ClientStorage` value. `.shared` (iPhone/iPad) is the App Group container plus the `fr.lauriat.tether.identity` / `.hosts` Keychain services. `.remote()` (Tether Remote) is `~/Library/Application Support/fr.lauriat.tether.remote/` plus `fr.lauriat.tether.remote.identity` / `.hosts`, with no App Group and no entitlements. On an unsandboxed Mac the shared defaults would be tetherd's own `Application Support/Tether` folder and Keychain service, so Remote never uses them. |
 | AD-14 | Actors: one per session, one per connection, one approval broker (first valid answer wins), a push service, a pairing store. The UI runs on `@MainActor`. |
 | AD-15 | SwiftTerm 1.99.4 pinned exactly, behind `TerminalSurface` (client side) and `ScreenModel` (host side). |
 | AD-16 | MIT licence. A CI gate allows only MIT, Apache-2.0 and BSD-family dependencies. |

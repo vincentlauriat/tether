@@ -83,6 +83,7 @@ More captures, one per end-to-end scenario, live in [`docs/screenshots/`](docs/s
 |---|---|
 | Persistent sessions | `tetherd` launches any command (Claude Code, Codex, a shell…) in a PTY it owns. Sessions survive client disconnects, app kills, Mac sleep and network changes. |
 | Mac client | Menu bar service (no Dock icon until a window opens; opens at login from /Applications, Settings → General), cockpit window, native terminal windows (⌘N), devices list with revocation, Settings for agents (hooks), notifications (push key) and pairing. |
+| Tether Remote (Mac, tracer) | A separate Mac app for a Mac with no host of its own. It pairs with a remote `tetherd` from a pasted link (File → Add Host…, ⌘⇧N), lists each host as a sidebar group with a connection dot and its sessions as tabs (name, folder), and shows the selected session's live, resumable terminal. Its files and Keychain items are its own (`Application Support/fr.lauriat.tether.remote`), never tetherd's. |
 | iPhone / iPad / Duo | Sessions list, live terminal with an accessory row (esc, ctrl, tab, arrows), gestures, clipboard and confirmed paste, iPad split view and second window, iPhone Duo outer and unfolded layouts (`UIHingeInteraction`). |
 | Resume | Byte-exact replay from an 8 MiB per-session ring; a VT repaint snapshot when the gap is larger. "Resumed. Nothing was lost." is shown only when it is true. |
 | Pairing | QR code on the Mac, scanned by the phone, or the same link pasted when the camera is off. One-time code valid 5 minutes, HMAC proof bound to both certificates, revocable from the Mac. |
@@ -115,6 +116,7 @@ flowchart TB
 - **`tetherd`** is a per-user LaunchAgent embedded in the Mac app (`Contents/Library/LaunchAgents/`, registered with `SMAppService.agent`). It owns the PTYs, the agent state, approvals, pairing, push and the power assertion. It is not sandboxed: it has to spawn the user's own shells and agents. An app update never restarts it while sessions are running.
 - **`Tether.app`** (target `TetherMac`) is a thin SwiftUI shell over `TetherUI`. It talks to `tetherd` over a Unix socket (mode 0600, peer uid checked), not XPC.
 - **`TetheriOS`** is a thin SwiftUI shell over `TetherUI` and `TetherClient`.
+- **`Tether Remote.app`** (target `TetherRemote`, bundle id `fr.lauriat.tether.remote`) is a thin SwiftUI/AppKit shell over the same client stack as iOS (`DevicePairing`, `PairedHostsModel`, `RemoteHostLink`, `TerminalSessionModel`). It embeds no `tetherd`, no LaunchAgent and no entitlements. Its storage comes from `ClientStorage.remote()`: `~/Library/Application Support/fr.lauriat.tether.remote/` and the `fr.lauriat.tether.remote.identity` / `.hosts` Keychain services. The links stay up while it runs, and a network change or a wake from sleep resumes them.
 
 ### Packages
 
@@ -258,6 +260,9 @@ xcodegen generate                                         # writes Tether.xcodep
 # macOS app (embeds tetherd and its LaunchAgent plist)
 xcodebuild -project Tether.xcodeproj -scheme TetherMac -configuration Debug build
 
+# Tether Remote, the Mac client of remote hosts (no tetherd inside)
+xcodebuild -project Tether.xcodeproj -scheme TetherRemote -configuration Debug build
+
 # iOS app on a simulator
 xcodebuild -project Tether.xcodeproj -scheme TetheriOS \
   -destination 'generic/platform=iOS Simulator' build
@@ -303,9 +308,10 @@ The end-to-end scripts create their own temporary data directory, simulator and 
 
 ```
 Tether/
-├── project.yml                 XcodeGen spec (targets TetherMac, tetherd, TetheriOS and their tests)
+├── project.yml                 XcodeGen spec (targets TetherMac, tetherd, TetheriOS, TetherRemote and their tests)
 ├── Apps/
 │   ├── TetherMac/              macOS menu bar app (cockpit, terminal windows, settings, LaunchAgent plist)
+│   ├── TetherRemote/           Tether Remote: Mac client of remote hosts (sidebar of hosts and sessions, terminal)
 │   ├── tetherd/                daemon entry point (also `tetherd hooks …`)
 │   ├── TetheriOS/              iPhone / iPad / Duo app
 │   └── TetherMacTests/, TetheriOSTests/
