@@ -1,56 +1,82 @@
+import AppKit
 import SwiftUI
 import TetherClient
 import TetherCore
 import TetherUI
 
-/// The one window: a cmux-style vertical sidebar (each host a group with its connection dot, its sessions as tabs
-/// with their status and latest event) and the selected session's live terminal in the main area. The toolbar bell
-/// opens the notification panel (inspector) with the pending approvals and the sessions that wait.
+/// One window (several with ⌘N; epic-remote-mac-client story 3): a cmux-style vertical sidebar (each host a group
+/// with its connection dot, its sessions as tabs with their status and latest event) and the window's panes in the
+/// main area, each a live terminal, a picker or "Connecting to {host}…". The sidebar's selection is the focused pane's
+/// session. The toolbar bell opens this window's notification panel (inspector).
+///
+/// Each window has an id (`WindowGroup(for: UUID.self)`): the window SwiftUI opens at launch claims a saved window
+/// and opens the other saved ones; its `NSWindow` is registered so it can be brought forward and keeps its frame.
 struct RemoteWindow: View {
     @Bindable var app: RemoteAppModel
+    @Binding var windowID: UUID?
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        content
-            // The identity is read after the window is up (a Keychain prompt must not hold it back).
-            .task { await app.load() }
+        Group {
+            if let windowID {
+                content(windowID)
+                    .background(WindowAccessor { window in app.register(window, for: windowID) })
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .focusedSceneValue(\.remoteWindowID, windowID)
+        // The identity is read after the window is up (a Keychain prompt must not hold it back).
+        .task { await app.load() }
+        .onAppear(perform: claim)
     }
 
-    @ViewBuilder private var content: some View {
+    /// The launch window takes a saved window (or a new one) and opens the other saved windows, once.
+    private func claim() {
+        let claimed = app.claimWindow(windowID)
+        if windowID != claimed.id { windowID = claimed.id }
+        for other in claimed.others { openWindow(id: "main", value: other) }
+    }
+
+    @ViewBuilder private func content(_ windowID: UUID) -> some View {
         if let error = app.startupError {
             ContentUnavailableView(error, systemImage: "exclamationmark.triangle")
         } else if let hosts = app.hosts, let pairing = app.pairing {
             NavigationSplitView {
-                RemoteSidebar(app: app, hosts: hosts)
+                RemoteSidebar(app: app, hosts: hosts, windowID: windowID)
                     .navigationSplitViewColumnWidth(min: 220, ideal: 270, max: 380)
             } detail: {
-                detail(hosts)
+                detail(hosts, windowID: windowID)
             }
+            .navigationTitle(title(windowID))
+            .navigationSubtitle(subtitle(hosts, windowID: windowID))
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     NotificationBell(pending: app.attention.pendingApprovalCount,
                                      unread: app.attention.unreadCount) {
-                        app.isPanelShown.toggle()
+                        app.setPanel(!app.isPanelShown(in: windowID), in: windowID)
                     }
                 }
             }
-            .inspector(isPresented: $app.isPanelShown) {
-                NotificationPanel(app: app, hosts: hosts)
+            .inspector(isPresented: Binding(get: { app.isPanelShown(in: windowID) },
+                                            set: { app.setPanel($0, in: windowID) })) {
+                NotificationPanel(app: app, hosts: hosts, windowID: windowID)
                     .inspectorColumnWidth(min: 300, ideal: 360, max: 520)
             }
-            .sheet(isPresented: $app.isAddingHost) {
+            .sheet(isPresented: Binding(get: { app.addHostWindowID == windowID },
+                                        set: { if !$0, app.addHostWindowID == windowID { app.addHostWindowID = nil } })) {
                 AddHostView(app: app, pairing: pairing)
             }
-            .sheet(isPresented: Binding(get: { app.newSessionHostID != nil },
-                                        set: { if !$0 { app.newSessionHostID = nil } })) {
-                if let hostID = app.newSessionHostID, let link = hosts.link(hostID) {
+            .sheet(isPresented: Binding(get: { app.newSessionRequest?.windowID == windowID },
+                                        set: { if !$0, app.newSessionRequest?.windowID == windowID {
+                                            app.newSessionRequest = nil
+                                        } })) {
+                if let request = app.newSessionRequest, let link = hosts.link(request.hostID) {
                     NewSessionView(link: link) { session in
-                        app.select(SessionRoute(hostID: hostID, session: session))
+                        app.opened(session, on: request.hostID, in: windowID)
                     }
                 }
-            }
-            .onChange(of: app.selection, initial: true) { _, route in
-                app.pane.show(route, hosts: hosts)
-                app.markShownRead()
             }
         } else {
             ProgressView("Opening Tether Remote…")
@@ -58,24 +84,103 @@ struct RemoteWindow: View {
         }
     }
 
-    @ViewBuilder private func detail(_ hosts: PairedHostsModel) -> some View {
+    @ViewBuilder private func detail(_ hosts: PairedHostsModel, windowID: UUID) -> some View {
         if hosts.isEmpty {
             ContentUnavailableView {
                 Label("No hosts yet", systemImage: "desktopcomputer")
             } description: {
                 Text("Pair with a Mac or a server that runs tetherd: run tetherd pair there, then paste its link.")
             } actions: {
-                Button("Add Host") { app.addHost() }
+                Button("Add Host") { app.addHost(in: windowID) }
                     .buttonStyle(.borderedProminent)
             }
-        } else if let route = app.pane.route, let model = app.pane.model, let link = hosts.link(route.hostID) {
-            RemoteTerminalPane(model: model, link: link, ringed: app.attention.isUnread(route),
-                               retry: { app.retry(route.hostID) }, onActivity: { app.markShownRead() })
-                .id(route)
-        } else {
-            ContentUnavailableView("Select a session", systemImage: "terminal",
-                                   description: Text("Pick a session in the sidebar to open its terminal."))
+        } else if let layout = app.workspace.layout(windowID) {
+            PaneTreeView(node: layout.root, focusedLeafID: layout.focusedLeafID,
+                         dimsUnfocused: layout.leaves.count > 1,
+                         setFraction: { app.setFraction($1, split: $0, in: windowID) }) { leaf in
+                pane(leaf, focused: leaf.id == layout.focusedLeafID, hosts: hosts, windowID: windowID)
+            }
         }
+    }
+
+    /// A pane: its terminal, "Connecting to {host}…" while its session is not known yet, or the picker.
+    @ViewBuilder private func pane(_ leaf: PaneLeaf, focused: Bool, hosts: PairedHostsModel,
+                                   windowID: UUID) -> some View {
+        if let state = app.panes[leaf.id], let route = state.route, let model = state.model,
+           let link = hosts.link(route.hostID) {
+            RemoteTerminalPane(model: model, link: link, ringed: app.attention.isUnread(route), isFocused: focused,
+                               retry: { app.retry(route.hostID) },
+                               onActivity: { app.markFocusedRead(in: windowID) })
+                .id(route)
+        } else if let key = leaf.session {
+            PaneWaitingView(text: hosts.link(key.hostID)?.connectingText ?? "Connecting…")
+                .contentShape(Rectangle())
+                .onTapGesture { app.focus(leaf.id, in: windowID) }
+        } else {
+            EmptyPanePicker(groups: HostSidebar.groups(rows: hosts.rows, links: hosts.links),
+                            shown: shownRoutes(except: leaf.id)) { route in
+                app.pick(route, leaf: leaf.id, in: windowID)
+            }
+            // A click on the empty pane focuses it (its buttons still take their own clicks).
+            .contentShape(Rectangle())
+            .onTapGesture { app.focus(leaf.id, in: windowID) }
+        }
+    }
+
+    /// The sessions shown in other panes, across the windows.
+    private func shownRoutes(except leafID: UUID) -> Set<SessionRoute> {
+        Set(app.panes.filter { $0.key != leafID }.compactMap(\.value.route))
+    }
+
+    /// The focused pane's terminal title, else the app's name.
+    private func title(_ windowID: UUID) -> String {
+        guard let leaf = app.workspace.layout(windowID)?.focusedLeafID, let model = app.panes[leaf]?.model else {
+            return "Tether Remote"
+        }
+        return model.title
+    }
+
+    private func subtitle(_ hosts: PairedHostsModel, windowID: UUID) -> String {
+        guard let leaf = app.workspace.layout(windowID)?.focusedLeafID, let state = app.panes[leaf],
+              let model = state.model, let route = state.route else { return "" }
+        return model.session.cwd ?? hosts.link(route.hostID)?.name ?? ""
+    }
+}
+
+extension FocusedValues {
+    /// The id of the window that has the focus (the menu commands act on it).
+    @Entry var remoteWindowID: UUID?
+}
+
+/// Reports the `NSWindow` the SwiftUI content lands in.
+struct WindowAccessor: NSViewRepresentable {
+    let onWindow: @MainActor (NSWindow) -> Void
+
+    func makeNSView(context: Context) -> WindowAccessorView {
+        WindowAccessorView(onWindow: onWindow)
+    }
+
+    func updateNSView(_ view: WindowAccessorView, context: Context) {
+        view.onWindow = onWindow
+        if let window = view.window { onWindow(window) }
+    }
+}
+
+@MainActor
+final class WindowAccessorView: NSView {
+    var onWindow: @MainActor (NSWindow) -> Void
+
+    init(onWindow: @escaping @MainActor (NSWindow) -> Void) {
+        self.onWindow = onWindow
+        super.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let window { onWindow(window) }
     }
 }
 
@@ -116,12 +221,13 @@ struct NotificationBell: View {
     }
 }
 
-/// Hosts as groups, sessions as tabs. A host that is not live shows its state line under its name ("Connecting to
+/// Hosts as groups, sessions as tabs, for one window. A host that is not live shows its state line under its name ("Connecting to
 /// {host}…", "Updated {age}", "Last seen {age}") and its last known sessions greyed. A host that lists
 /// `session.create` has a + for New Session; a tab's menu offers Restart and Delete when its host lists them.
 struct RemoteSidebar: View {
     @Bindable var app: RemoteAppModel
     let hosts: PairedHostsModel
+    let windowID: UUID
     /// A running session's Restart or Delete, waiting for the owner's confirmation, and its host.
     @State private var pending: SessionCommand?
     @State private var pendingHost: String?
@@ -130,7 +236,9 @@ struct RemoteSidebar: View {
     @State private var inFlight: Set<WireID> = []
 
     var body: some View {
-        List(selection: $app.selection) {
+        // The selection is the focused pane's session; picking a tab shows it there (or focuses the pane that
+        // already shows it, in any window).
+        List(selection: Binding(get: { app.focusedRoute(in: windowID) }, set: { app.select($0, in: windowID) })) {
             ForEach(HostSidebar.groups(rows: hosts.rows, links: hosts.links)) { group in
                 let link = hosts.link(group.hostID)
                 Section {
@@ -147,7 +255,7 @@ struct RemoteSidebar: View {
                     }
                 } header: {
                     SidebarHostHeader(group: group, status: hosts.rows.first { $0.id == group.hostID }?.status,
-                                      link: link, newSession: { app.newSession(on: group.hostID) })
+                                      link: link, newSession: { app.newSession(on: group.hostID, in: windowID) })
                 }
             }
         }

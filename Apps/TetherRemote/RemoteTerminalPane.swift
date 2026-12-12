@@ -4,21 +4,25 @@ import SwiftUI
 import TetherCore
 import TetherUI
 
-/// The terminal in the main area: one surface and one `TerminalSessionModel` for the selected session. Selecting
-/// another session closes this one (`Detach`; the session keeps running on its host) and opens the new one on the
-/// same host link, so a resume carries it like any other terminal (TSP resume, nothing lost or repeated).
+/// One pane's terminal (epic-remote-mac-client story 3): one surface and one `TerminalSessionModel` for the session
+/// the pane shows. Showing another session closes this one (`Detach`; the session keeps running on its host) and opens
+/// the new one on the same host link, so a resume carries it like any other terminal (TSP resume, nothing lost or
+/// repeated). A pane whose session is not known yet (its host is not live and the cache does not have it) waits.
 @MainActor @Observable
 final class RemotePaneState {
+    private(set) var key: PaneSessionKey?
     private(set) var route: SessionRoute?
     private(set) var model: TerminalSessionModel?
 
-    /// Shows `route`'s terminal; the same session (even with a newer record) keeps its terminal.
-    func show(_ route: SessionRoute?, hosts: PairedHostsModel) {
-        guard route != self.route || (route != nil && model == nil) else { return }
-        model?.close()
-        model = nil
-        self.route = route
-        guard let route, let link = hosts.link(route.hostID) else { return }
+    /// Shows `key`'s terminal; the same session keeps its terminal. `hint` is the record a Restart or New Session
+    /// returned, used while the host has not listed the session yet.
+    func show(_ key: PaneSessionKey?, hosts: PairedHostsModel, hint: SessionInfo? = nil) {
+        if key != self.key {
+            close()
+            self.key = key
+        }
+        guard let key, model == nil, let link = hosts.link(key.hostID),
+              let session = link.session(key.sessionID) ?? hint else { return }
         let surface = SwiftTermSurface()
         surface.optionAsMeta = TerminalOptionAsMetaPreference().isOn
         // OSC 52 from the host program lands on this Mac's clipboard.
@@ -26,29 +30,41 @@ final class RemotePaneState {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
         }
-        let model = link.terminal(for: route.session, surface: surface)
+        let model = link.terminal(for: session, surface: surface)
         model.open()
+        route = SessionRoute(hostID: key.hostID, session: session)
         self.model = model
+    }
+
+    /// The pane closed or shows something else: its terminal detaches (the session keeps running).
+    func close() {
+        model?.close()
+        model = nil
+        route = nil
+        key = nil
     }
 }
 
-/// The selected session's terminal: the opaque grid, the connection capsule over its top edge, and the exited footer
-/// (DESIGN.md terminal-canvas, connection-capsule; EXPERIENCE.md, empty and error states). While the session needs
-/// the owner and he has not looked, an approval-orange ring frames the pane (story 2); focus clears it.
+/// A pane's terminal: the opaque grid, the connection capsule over its top edge, and the exited footer (DESIGN.md
+/// terminal-canvas, connection-capsule; EXPERIENCE.md, empty and error states). While the session needs the owner and
+/// he has not looked, an approval-orange ring frames the pane (story 2); focus clears it. Only the window's focused
+/// pane takes the keys.
 struct RemoteTerminalPane: View {
     let model: TerminalSessionModel
     let link: RemoteHostLink
     /// The session has an unread attention item.
     let ringed: Bool
+    /// The window's focused pane: it holds the keys and owns the size.
+    let isFocused: Bool
     let retry: () -> Void
-    /// The window became key on the pane: the session is read.
+    /// The focused pane took the keys, or its window became key: the session is read.
     let onActivity: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             // Focusing counts as activity (AD-8): the pane takes the size back from another device, as a key
             // TetherMac window does. `focused()` does nothing until the link is live.
-            TerminalCanvas(surface: model.surface, onFocus: {
+            TerminalCanvas(surface: model.surface, isFocused: isFocused, onFocus: {
                 model.focused()
                 onActivity()
             })
@@ -89,10 +105,8 @@ struct RemoteTerminalPane: View {
         }
         .animation(.easeInOut(duration: 0.2), value: ringed)
         .onChange(of: model.link) { _, link in
-            if link == .live { model.focused() }
+            if link == .live, isFocused { model.focused() }
         }
-        .navigationTitle(model.title)
-        .navigationSubtitle(model.session.cwd ?? link.name)
     }
 
     /// Connecting, Reconnecting with the queue and Cancel, asleep or offline with Retry, Resumed.
@@ -127,27 +141,43 @@ struct AttentionRing: View {
 /// and the model sends it to the host).
 struct TerminalCanvas: NSViewRepresentable {
     let surface: any TerminalSurface
-    /// The canvas took the keys, or its window became key.
+    /// The pane is its window's focused pane.
+    let isFocused: Bool
+    /// The focused canvas took the keys, or its window became key.
     let onFocus: @MainActor () -> Void
 
     func makeNSView(context: Context) -> RemoteCanvasView {
-        RemoteCanvasView(surface: surface, onFocus: onFocus)
+        RemoteCanvasView(surface: surface, isFocused: isFocused, onFocus: onFocus)
     }
 
-    func updateNSView(_ view: RemoteCanvasView, context: Context) {}
+    func updateNSView(_ view: RemoteCanvasView, context: Context) {
+        view.isFocused = isFocused
+    }
 }
 
 /// An opaque canvas in the palette's background with the grid inset by 4 pt; it follows the system appearance
-/// (Tether Day / Tether Night) and takes the keys when it lands in a window.
+/// (Tether Day / Tether Night). Only the focused pane's canvas takes the keys: when it lands in a window, when the
+/// focus moves to it, and when its window becomes key; a canvas that loses the focus gives the keys up.
 @MainActor
 final class RemoteCanvasView: NSView {
     static let inset: CGFloat = 4
     private let surface: any TerminalSurface
     private let onFocus: @MainActor () -> Void
     private var keyObserver: (any NSObjectProtocol)?
+    var isFocused: Bool {
+        didSet {
+            guard isFocused != oldValue else { return }
+            if isFocused {
+                takeKeys()
+            } else if let window, window.firstResponder === surface.view {
+                window.makeFirstResponder(nil)
+            }
+        }
+    }
 
-    init(surface: any TerminalSurface, onFocus: @escaping @MainActor () -> Void) {
+    init(surface: any TerminalSurface, isFocused: Bool, onFocus: @escaping @MainActor () -> Void) {
         self.surface = surface
+        self.isFocused = isFocused
         self.onFocus = onFocus
         super.init(frame: .zero)
         wantsLayer = true
@@ -174,11 +204,18 @@ final class RemoteCanvasView: NSView {
         guard let window else { return }
         keyObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.onFocus() }
+            MainActor.assumeIsolated {
+                guard let self, self.isFocused else { return }
+                self.onFocus()
+            }
         }
-        // After a sidebar click the list still holds focus for this turn of the run loop: take it on the next one.
+        if isFocused { takeKeys() }
+    }
+
+    /// After a sidebar click the list still holds focus for this turn of the run loop: take it on the next one.
+    private func takeKeys() {
         DispatchQueue.main.async { [weak self] in
-            guard let self, let window = self.window else { return }
+            guard let self, self.isFocused, let window = self.window else { return }
             if window.makeFirstResponder(self.surface.view) { self.onFocus() }
         }
     }

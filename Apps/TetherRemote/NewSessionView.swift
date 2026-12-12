@@ -2,7 +2,7 @@ import SwiftUI
 import TetherCore
 import TetherUI
 
-/// New Session on a host (the sidebar's + or ⌘N; epic-remote-mac-client story 2): the presets and an optional
+/// New Session on a host (the sidebar's + or ⌘T; epic-remote-mac-client story 2): the presets and an optional
 /// folder, typed or browsed on the host when it lists `folder.list`. The form, its gates and its sentences are
 /// TetherUI's `NewSessionModel`, the same as on iOS; once the host started it, the session opens.
 struct NewSessionView: View {
