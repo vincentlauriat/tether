@@ -108,6 +108,9 @@ targets:
         PRODUCT_MODULE_NAME: TetherRemote
         PRODUCT_BUNDLE_IDENTIFIER: fr.lauriat.tether.remote
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # Tether Remote is released on its own (Scripts/release-remote.sh checks the built Info.plist against these).
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
       # Debug is signed with the team's Apple Development certificate, not ad hoc: the Keychain grants access by the
       # app's designated requirement, which an ad-hoc signature changes at every rebuild (a prompt each launch).
       configs:

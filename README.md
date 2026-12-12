@@ -83,7 +83,7 @@ More captures, one per end-to-end scenario, live in [`docs/screenshots/`](docs/s
 |---|---|
 | Persistent sessions | `tetherd` launches any command (Claude Code, Codex, a shell…) in a PTY it owns. Sessions survive client disconnects, app kills, Mac sleep and network changes. |
 | Mac client | Menu bar service (no Dock icon until a window opens; opens at login from /Applications, Settings → General), cockpit window, native terminal windows (⌘N), devices list with revocation, Settings for agents (hooks), notifications (push key) and pairing. |
-| Tether Remote (Mac) | A separate Mac app for a Mac with no host of its own. It pairs with a remote `tetherd` from a pasted link (File → Add Host…, ⌘⇧N), lists each host as a sidebar group with a connection dot and its sessions as tabs (name, folder, status and the latest agent event, in attention order), and shows the selected session's live, resumable terminal. A session that needs you (pending approval, waiting for input) gets an orange mark on its tab and a ring on its pane until you focus it. The notification panel (toolbar bell, ⌘⇧I) lists what needs you across hosts, newest first, and answers approvals with the shared approval card; ⌘⇧U jumps to the latest unread. While the app is in the background, a local macOS notification (no APNs) opens the session when clicked. New Session (⌘N or a host's +, with a folder browsed on the host), Restart and Delete work as on iOS, when the host lists them. Its files and Keychain items are its own (`Application Support/fr.lauriat.tether.remote`), never tetherd's. |
+| Tether Remote (Mac) | A separate Mac app for a Mac with no host of its own. It pairs with a remote `tetherd` from a pasted link (File → Add Host…, ⌘⇧N), lists each host as a sidebar group with a connection dot and its sessions as tabs (name, folder, status and the latest agent event, in attention order), and shows sessions in live, resumable terminal panes: split the focused pane right (⌘D) or down (⌘⇧D), move the focus with ⌘⌥ arrows, drag a divider, close a pane with ⌘W (the session keeps running), open more windows with ⌘N (each with its own panes and selection), and pick a session in an empty pane or the sidebar. A session shows in one pane at most, across windows: selecting it elsewhere focuses its pane and brings that window forward. Windows, splits, divider positions and sessions come back at the next launch (a session gone meanwhile leaves its pane on the picker). A session that needs you (pending approval, waiting for input) gets an orange mark on its tab and a ring on its pane until you focus it. The notification panel (toolbar bell, ⌘⇧I) lists what needs you across hosts, newest first, and answers approvals with the shared approval card; ⌘⇧U jumps to the latest unread. While the app is in the background, a local macOS notification (no APNs) opens the session when clicked. New Session (⌘T or a host's +, with a folder browsed on the host), Restart and Delete work as on iOS, when the host lists them. Its files and Keychain items are its own (`Application Support/fr.lauriat.tether.remote`), never tetherd's. |
 | iPhone / iPad / Duo | Sessions list, live terminal with an accessory row (esc, ctrl, tab, arrows), gestures, clipboard and confirmed paste, iPad split view and second window, iPhone Duo outer and unfolded layouts (`UIHingeInteraction`). |
 | Resume | Byte-exact replay from an 8 MiB per-session ring; a VT repaint snapshot when the gap is larger. "Resumed. Nothing was lost." is shown only when it is true. |
 | Pairing | QR code on the Mac, scanned by the phone, or the same link pasted when the camera is off. One-time code valid 5 minutes, HMAC proof bound to both certificates, revocable from the Mac. |
@@ -116,7 +116,7 @@ flowchart TB
 - **`tetherd`** is a per-user LaunchAgent embedded in the Mac app (`Contents/Library/LaunchAgents/`, registered with `SMAppService.agent`). It owns the PTYs, the agent state, approvals, pairing, push and the power assertion. It is not sandboxed: it has to spawn the user's own shells and agents. An app update never restarts it while sessions are running.
 - **`Tether.app`** (target `TetherMac`) is a thin SwiftUI shell over `TetherUI`. It talks to `tetherd` over a Unix socket (mode 0600, peer uid checked), not XPC.
 - **`TetheriOS`** is a thin SwiftUI shell over `TetherUI` and `TetherClient`.
-- **`Tether Remote.app`** (target `TetherRemote`, bundle id `fr.lauriat.tether.remote`) is a thin SwiftUI/AppKit shell over the same client stack as iOS (`DevicePairing`, `PairedHostsModel`, `RemoteHostLink`, `TerminalSessionModel`). It embeds no `tetherd`, no LaunchAgent and no entitlements. Its storage comes from `ClientStorage.remote()`: `~/Library/Application Support/fr.lauriat.tether.remote/` and the `fr.lauriat.tether.remote.identity` / `.hosts` Keychain services. The links stay up while it runs, and a network change or a wake from sleep resumes them.
+- **`Tether Remote.app`** (target `TetherRemote`, bundle id `fr.lauriat.tether.remote`) is a thin SwiftUI/AppKit shell over the same client stack as iOS (`DevicePairing`, `PairedHostsModel`, `RemoteHostLink`, `TerminalSessionModel`). It embeds no `tetherd`, no LaunchAgent and no entitlements. Its storage comes from `ClientStorage.remote()`: `~/Library/Application Support/fr.lauriat.tether.remote/` and the `fr.lauriat.tether.remote.identity` / `.hosts` Keychain services. The links stay up while it runs, and a network change or a wake from sleep resumes them. Its windows and panes are a pure, Codable model in TetherUI (`PaneLayout`, `PaneWorkspace`) saved to `layout.json` in that folder at every change; SwiftUI's own window restoration is off, so windows are never opened twice.
 
 ### Packages
 
@@ -263,6 +263,9 @@ xcodebuild -project Tether.xcodeproj -scheme TetherMac -configuration Debug buil
 # Tether Remote, the Mac client of remote hosts (no tetherd inside)
 xcodebuild -project Tether.xcodeproj -scheme TetherRemote -configuration Debug build
 
+# Tether Remote release: Developer ID signed, notarized and stapled release/TetherRemote-<version>.dmg
+Scripts/release-remote.sh 0.1.0                   # SKIP_NOTARIZE=1 for a local, unnotarized dry run
+
 # iOS app on a simulator
 xcodebuild -project Tether.xcodeproj -scheme TetheriOS \
   -destination 'generic/platform=iOS Simulator' build
@@ -275,6 +278,7 @@ Notes:
 - On a real iPhone or iPad: register the App ID `fr.lauriat.tether.ios` (App Groups with `group.fr.lauriat.tether`, Push Notifications, Time Sensitive Notifications) and the device on the developer portal, download an iOS App Development profile, then run `Scripts/install-ios-device.sh <device-udid> <profile.mobileprovision>` (hardware UDID from `xcrun xctrace list devices`). It builds unsigned, signs with the profile, a matching keychain identity and the entitlements, and installs with `devicectl`; no Xcode account is needed.
 - The app icon is a layered Icon Composer file, `Resources/AppIcon.icon` (the tether glyph in teal on the night field), shared by the Mac and iOS targets.
 - The packages build on their own: `swift build --package-path Packages/TetherHost`.
+- Tether Remote has its own version (`MARKETING_VERSION` / `CURRENT_PROJECT_VERSION` on the `TetherRemote` target in `project.yml`). `Scripts/release-remote.sh <version>` regenerates the project, builds Release into `DERIVED_DATA` (default `build/DerivedData-remote`), stops if the built `CFBundleShortVersionString` differs from `<version>`, signs nested code then the app (hardened runtime, secure timestamp), builds a UDZO DMG with an `/Applications` link, submits it to `notarytool --wait` (it must answer Accepted), then staples and validates it. Credentials: the shared `AppliMacVincentGithub` notarytool profile, or an App Store Connect API key.
 
 ## Run
 
@@ -299,6 +303,7 @@ For development, `tetherd` runs headless with isolation flags: `--data-dir DIR`,
 | `Scripts/check-boundaries.sh` | Module dependency direction |
 | `Scripts/check-licenses.sh` | Every resolved or vendored package is in `THIRD_PARTY.md` with an allowed licence |
 | `Scripts/check-telemetry.sh` | No telemetry SDK, no outbound URL except APNs and loopback |
+| `Scripts/release-remote.sh <version>` | Tether Remote's notarized DMG in `release/` (`SKIP_NOTARIZE=1`: signed only) |
 | `Scripts/install-ios-device.sh` | Builds TetheriOS and installs it on a real device with a downloaded development profile |
 | `Scripts/resume-report.sh` | Median and p90 resume time per address kind, from a local `metrics.jsonl` |
 
@@ -311,7 +316,7 @@ Tether/
 ├── project.yml                 XcodeGen spec (targets TetherMac, tetherd, TetheriOS, TetherRemote and their tests)
 ├── Apps/
 │   ├── TetherMac/              macOS menu bar app (cockpit, terminal windows, settings, LaunchAgent plist)
-│   ├── TetherRemote/           Tether Remote: Mac client of remote hosts (sidebar, terminal, notification panel)
+│   ├── TetherRemote/           Tether Remote: Mac client of remote hosts (sidebar, split panes, windows, notification panel)
 │   ├── tetherd/                daemon entry point (also `tetherd hooks …`)
 │   ├── TetheriOS/              iPhone / iPad / Duo app
 │   └── TetherMacTests/, TetheriOSTests/
@@ -370,6 +375,11 @@ v1 is four epics. Status from the project's task list; "hitl" means a check that
 - [x] 4.2 Mac approvals
 - [x] 4.3 iOS cockpit
 - [ ] 4.4 Timed trials (hitl)
+
+**Tether Remote, Mac client of remote hosts** (after v1)
+- [x] 5.1 Pair by link, cmux-style sidebar, live terminal
+- [x] 5.2 Attention marks, notification panel, New Session / Restart / Delete
+- [x] 5.3 Split panes, several windows, layout restored at launch, `Scripts/release-remote.sh` (TetherRemote-0.1.0.dmg notarized and stapled locally, not published yet; check on a fresh Mac pending)
 
 **Later** (not in v1): Chat View, diff viewer, dev-server preview, file browser, dictation, Apple Watch, Live Activities, remote Linux hosts and Mac-to-Mac, themes, worktree and task board, encrypted push payloads with notification actions, PTYs that survive a daemon restart.
 

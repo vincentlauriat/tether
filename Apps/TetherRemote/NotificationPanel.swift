@@ -9,6 +9,8 @@ import TetherUI
 struct NotificationPanel: View {
     let app: RemoteAppModel
     let hosts: PairedHostsModel
+    /// The window the panel is in: Show selects there.
+    let windowID: UUID
 
     var body: some View {
         ScrollView {
@@ -23,7 +25,7 @@ struct NotificationPanel: View {
                     VStack(alignment: .leading, spacing: 8) {
                         PanelItemHeader(title: item.title, detail: item.detail, kind: item.kind,
                                         unread: app.attention.isUnread(item),
-                                        show: item.route.map { route in { app.select(route) } })
+                                        show: item.route.map { route in { app.select(route, in: windowID) } })
                         if item.kind == .approval, let id = item.requestID,
                            let card = hosts.link(item.hostID)?.inbox.card(id) {
                             ApprovalCardView(model: card, keyboardShortcuts: true, requestMaxHeight: 240)
