@@ -10,86 +10,67 @@ struct NewSessionSheet: View {
     let link: RemoteHostLink
     let navigation: WindowNavigation
     @Environment(\.dismiss) private var dismiss
-    @State private var preset: SessionPreset = .claudeCode
-    @State private var customCommand = ""
-    @State private var directory = ""
-    @State private var starting = false
-    @State private var failure: String?
-
-    private var canStart: Bool {
-        !starting && link.canCreateSessions && preset.argv(customCommand: customCommand) != nil
-    }
+    /// The form and its sentences (TetherUI, shared with Tether Remote).
+    @State private var form = NewSessionModel()
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    Picker("Command", selection: $preset) {
+                    Picker("Command", selection: $form.preset) {
                         ForEach(SessionPreset.allCases) { preset in
                             Text(preset.title).tag(preset)
                         }
                     }
-                    if preset == .custom {
-                        TextField("Command", text: $customCommand, prompt: Text("npm run dev"))
+                    if form.preset == .custom {
+                        TextField("Command", text: $form.customCommand, prompt: Text("npm run dev"))
                             .font(.system(.body, design: .monospaced))
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     }
                 }
                 Section {
-                    TextField("Folder", text: $directory, prompt: Text("Home folder"))
+                    TextField("Folder", text: $form.directory, prompt: Text("Home folder"))
                         .font(.system(.body, design: .monospaced))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     if link.canListFolders {
                         NavigationLink {
-                            FolderBrowserView(link: link, start: directory.isEmpty ? nil : directory) { directory = $0 }
+                            FolderBrowserView(link: link, start: form.directory.isEmpty ? nil : form.directory) { form.directory = $0 }
                         } label: {
                             Label("Browse…", systemImage: "folder")
                         }
                     }
                 } header: {
-                    Text("Folder on \(link.name)")
+                    Text(form.folderHeader(on: link))
                 } footer: {
-                    Text(link.canListFolders
-                         ? "Browse the folders on \(link.name), or type a full path or ~/…. Empty starts in your home folder."
-                         : "A full path, or ~/ for your home folder. Leave it empty to start in your home folder.")
+                    Text(form.folderFooter(on: link))
                 }
-                if let failure {
+                if let failure = form.failure {
                     Text(failure).foregroundStyle(.red).font(.callout)
                 }
             }
-            .interactiveDismissDisabled(starting)
+            .interactiveDismissDisabled(form.starting)
             .navigationTitle("New Session")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     // Once Start is sent the host creates the session: no Cancel that would leave it opening anyway.
-                    Button("Cancel") { dismiss() }.disabled(starting)
+                    Button("Cancel") { dismiss() }.disabled(form.starting)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Start", action: start).disabled(!canStart)
+                    Button("Start", action: start).disabled(!form.canStart(on: link))
                 }
             }
         }
     }
 
     private func start() {
-        starting = true
-        failure = nil
+        let started = form.begin(on: link)
         Task {
-            defer { starting = false }
-            do {
-                guard let session = try await link.createSession(preset, customCommand: customCommand,
-                                                                 directory: directory) else { return }
-                dismiss()
-                navigation.select(SessionRoute(hostID: link.hostID, session: session))
-            } catch HostConnectionError.rejected(let error) where error.code == TetherError.sessionLaunchFailed.wireCode {
-                // The login shell always starts; a missing program shows in the terminal (exit 127). This is the folder.
-                failure = "\(preset.title) couldn't start: check that the folder exists on \(link.name)."
-            } catch {
-                failure = "Couldn't start the session. Check that \(link.name) is reachable and try again."
-            }
+            guard let session = await started.value else { return }
+            dismiss()
+            navigation.select(SessionRoute(hostID: link.hostID, session: session))
         }
     }
 }

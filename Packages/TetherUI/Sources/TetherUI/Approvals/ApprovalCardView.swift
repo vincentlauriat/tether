@@ -192,6 +192,8 @@ public extension SessionStatus.ColorToken {
     static let accent = SessionStatus.ColorToken(name: "accent", light: 0x0B6F68, dark: 0x3CCFC2)
     /// `status-approval`: the one attention colour.
     static let statusApproval = SessionStatus.Tone.approval.token
+    /// `on-status-approval`: text on the orange `inbox-badge`.
+    static let onStatusApproval = SessionStatus.ColorToken(name: "on-status-approval", light: 0xFFFFFF, dark: 0x000000)
 
     /// The light value, or the `-dark` one in a dark appearance.
     var color: Color {

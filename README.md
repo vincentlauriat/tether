@@ -83,7 +83,7 @@ More captures, one per end-to-end scenario, live in [`docs/screenshots/`](docs/s
 |---|---|
 | Persistent sessions | `tetherd` launches any command (Claude Code, Codex, a shell…) in a PTY it owns. Sessions survive client disconnects, app kills, Mac sleep and network changes. |
 | Mac client | Menu bar service (no Dock icon until a window opens; opens at login from /Applications, Settings → General), cockpit window, native terminal windows (⌘N), devices list with revocation, Settings for agents (hooks), notifications (push key) and pairing. |
-| Tether Remote (Mac, tracer) | A separate Mac app for a Mac with no host of its own. It pairs with a remote `tetherd` from a pasted link (File → Add Host…, ⌘⇧N), lists each host as a sidebar group with a connection dot and its sessions as tabs (name, folder), and shows the selected session's live, resumable terminal. Its files and Keychain items are its own (`Application Support/fr.lauriat.tether.remote`), never tetherd's. |
+| Tether Remote (Mac) | A separate Mac app for a Mac with no host of its own. It pairs with a remote `tetherd` from a pasted link (File → Add Host…, ⌘⇧N), lists each host as a sidebar group with a connection dot and its sessions as tabs (name, folder, status and the latest agent event, in attention order), and shows the selected session's live, resumable terminal. A session that needs you (pending approval, waiting for input) gets an orange mark on its tab and a ring on its pane until you focus it. The notification panel (toolbar bell, ⌘⇧I) lists what needs you across hosts, newest first, and answers approvals with the shared approval card; ⌘⇧U jumps to the latest unread. While the app is in the background, a local macOS notification (no APNs) opens the session when clicked. New Session (⌘N or a host's +, with a folder browsed on the host), Restart and Delete work as on iOS, when the host lists them. Its files and Keychain items are its own (`Application Support/fr.lauriat.tether.remote`), never tetherd's. |
 | iPhone / iPad / Duo | Sessions list, live terminal with an accessory row (esc, ctrl, tab, arrows), gestures, clipboard and confirmed paste, iPad split view and second window, iPhone Duo outer and unfolded layouts (`UIHingeInteraction`). |
 | Resume | Byte-exact replay from an 8 MiB per-session ring; a VT repaint snapshot when the gap is larger. "Resumed. Nothing was lost." is shown only when it is true. |
 | Pairing | QR code on the Mac, scanned by the phone, or the same link pasted when the camera is off. One-time code valid 5 minutes, HMAC proof bound to both certificates, revocable from the Mac. |
@@ -311,7 +311,7 @@ Tether/
 ├── project.yml                 XcodeGen spec (targets TetherMac, tetherd, TetheriOS, TetherRemote and their tests)
 ├── Apps/
 │   ├── TetherMac/              macOS menu bar app (cockpit, terminal windows, settings, LaunchAgent plist)
-│   ├── TetherRemote/           Tether Remote: Mac client of remote hosts (sidebar of hosts and sessions, terminal)
+│   ├── TetherRemote/           Tether Remote: Mac client of remote hosts (sidebar, terminal, notification panel)
 │   ├── tetherd/                daemon entry point (also `tetherd hooks …`)
 │   ├── TetheriOS/              iPhone / iPad / Duo app
 │   └── TetherMacTests/, TetheriOSTests/
@@ -382,7 +382,7 @@ v1 targets (proposals, not yet measured): resume within 3 s on LAN and 5 s over 
 - Resume is byte-exact within the 8 MiB ring; older gaps are repainted from the host's screen, not replayed.
 - Push requires your own Apple Developer team and APNs key; no Tether relay exists.
 - Notification alerts carry no Approve/Deny buttons yet.
-- Remote clients cannot start sessions yet (local client only).
+- Remote clients start sessions only on a host that lists `session.create` (and browse folders only with `folder.list`).
 - Claude Code is the only agent with hooks and approvals.
 
 ## Design documents

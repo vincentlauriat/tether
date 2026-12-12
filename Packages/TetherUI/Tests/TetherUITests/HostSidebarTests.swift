@@ -77,6 +77,74 @@ private struct SidebarConnector: HostConnector {
         #expect(tabs.first { $0.title == "build" }?.route == SessionRoute(hostID: "h1", session: build))
     }
 
+    func event(_ kind: EventKind, _ session: SessionInfo, at: Int64, _ attrs: [String: JSONValue] = [:]) -> ClientEvent {
+        .event(EventMessage(evSeq: UInt64(at), eventID: WireID.makeV7(), kind: kind, at: at,
+                            sessionID: session.sessionID, attrs: attrs))
+    }
+
+    @Test func tabsCarryStatusAndLatestEventInAttentionOrderPerHost() {
+        let model = PairedHostsModel(directory: SidebarDirectory([studio, azure]),
+                                     connector: SidebarConnector(outcomes: [:]))
+        model.reload()
+        let waiting = SessionInfo(sessionID: WireID.makeV7(), state: .running, cols: 80, rows: 24, outSeq: 0,
+                                  createdAt: 1, cwd: "/srv/web", agentKind: .claudeCode, agentState: .waitingForInput)
+        let done = SessionInfo(sessionID: WireID.makeV7(), state: .exited, cols: 80, rows: 24, outSeq: 0,
+                               createdAt: 4, name: "old", exitCode: 0)
+        model.link("h1")?.route(welcome("h1", [build, agent]))
+        model.link("h2")?.route(welcome("h2", [done, waiting]))
+        model.link("h1")?.route(event(.toolFinished, agent, at: 10, ["tool": .string("Bash")]))
+        model.link("h1")?.route(event(.toolFinished, agent, at: 5, ["tool": .string("Read")]))
+        model.link("h1")?.route(event(.notification, agent, at: 20, ["notification_type": .string("other")]))
+        model.link("h2")?.route(event(.inputNeeded, waiting, at: 30,
+                                      ["notification_type": .string("elicitation_dialog")]))
+
+        let groups = HostSidebar.groups(rows: model.rows, links: model.links)
+        #expect(groups.map(\.hostID) == ["h1", "h2"])
+        #expect(groups[0].tabs.map(\.title) == ["Claude Code, api", "build"], "Running before Shell")
+        #expect(groups[0].tabs.map(\.status) == [.running, .shell])
+        #expect(groups[0].tabs[0].eventLine == "Finished Bash", "the newest event with a line wins")
+        #expect(groups[0].tabs[1].eventLine == nil)
+        #expect(groups[1].tabs.map(\.status) == [.waitingForInput, .done], "attention order inside the host")
+        #expect(groups[1].tabs[0].eventLine == "Needs input")
+        #expect(groups[1].tabs[0].status.label == "Waiting for input")
+        #expect(groups[1].tabs[0].status.symbol == "questionmark.bubble.fill")
+
+        model.link("h2")?.route(.sessionUpdate(SessionUpdate(sessionID: waiting.sessionID, removed: true)))
+        #expect(model.link("h2")?.lastEvent(of: waiting.sessionID) == nil, "kept only with the session")
+    }
+
+    @Test func theEventLineReadsOnlyTheKindAndSafeAttributes() {
+        func line(_ kind: EventKind, _ attrs: [String: JSONValue] = [:]) -> String? {
+            AgentEventLine.text(EventMessage(evSeq: 0, eventID: WireID.makeV7(), kind: kind, at: 0,
+                                             attrs: attrs.isEmpty ? nil : attrs))
+        }
+        let tool: [String: JSONValue] = ["tool": .string("Bash"), "tool_input": .string("rm -rf /secret"),
+                                         "prompt": .string("my secret prompt")]
+        #expect(line(.toolFinished, tool) == "Finished Bash")
+        #expect(line(.toolFinished) == "Finished a tool")
+        #expect(line(.permissionRequested, tool) == "Asked to use Bash")
+        #expect(line(.permissionRequested, ["notification_type": .string("permission_prompt")])
+            == "Asked for permission")
+        #expect(line(.inputNeeded) == "Needs input")
+        #expect(line(.idleReminder) == "Waiting for a prompt")
+        #expect(line(.turnFinished) == "Finished its turn")
+        #expect(line(.promptSubmitted, ["prompt": .string("my secret prompt")]) == "Working on a prompt")
+        #expect(line(.sessionStarted) == "Started")
+        #expect(line(.sessionEnded, ["reason": .string("clear")]) == "Ended")
+        #expect(line(.subagentFinished, ["agent_type": .string("Explore")]) == "Subagent finished")
+        #expect(line(.approvalRaised, tool) == "Approval requested: Bash")
+        #expect(line(.approvalRaised) == "Approval requested")
+        #expect(line(.approvalResolved, ["tool": .string("Bash"), "outcome": .string("approved")]) == "Approved: Bash")
+        #expect(line(.approvalResolved, ["tool": .string("Bash"), "outcome": .string("denied")]) == "Denied: Bash")
+        #expect(line(.approvalResolved, ["tool": .string("Bash"), "outcome": .string("expired")]) == "Expired: Bash")
+        #expect(line(.approvalResolved, ["outcome": .string("cancelled")]) == "Cancelled")
+        #expect(line(.approvalResolved, ["tool": .string("Bash")]) == "Approval resolved: Bash", "no outcome: neutral")
+        #expect(line(.approvalResolved, ["outcome": .string("withdrawn")]) == "Approval resolved")
+        #expect(line(.notification) == nil)
+        #expect(line(.other) == nil)
+        #expect(line(EventKind(rawValue: "from_the_future")) == nil)
+    }
+
     @Test func aHostWithNoSessionsHasNoTabs() {
         let model = PairedHostsModel(directory: SidebarDirectory([studio]),
                                      connector: SidebarConnector(outcomes: [:]))

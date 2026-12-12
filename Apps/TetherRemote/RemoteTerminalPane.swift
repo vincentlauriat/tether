@@ -33,17 +33,25 @@ final class RemotePaneState {
 }
 
 /// The selected session's terminal: the opaque grid, the connection capsule over its top edge, and the exited footer
-/// (DESIGN.md terminal-canvas, connection-capsule; EXPERIENCE.md, empty and error states).
+/// (DESIGN.md terminal-canvas, connection-capsule; EXPERIENCE.md, empty and error states). While the session needs
+/// the owner and he has not looked, an approval-orange ring frames the pane (story 2); focus clears it.
 struct RemoteTerminalPane: View {
     let model: TerminalSessionModel
     let link: RemoteHostLink
+    /// The session has an unread attention item.
+    let ringed: Bool
     let retry: () -> Void
+    /// The window became key on the pane: the session is read.
+    let onActivity: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             // Focusing counts as activity (AD-8): the pane takes the size back from another device, as a key
             // TetherMac window does. `focused()` does nothing until the link is live.
-            TerminalCanvas(surface: model.surface, onFocus: { model.focused() })
+            TerminalCanvas(surface: model.surface, onFocus: {
+                model.focused()
+                onActivity()
+            })
                 .overlay {
                     // The host no longer holds this ended session's output: say so instead of a blank grid.
                     if let text = model.unavailableOutputText {
@@ -76,6 +84,10 @@ struct RemoteTerminalPane: View {
                     .padding(.top, 8)
             }
         }
+        .overlay {
+            if ringed { AttentionRing() }
+        }
+        .animation(.easeInOut(duration: 0.2), value: ringed)
         .onChange(of: model.link) { _, link in
             if link == .live { model.focused() }
         }
@@ -97,6 +109,17 @@ struct RemoteTerminalPane: View {
         case .live:
             ConnectionCapsule(text: text, symbol: "checkmark.circle", plain: true)
         }
+    }
+}
+
+/// The approval-orange ring around a pane whose session needs the owner (DESIGN.md: the one attention colour). It
+/// never takes a click: the grid under it does.
+struct AttentionRing: View {
+    var body: some View {
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .strokeBorder(SessionStatus.Tone.approval.color, lineWidth: 3)
+            .allowsHitTesting(false)
+            .accessibilityLabel("Needs you")
     }
 }
 

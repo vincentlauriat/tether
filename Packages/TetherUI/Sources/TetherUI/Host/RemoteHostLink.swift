@@ -103,6 +103,21 @@ public final class RemoteHostLink {
         activity.last(of: session)
     }
 
+    /// Each listed session's latest agent event that has a line (`AgentEventLine`), the newest `at` winning; kept
+    /// only while the host lists the session.
+    public private(set) var lastEvents: [WireID: EventMessage] = [:]
+
+    /// The session's latest agent event with a line (Tether Remote's tab), if this device has seen one.
+    public func lastEvent(of session: WireID) -> EventMessage? {
+        lastEvents[session]
+    }
+
+    private func noteLastEvent(_ message: EventMessage) {
+        guard let id = message.sessionID, session(id) != nil, AgentEventLine.text(message) != nil else { return }
+        if let current = lastEvents[id], current.at > message.at { return }
+        lastEvents[id] = message
+    }
+
     /// The pending approval the Review button opens for `session` (the oldest), if any.
     public func pendingApproval(for session: WireID) -> ApprovalCardModel? {
         inbox.pending(for: session).first
@@ -304,6 +319,7 @@ public final class RemoteHostLink {
             if update.removed == true {
                 sessions.removeAll { $0.sessionID == update.sessionID }
                 activity.remove(update.sessionID)
+                lastEvents[update.sessionID] = nil
             } else if let index = sessions.firstIndex(where: { $0.sessionID == update.sessionID }) {
                 let old = sessions[index], new = old.applying(update)
                 if let change = activity.noteUpdate(from: old, to: new, at: now()),
@@ -316,6 +332,7 @@ public final class RemoteHostLink {
             terminals[update.sessionID]?.receive(event)
         case .event(let message):
             if activity.noteEvent(message, in: sessions) { sessions = activity.ordered(sessions) }
+            noteLastEvent(message)
             inbox.receive(event)
         case .approvalRequest, .approvalResolved:
             inbox.receive(event)
@@ -345,7 +362,9 @@ public final class RemoteHostLink {
     }
 
     private func replace(_ list: [SessionInfo]) {
-        activity.retain(Set(list.map(\.sessionID)))
+        let ids = Set(list.map(\.sessionID))
+        activity.retain(ids)
+        lastEvents = lastEvents.filter { ids.contains($0.key) }
         sessions = activity.ordered(list)
     }
 
